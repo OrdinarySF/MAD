@@ -484,10 +484,13 @@ generation_of() {
 }
 
 cache_map_of() {
-	local json path
-	json="$("${MAD}" inspect "$1" --json 2>/dev/null)"
-	path="$(printf '%s' "${json}" | sed -n 's#.*"cache":{[^}]*"path":"\([^"]*\)".*#\1#p')"
-	printf '%s' "${path}" | sed 's#\\/#/#g'
+	"${MAD}" inspect "$1" --json 2>/dev/null | python3 -I -c 'import json, sys
+try:
+	data = json.load(sys.stdin)
+	cache = data.get("cache") or {}
+	print(cache.get("path") or "")
+except Exception:
+	print("")'
 }
 
 cache_dir_of() {
