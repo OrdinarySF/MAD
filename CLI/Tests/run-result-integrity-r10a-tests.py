@@ -184,11 +184,24 @@ def refresh_case(mad: Mad, work: Path, template_db: Path, name: str, doc_name: s
     proc, payload = mad.json(["refresh", doc_name], case, home)
     if proc.returncode != 0 or not payload.get("ok"):
         raise RuntimeError(f"refresh failed for {name}: {proc.stdout} {proc.stderr}")
-    receipt_paths = list(home.rglob("generation.json"))
-    if not receipt_paths:
-        raise RuntimeError(f"no cache found under {home}")
-    cache = receipt_paths[0].parent
-    receipt = json.loads(receipt_paths[0].read_text(encoding="utf-8"))
+    # GNUstep resolves its cache directory from the environment/user record
+    # rather than HOME, so ask the compiled CLI where the publication lives;
+    # fall back to the isolated HOME for platforms that honour it.
+    proc, inspected = mad.json(["inspect", doc_name], case, home)
+    cache = None
+    inspected_cache = inspected.get("cache") if isinstance(inspected, dict) else None
+    cache_path = inspected_cache.get("path") if isinstance(inspected_cache, dict) else None
+    if isinstance(cache_path, str) and cache_path:
+        candidate_dir = Path(cache_path).parent
+        if (candidate_dir / "generation.json").is_file():
+            cache = candidate_dir
+    if cache is None:
+        receipt_paths = list(home.rglob("generation.json"))
+        if receipt_paths:
+            cache = receipt_paths[0].parent
+    if cache is None:
+        raise RuntimeError(f"no cache found (inspect: {inspected})")
+    receipt = json.loads((cache / "generation.json").read_text(encoding="utf-8"))
     return case, home, cache, receipt, doc_name
 
 

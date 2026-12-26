@@ -496,10 +496,11 @@ cache_dir_of() {
 	[[ -n "${path}" ]] && dirname "${path}"
 }
 
-# --summary reads only publication metadata and columns.  The row database of a
-# separate refreshed copy is replaced with a valid SQLite file lacking the row
-# table: the receipt checks still pass, the schema/count still load, metadata
-# still summarizes, and any read of the rows fails explicitly.
+# The row database of a refreshed copy is replaced with a valid SQLite file
+# lacking the expected result table.  R1.0A verifies the observed row count at
+# load: result --summary and row reads both refuse with E_GENERATION, and
+# inspect reports the cache unavailable with an actionable detail instead of
+# claiming a row count from stale metadata.
 mkdir -p "${WORK}/summary-only"
 cp "${WORK}/chinook.mad" "${WORK}/summary-only/summary-only.mad"
 cp "${WORK}/chinook.sqlite3" "${WORK}/summary-only/chinook.sqlite3" 2>/dev/null || true
@@ -516,11 +517,21 @@ db.execute("INSERT INTO unrelated VALUES (1)")
 db.commit()
 db.close()
 PYBROKEN
-run summary-only-metadata 0 result "${WORK}/summary-only/summary-only.mad" --summary --json
-contains summary-only-rowcount "${WORK}/last.out" '"rowCount":'
-contains summary-only-columns "${WORK}/last.out" '"columns":['
-run summary-only-reads-rows 5 result "${WORK}/summary-only/summary-only.mad" --limit 1 --json
-contains summary-only-read-error "${WORK}/last.out" '"code":"E_OUTPUT"'
+run summary-only-metadata 4 result "${WORK}/summary-only/summary-only.mad" --summary --json
+contains summary-only-metadata-code "${WORK}/last.out" '"code":"E_GENERATION"'
+run summary-only-reads-rows 4 result "${WORK}/summary-only/summary-only.mad" --limit 1 --json
+contains summary-only-read-error "${WORK}/last.out" '"code":"E_GENERATION"'
+run summary-only-inspect 0 inspect "${WORK}/summary-only/summary-only.mad" --json
+if python3 -I - "${WORK}/last.out" <<'PYINSPECT'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data.get("ok") is True
+cache = data.get("cache", {})
+assert cache.get("available") is False, cache
+assert cache.get("rowCount") is None, cache
+assert cache.get("detail"), cache
+PYINSPECT
+then pass summary-only-inspect-unavailable; else fail summary-only-inspect-unavailable "inspect did not report the missing-table cache unavailable"; fi
 mv "${SUMMARY_ROW}.orig" "${SUMMARY_ROW}"
 
 GEN_BEFORE="$(generation_of "${WORK}/chinook.mad")"
