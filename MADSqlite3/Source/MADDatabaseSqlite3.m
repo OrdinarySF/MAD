@@ -131,19 +131,28 @@ static NSError *MADSQLiteValueConversionError(NSString *reason);
 static NSError *MADSQLiteRowAcquisitionError(NSError *underlying);
 
 // sqlite3_column_blob/text return the same NULL as SQL NULL on an OOM
-// conversion, so consult sqlite3_errcode immediately after each call (before any
-// other SQLite interface, as sqlite3.h requires) and keep a genuine zero-length
-// value distinct from a failed extraction.  A zero-length BLOB may legally carry
-// a NULL pointer; an empty TEXT value is a valid zero bytes too.
+// conversion, so consult sqlite3_errcode immediately after a suspect return
+// (before any other SQLite interface, as sqlite3.h requires) and keep a genuine
+// zero-length value distinct from a failed extraction.  A zero-length BLOB may
+// legally carry a NULL pointer; an empty TEXT value is a valid zero bytes too.
+// Non-empty non-NULL returns cannot be an OOM result, so the hot path avoids
+// redundant errcode calls.
 static NSData *MADSQLiteResultData(sqlite3_stmt *statement, int column) {
 	sqlite3 *database = sqlite3_db_handle(statement);
 	if (database == NULL) return nil;
 	const void *bytes = sqlite3_column_blob(statement, column);
-	if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
+	if (bytes == NULL) {
+		if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
+		int length = sqlite3_column_bytes(statement, column);
+		if (sqlite3_errcode(database) == SQLITE_NOMEM || length < 0) return nil;
+		return length == 0 ? [NSData data] : nil;
+	}
 	int length = sqlite3_column_bytes(statement, column);
-	if (sqlite3_errcode(database) == SQLITE_NOMEM || length < 0) return nil;
-	if (length == 0) return [NSData data];
-	if (bytes == NULL) return nil;
+	if (length < 0) return nil;
+	if (length == 0) {
+		if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
+		return [NSData data];
+	}
 	return [[NSData alloc] initWithBytes: bytes length: (NSUInteger)length];
 }
 
@@ -212,11 +221,18 @@ static NSString *MADSQLiteResultText(sqlite3_stmt *statement, int column) {
 	sqlite3 *database = sqlite3_db_handle(statement);
 	if (database == NULL) return nil;
 	const unsigned char *bytes = sqlite3_column_text(statement, column);
-	if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
+	if (bytes == NULL) {
+		if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
+		int length = sqlite3_column_bytes(statement, column);
+		if (sqlite3_errcode(database) == SQLITE_NOMEM || length < 0) return nil;
+		return length == 0 ? @"" : nil;
+	}
 	int length = sqlite3_column_bytes(statement, column);
-	if (sqlite3_errcode(database) == SQLITE_NOMEM || length < 0) return nil;
-	if (length == 0) return @"";
-	if (bytes == NULL) return nil;
+	if (length < 0) return nil;
+	if (length == 0) {
+		if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
+		return @"";
+	}
 #if !__APPLE__
 	if (!MADSQLiteBytesAreValidUTF8(bytes, (NSUInteger)length)) return nil;
 #endif
