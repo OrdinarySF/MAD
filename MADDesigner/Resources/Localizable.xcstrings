@@ -56898,7 +56898,7 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "行データベースファイルは %1$llu バイトですが、SQLite は %3$llu バイトのページを %2$llu ページ報告しています。"
+            "value": "行データベースファイルは %1$llu バイトですが、SQLite は %2$llu ページ（%3$llu バイト）を報告しています。"
           }
         },
         "pt-BR": {
@@ -56910,7 +56910,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "行数据库文件为 %1$llu 字节，但 SQLite 报告的页大小为 %3$llu 字节，共 %2$llu 页。"
+            "value": "行数据库文件为 %1$llu 字节，但 SQLite 报告 %2$llu 页（每页 %3$llu 字节）。"
           }
         }
       }

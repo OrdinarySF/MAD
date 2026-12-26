@@ -290,6 +290,34 @@ Additional debt records:
 This sequence is an intended direction recorded by the owner; each stage requires
 its own assignment and approvals.
 
+### R1.0A implementation status (2026-12-26, pending independent review)
+
+Implementation commits `e1e231e37597f53ac5591054db62f62dea875bda` and
+`83e382a2921fbb4f8d30da7d5eab34a175bb8a42` (test-only follow-up
+`16ca5985619c1aafe3dae5cd9e00d5269e5d4d21`) on branch
+`fix/r10a-sqlite-result-read-integrity` implements the approved R1.0A scope and
+is pending PR review, not merged. It corrects **BUG-074** and **BUG-075** by
+enforcing the recorded row count against an observed SQLite `COUNT(*)`,
+refusing physically inconsistent/truncated row files through the O(1)
+page-size/page-count/file-size check, and propagating SQLite open, integrity,
+prepare, step, finalize and cell-conversion failures through the shared result
+loader, error-aware enumerators, formatter and CLI/`serve` paths. It directly
+addresses the load-time and shared-propagation portions of **BUG-076** and
+**BUG-077** (rendered exports refuse a failed row walk and roll back layout
+bulk inserts; missing table/corrupt count/truncated/count-mismatch results are
+no longer reported available by `inspect`/`summary`). No persistent receipt,
+document/store, field-type, digest or compatibility format changed.
+
+Remaining open scope is unchanged: **BUG-073** same-count content binding
+remains undetected and is not claimed as content integrity; **BUG-076** still
+needs complete schema/column validation and exhaustive renderer/native-print
+completeness; **BUG-077** still reports metadata-only availability for lazy
+row-conversion failures and schema damage where `SELECT COUNT(*)` succeeds;
+**BUG-078** column-kind/scale validation, **BUG-079** legacy/unverified
+labelling, **BUG-080** derived-layout content identity, DESIGN-014 pending
+decisions, and R1.0B–R1.0E remain separate approved-stage work. Permanent
+R1.0A tests are recorded in `DEBT-017`.
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:
