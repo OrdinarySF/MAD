@@ -294,7 +294,8 @@ its own assignment and approvals.
 
 Implementation commits `e1e231e37597f53ac5591054db62f62dea875bda`,
 `83e382a2921fbb4f8d30da7d5eab34a175bb8a42` and independent-review correction
-`28428bc7b602253f9540553e670714d654712ed0` (test-only follow-up
+`28428bc7b602253f9540553e670714d654712ed0` and extraction hot-path
+refinement `0696214ccfefc3c041a776246b106d280950abf3` (test-only follow-up
 `16ca5985619c1aafe3dae5cd9e00d5269e5d4d21`) on branch
 `fix/r10a-sqlite-result-read-integrity` implement the approved R1.0A scope and
 are not merged. It corrects **BUG-074** and **BUG-075** by
@@ -325,9 +326,10 @@ failed conversion aborts acquisition instead of substituting NULL or omitting a
 field, with a failed refresh preserving the previous healthy generation and
 document; validates recorded row counts from their original integer
 representation before lossy conversion in the receipt map, base/fast plist
-loader and legacy stable map; consults `sqlite3_errcode` immediately after
-`sqlite3_column_text`/`blob` extraction so zero-length values stay distinct
-from OOM extraction failures (the OOM branch is source-reviewed, not
+loader and legacy stable map; consults `sqlite3_errcode` immediately after a suspect
+`sqlite3_column_text`/`blob` NULL or zero-length return so zero-length values
+stay distinct from OOM extraction failures without redundant hot-path errcode
+calls on non-empty values (the OOM branch is source-reviewed, not
 deterministically fault-injected under this build's SQLite configuration);
 and makes both result enumerators retain the first reported error across later
 reads, fast enumeration and close without restarting, duplicate finalization

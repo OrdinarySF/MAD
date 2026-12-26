@@ -63,8 +63,8 @@ and `TODO.md` is never edited by agents.
   standards. No production code changed.
 - R1.0A result-read integrity has independent-review corrections applied and is
   not merged: branch `fix/r10a-sqlite-result-read-integrity` at implementation
-  commits `e1e231e`, `83e382a` and correction `28428bc7b` (test-only follow-up
-  `16ca598`) corrects `BUG-074` and `BUG-075` and the shared load-time/rendering
+  commits `e1e231e`, `83e382a`, correction `28428bc7b` and refinement `0696214cc`
+  (test-only follow-up `16ca598`) corrects `BUG-074` and `BUG-075` and the shared load-time/rendering
   portions of `BUG-076`/`BUG-077` (row-database physical consistency,
   recorded-versus-observed count refusal, strict recorded-count representation
   validation, error-aware SQLite source acquisition/row reads and enumerator

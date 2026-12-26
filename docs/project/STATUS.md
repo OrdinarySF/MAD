@@ -89,8 +89,8 @@ synchronization merged).
   `mad-docs`, `mad-pr-workflow` and `mad-verify` carry the maintenance and
   evidence rules. No production code changed in R1.0G.
 - **R1.0A result-read integrity (review corrections applied, not merged).**
-  Implementation commits `e1e231e`, `83e382a` and independent-review correction
-  `28428bc7b` (test-only follow-up `16ca598`) on branch
+  Implementation commits `e1e231e`, `83e382a`, independent-review correction
+  `28428bc7b` and extraction refinement `0696214cc` (test-only follow-up `16ca598`) on branch
   `fix/r10a-sqlite-result-read-integrity` correct `BUG-074` and `BUG-075` and
   the shared load-time/rendering portions of `BUG-076`/`BUG-077`: load-time
   physical row-database consistency, observed `COUNT(*)` enforcement against
