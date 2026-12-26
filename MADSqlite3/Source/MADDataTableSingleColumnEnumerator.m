@@ -50,12 +50,8 @@
 }
 
 - (void)dealloc {
-	if (_statement != NULL) {
-		sqlite3_finalize(_statement);
-		_statement = NULL;
-	}
+	[self close];
 	[_fastEnumerationObjects removeAllObjects];
-	_databaseForQuery = nil;
 }
 
 - (NSError *)errorForCode:(NSInteger)code message:(nullable NSString *)message {
@@ -104,9 +100,10 @@
 
 		if (!_empty) {
 			self->_statement = NULL;
-			NSString *sql = [query getSql:nil];
-			if (sql.length == 0) {
-				self.error = [self errorForCode:-782 message:NSLocalizedString(@"The cached row query produced no SQL.", @"Error when the cached row query has no SQL text.")];
+			NSError *queryError = nil;
+			NSString *sql = [query getSql:&queryError];
+			if (queryError != nil || sql.length == 0) {
+				self.error = queryError ?: [self errorForCode:-782 message:NSLocalizedString(@"The cached row query produced no SQL.", @"Error when the cached row query has no SQL text.")];
 				_broken = YES;
 				_empty = YES;
 				[self close];
@@ -145,8 +142,15 @@
 
 - (void)close {
 	if (_statement != NULL) {
-		sqlite3_finalize(_statement);
+		sqlite3_stmt *statement = _statement;
 		_statement = NULL;
+		int finalizeResult = sqlite3_finalize(statement);
+		if (finalizeResult != SQLITE_OK && self.error == nil) {
+			const char *detail = self.databaseForQuery != nil
+				? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+			self.error = [self errorForCode:finalizeResult
+				message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(finalizeResult)]];
+		}
 	}
 	MADDatabaseSqlite3 *database = self.databaseForQuery;
 	if (database != nil) {
@@ -199,9 +203,28 @@
 	if (state->state == 0) {
 		state->state = 1;
 		state->mutationsPtr = &state->extra[0];
-		if (_statement == NULL || _broken) return 0;
-		sqlite3_reset(_statement);
-		self.error = nil;
+		state->itemsPtr = stackbuf;
+		if (_statement == NULL || _empty || _broken) {
+			state->state = 2;
+			return 0;
+		}
+		if (self.error != nil) {
+			// A previous step or conversion failure is sticky: do not reset the
+			// statement and silently start the query over.
+			state->state = 2;
+			return 0;
+		}
+		int resetResult = sqlite3_reset(_statement);
+		if (resetResult != SQLITE_OK) {
+			const char *detail = self.databaseForQuery != nil
+				? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+			self.error = [self errorForCode:resetResult
+				message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(resetResult)]];
+			_exhausted = YES;
+			state->state = 2;
+			return 0;
+		}
+		_exhausted = NO;
 	}
 
 	if (state->state != 2) {
@@ -221,13 +244,21 @@
 					} else {
 						self.error = rowError ?: [self errorForCode:-784 message:NSLocalizedString(@"The cached row could not be read.", @"Error when a cached row cannot be converted.")];
 						sqlite3_reset(_statement);
+						_exhausted = YES;
 						stackbuf[i] = nil;
 						state->state = 2;
 						break;
 					}
 					co = nil;
 				} else if (stepResult == SQLITE_DONE) {
-					sqlite3_reset(_statement);
+					int resetResult = sqlite3_reset(_statement);
+					if (resetResult != SQLITE_OK && self.error == nil) {
+						const char *detail = self.databaseForQuery != nil
+							? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+						self.error = [self errorForCode:resetResult
+							message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(resetResult)]];
+					}
+					_exhausted = YES;
 					stackbuf[i] = nil;
 					state->state = 2;
 					break;
@@ -237,6 +268,7 @@
 					self.error = [self errorForCode:stepResult
 						message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(stepResult)]];
 					sqlite3_reset(_statement);
+					_exhausted = YES;
 					stackbuf[i] = nil;
 					state->state = 2;
 					break;

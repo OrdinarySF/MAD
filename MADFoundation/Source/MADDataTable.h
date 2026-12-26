@@ -63,6 +63,10 @@ typedef NS_ENUM(short, MADDataTableParameters) {
 @end
 
 /// Random access to stored rows, and the row/column counts.
+/// The error-less array readers (`allObjects`, `objectAtRow:limit:`) are legacy
+/// convenience APIs: a row-read failure stops the array and is not reported to
+/// the caller.  Publication and export consumers use the error-reporting row
+/// reader or a MADDataTableObjectEnumerator's `error` property instead.
 @protocol MADDataTableReading <NSObject>
 @required
 - (nullable id)objectAtRow:(NSUInteger)row;
@@ -81,7 +85,9 @@ typedef NS_ENUM(short, MADDataTableParameters) {
 - (nonnull NSEnumerator<MADDataColumn *> *)columnsEnumerator;
 /// Nil when the table cannot answer one: the abstract base in Release, or
 /// MADDataTableFast with no columns -- both answer nil rather than an empty
-/// enumerator, so callers must nil-check.
+/// enumerator, so callers must nil-check.  On MADDataTableFast, a preparation
+/// failure after columns exist is carried on the returned enumerator's `error`
+/// property (see MADDataTableObjectEnumerator) rather than returning nil.
 - (nullable NSEnumerator *)objectEnumerator;
 /// Optional: these three are sqlite-only.  MADDataTableVirtual stores its rows in
 /// memory and has no sorted cursor or group-key lookup, so it cannot honour them.

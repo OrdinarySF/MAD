@@ -141,7 +141,10 @@ NS_ASSUME_NONNULL_BEGIN
 								error:(NSError * _Nullable __autoreleasing *)error;
 
 /// The rows in table order, each keyed by column key; nil when the result has no
-/// columns at all.
+/// columns at all.  This legacy error-less API returns a MADDataTableObjectEnumerator
+/// when columns exist: preparation, step and conversion failures are carried on
+/// that enumerator's `error` property and stop enumeration, but callers that need
+/// an explicit NSError should use rowReaderFromRow:limit:error:.
 - (nullable NSEnumerator <NSDictionary <NSString *, id> *> *)rowEnumerator;
 
 /// A forward-only reader over rows starting at `offset` and returning at most

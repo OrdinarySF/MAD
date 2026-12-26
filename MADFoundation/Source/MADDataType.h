@@ -102,6 +102,13 @@ SEL MADDataTypeSelectorForSorting(MADDataType dataType);
 /// is @c "i", the same type integer 1 uses, so the class is consulted as well.
 BOOL MADNumberIsBoolean(NSNumber *number);
 
+/// Reads a property-list or JSON metadata integer without truncating or
+/// coercing its representation.  Accepts only non-boolean NSNumber values whose
+/// storage class is an integer type, in range for NSUInteger and non-negative.
+/// Fractional and integral floating-point values, booleans, non-finite values,
+/// missing values, strings, arrays and dictionaries are refused.
+BOOL MADNumberGetStrictUnsignedInteger(id _Nullable value, NSUInteger * _Nullable outValue);
+
 NS_ASSUME_NONNULL_END
 
 #endif

@@ -24,6 +24,8 @@
 #import <Foundation/NSDecimalNumber.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDataTableObjectEnumerator.h>
+#import <MADSqlite3/MADDataTableSingleColumnEnumerator.h>
+#import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffset.h>
 #import "sqlite3.h"
@@ -1871,6 +1873,213 @@ static void testReadOnlyCacheRowReadFailuresCannotBecomeNullRows(void) {
 }
 
 
+static void testLoadWithPlistRejectsMalformedRecordedRowCounts(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(directory, 781, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(source != nil, "the four-row source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	NSArray *badFour = @[@4.5, @4.0, @(-1), @YES, @NO, @(NAN), @(INFINITY), @(-INFINITY), @(1e20),
+						 @"4", @[@4], @{@"count": @4}];
+	for (id bad in badFour) {
+		NSMutableDictionary *mutated = [plist mutableCopy];
+		mutated[@"rowCounter"] = bad;
+		MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:781 cacheDirectory:directory];
+		NSError *loadError = nil;
+		BOOL threw = NO;
+		BOOL loaded = NO;
+		@try {
+			loaded = [reloaded loadWithPlist:mutated error:&loadError];
+		} @catch (NSException *exception) {
+			threw = YES;
+		}
+		MAD_PASS(!threw, "malformed rowCounter %s does not raise an exception", [[bad description] UTF8String]);
+		MAD_PASS(!loaded, "malformed rowCounter %s is refused", [[bad description] UTF8String]);
+		MAD_PASS(loadError != nil && [loadError.domain isEqualToString:MADDataTableErrorDomain] && loadError.code == -7,
+				 "malformed rowCounter %s reports the invalid-row-count error", [[bad description] UTF8String]);
+	}
+	NSMutableDictionary *missing = [plist mutableCopy];
+	[missing removeObjectForKey:@"rowCounter"];
+	MADDataTableFast *missingReload = [[MADDataTableFast alloc] initWithId:781 cacheDirectory:directory];
+	NSError *missingError = nil;
+	MAD_PASS(![missingReload loadWithPlist:missing error:&missingError], "a missing rowCounter is refused");
+	MAD_PASS(missingError != nil && [missingError.domain isEqualToString:MADDataTableErrorDomain] && missingError.code == -7,
+			 "a missing rowCounter reports the invalid-row-count error");
+	MADDataTableFast *valid = [[MADDataTableFast alloc] initWithId:781 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([valid loadWithPlist:plist error:&error] && valid.rowCounter == (NSUInteger)4,
+			 "a valid positive recorded count still loads: %s", [[error description] UTF8String]);
+
+	MADDataTableFast *zero = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:directory];
+	MADDataColumn *zeroColumn = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	zeroColumn.fieldName = zeroColumn.identifier;
+	zeroColumn.type = MADDataTypeString;
+	[zero addColumn:zeroColumn];
+	NSDictionary *zeroPlist = [zero copyPlist];
+	NSURL *zeroMap = [directory URLByAppendingPathComponent:[zero newFilenameMDCache]];
+	MAD_PASS([zero cacheWithUrl:zeroMap error:&error], "zero-row fixture map is written");
+	[zero closeConnections];
+	NSArray *badZero = @[@0.5, @0.0, @(-0.5), @YES, @NO, @(NAN), @(INFINITY), @(1e20), @"0", @[@0], @{@"count": @0}];
+	for (id bad in badZero) {
+		NSMutableDictionary *mutated = [zeroPlist mutableCopy];
+		mutated[@"rowCounter"] = bad;
+		MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:directory];
+		NSError *loadError = nil;
+		BOOL threw = NO;
+		BOOL loaded = NO;
+		@try {
+			loaded = [reloaded loadWithPlist:mutated error:&loadError];
+		} @catch (NSException *exception) {
+			threw = YES;
+		}
+		MAD_PASS(!threw, "malformed zero-row rowCounter %s does not raise", [[bad description] UTF8String]);
+		MAD_PASS(!loaded, "malformed zero-row rowCounter %s is refused", [[bad description] UTF8String]);
+		MAD_PASS(loadError != nil && [loadError.domain isEqualToString:MADDataTableErrorDomain] && loadError.code == -7,
+				 "malformed zero-row rowCounter %s reports the invalid-row-count error", [[bad description] UTF8String]);
+	}
+	MADDataTableFast *validZero = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([validZero loadWithPlist:zeroPlist error:&error] && validZero.rowCounter == (NSUInteger)0,
+			 "a valid zero recorded count still loads: %s", [[error description] UTF8String]);
+	[validZero closeConnections];
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testObjectEnumeratorPreparationFailureIsCarriedNotDiscarded(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(directory, 783, @[@"x", @"y"], &error);
+	MAD_PASS(source != nil, "the preparation-failure source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	MADDataTableFast *loaded = [[MADDataTableFast alloc] initWithId:783 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([loaded loadWithPlist:plist error:&error], "the healthy table loads first: %s", [[error description] UTF8String]);
+	[loaded closeConnections];
+	NSData *data = [NSData dataWithContentsOfURL:loaded.rowDatabaseURL options:0 error:NULL];
+	MAD_PASS(data.length > 0, "the loaded row file has bytes");
+	NSData *truncated = [data subdataWithRange:NSMakeRange(0, (NSUInteger)(data.length * 0.6))];
+	MAD_PASS([truncated writeToURL:loaded.rowDatabaseURL atomically:YES], "the row file is truncated");
+	NSEnumerator *raw = [loaded objectEnumerator];
+	MAD_PASS(raw != nil, "a preparation failure is carried by an empty enumerator, not discarded as nil");
+	MADDataTableObjectEnumerator *enumerator = (MADDataTableObjectEnumerator *)raw;
+	MAD_PASS(enumerator.error != nil && [enumerator.error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain]
+			 && enumerator.error.code == MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+			 "the carried preparation error reports the integrity failure");
+	MAD_PASS([enumerator nextObject] == nil && enumerator.error != nil, "the error-carrying enumerator yields no rows and keeps its error");
+	NSFastEnumerationState state = {0};
+	__unsafe_unretained id stack[4];
+	MAD_PASS([enumerator countByEnumeratingWithState:&state objects:stack count:4] == (NSUInteger)0 && enumerator.error != nil,
+			 "fast enumeration keeps the preparation failure");
+	MADDataTableObjectEnumerator *sorted = (MADDataTableObjectEnumerator *)[loaded enumeratorForAllObjectsSorted];
+	MAD_PASS(sorted != nil && sorted.error != nil, "the sorted convenience enumerator carries the failure");
+	MADDataTableSingleColumnEnumerator *rowids = (MADDataTableSingleColumnEnumerator *)[loaded enumeratorForAllObjectsSortedRowIdOnly];
+	MAD_PASS(rowids != nil && rowids.error != nil, "the single-column convenience enumerator carries the failure");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testEnumeratorErrorRetentionNormalExhaustionAndEarlyTermination(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(directory, 784, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(source != nil, "the error-retention source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	const char invalid[] = { (char)0xFF };
+	MAD_PASS(MADIntegritySetRawText(source, 4, invalid, 1), "the last row is made invalid UTF-8");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:784 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([reloaded loadWithPlist:plist error:&error], "the invalid tail table loads: %s", [[error description] UTF8String]);
+
+	MADDataTableObjectEnumerator *failed = [reloaded objectEnumeratorFromRow:0 limit:NSNotFound error:&error];
+	MAD_PASS(failed != nil && error == nil, "the failing enumerator opens");
+	NSUInteger delivered = 0;
+	while ([failed nextObject] != nil) delivered++;
+	MAD_PASS(delivered == (NSUInteger)3 && failed.error != nil, "the healthy prefix is delivered and the bad row is reported");
+	NSError *captured = failed.error;
+	NSFastEnumerationState state = {0};
+	__unsafe_unretained id stack[4];
+	MAD_PASS([failed countByEnumeratingWithState:&state objects:stack count:4] == (NSUInteger)0,
+			 "a failed enumerator does not restart on fast enumeration");
+	MAD_PASS(failed.error == captured, "the original conversion error is retained");
+	MAD_PASS([failed nextObject] == nil && failed.error == captured, "nextObject keeps the original error");
+	[failed close];
+	MAD_PASS(failed.error == captured, "closing after a step failure does not replace the error");
+	[failed close];
+	MAD_PASS(failed.error == captured, "close is idempotent and keeps the error");
+	[reloaded closeConnections];
+
+	MADDataTableFast *healthySource = MADIntegrityCachedTextTable(directory, 785, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(healthySource != nil, "the healthy enumerator source is cached: %s", [[error description] UTF8String]);
+	MADDataTableObjectEnumerator *healthy = [healthySource objectEnumerator];
+	MAD_PASS(healthy != nil, "the healthy object enumerator opens");
+	NSMutableArray *firstPass = [NSMutableArray array];
+	for (NSDictionary *item in healthy) [firstPass addObject:item[@"value"]];
+	MAD_PASS_EQUAL(firstPass, (@[@"a", @"b", @"c", @"d"]), "fast enumeration delivers all rows");
+	MAD_PASS(healthy.error == nil, "normal exhaustion has no error");
+	MAD_PASS([healthy nextObject] == nil, "normal exhaustion remains exhausted after fast enumeration");
+	NSMutableArray *secondPass = [NSMutableArray array];
+	for (NSDictionary *item in healthy) [secondPass addObject:item[@"value"]];
+	MAD_PASS_EQUAL(secondPass, (@[@"a", @"b", @"c", @"d"]), "a second fast enumeration restarts normally");
+	MAD_PASS(healthy.error == nil, "the restarted enumeration ends without error");
+	[healthy close];
+	MAD_PASS(healthy.error == nil && [healthy nextObject] == nil, "normal close has no error");
+	MADDataTableObjectEnumerator *early = [healthySource objectEnumerator];
+	NSUInteger seen = 0;
+	for (NSDictionary *item in early) {
+		(void)item;
+		if (++seen == 2) break;
+	}
+	MAD_PASS(seen == (NSUInteger)2 && early.error == nil, "early termination is not an error");
+	[early close];
+	MAD_PASS(early.error == nil, "closing after early termination is not an error");
+
+	MADDataTableSingleColumnEnumerator *rowids = (MADDataTableSingleColumnEnumerator *)[healthySource enumeratorForAllObjectsSortedRowIdOnly];
+	MAD_PASS(rowids != nil, "the rowid enumerator opens");
+	NSUInteger rowidCount = 0;
+	for (NSNumber *rowid in rowids) { (void)rowid; rowidCount++; }
+	MAD_PASS(rowidCount == (NSUInteger)4 && rowids.error == nil, "single-column fast enumeration delivers all rows");
+	MAD_PASS([rowids nextObject] == nil, "a normally exhausted single-column enumerator stays exhausted");
+	NSUInteger rowidSecond = 0;
+	for (NSNumber *rowid in rowids) { (void)rowid; rowidSecond++; }
+	MAD_PASS(rowidSecond == (NSUInteger)4 && rowids.error == nil, "single-column fast enumeration restarts normally");
+	MADDataTableSingleColumnEnumerator *earlyRowids = (MADDataTableSingleColumnEnumerator *)[healthySource enumeratorForAllObjectsSortedRowIdOnly];
+	NSUInteger rowidSeen = 0;
+	for (NSNumber *rowid in earlyRowids) { (void)rowid; if (++rowidSeen == 2) break; }
+	MAD_PASS(rowidSeen == (NSUInteger)2 && earlyRowids.error == nil, "single-column early termination is not an error");
+	[healthySource closeConnections];
+
+	NSString *dbPath = [directory.path stringByAppendingPathComponent:@"review-single-column.sqlite3"];
+	sqlite3 *scratch = NULL;
+	MAD_PASS(sqlite3_open(dbPath.UTF8String, &scratch) == SQLITE_OK, "single-column scratch database opens");
+	MAD_PASS(sqlite3_exec(scratch, "CREATE TABLE scratch (value TEXT);", NULL, NULL, NULL) == SQLITE_OK, "scratch table is created");
+	sqlite3_close(scratch);
+	MADFlatSelectQuery *badQuery = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	badQuery.sql = @"SELECT CAST(X'FF' AS TEXT) AS value;";
+	MADDataColumn *badColumn = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	badColumn.fieldName = badColumn.identifier;
+	badColumn.type = MADDataTypeString;
+	MADDatabaseConnectionSqlite3 *badConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:[NSURL fileURLWithPath:dbPath]];
+	MADDataTableSingleColumnEnumerator *badSingle = [[MADDataTableSingleColumnEnumerator alloc]
+		initWithDatabaseConnection:badConnection
+						   columns:@{@"value": badColumn}
+						columnKeys:@[@"value"]
+							 query:badQuery];
+	MAD_PASS([badSingle nextObject] == nil && badSingle.error != nil
+			 && badSingle.error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "single-column conversion failure is reported");
+	NSError *singleCaptured = badSingle.error;
+	NSFastEnumerationState singleState = {0};
+	__unsafe_unretained id singleStack[2];
+	MAD_PASS([badSingle countByEnumeratingWithState:&singleState objects:singleStack count:2] == (NSUInteger)0,
+			 "a failed single-column enumerator does not restart on fast enumeration");
+	MAD_PASS(badSingle.error == singleCaptured, "the original single-column error is retained");
+	MAD_PASS([badSingle nextObject] == nil && badSingle.error == singleCaptured,
+			 "single-column nextObject keeps the original error");
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -1909,4 +2118,7 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testReadOnlyCacheLoadRefusesRowCountDisagreement),
 	MAD_TEST(testReadOnlyCacheLoadRefusesMissingTableAndMalformedCount),
 	MAD_TEST(testReadOnlyCacheLoadPreservesSqlNullEmptyZeroAndZeroRows),
-	MAD_TEST(testReadOnlyCacheRowReadFailuresCannotBecomeNullRows));
+	MAD_TEST(testReadOnlyCacheRowReadFailuresCannotBecomeNullRows),
+	MAD_TEST(testLoadWithPlistRejectsMalformedRecordedRowCounts),
+	MAD_TEST(testObjectEnumeratorPreparationFailureIsCarriedNotDiscarded),
+	MAD_TEST(testEnumeratorErrorRetentionNormalExhaustionAndEarlyTermination));

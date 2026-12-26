@@ -249,4 +249,60 @@
 	sqlite3_close(database);
 }
 
+- (void)testErrorAwareDecoderDistinguishesNullEmptyAndFailedConversion {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_open(":memory:", &database), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(database,
+		"CREATE TABLE v (t TEXT, b BLOB);"
+		"INSERT INTO v VALUES (NULL, NULL), ('', x''), ('A' || char(0) || 'B', x'000100FF00'), "
+		"('Ünïcode 日本語', x'0102'), (CAST(X'FF' AS TEXT), x'03');",
+		NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT t, b FROM v ORDER BY rowid;", -1, &statement, NULL), SQLITE_OK);
+	NSError *error = nil;
+
+	// SQL NULL and legitimate zero-length values keep their own representations.
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error], [NSNull null]);
+	XCTAssertNil(error);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error], [NSNull null]);
+	XCTAssertNil(error);
+
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error], @"");
+	XCTAssertNil(error);
+	NSData *emptyBlob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error];
+	XCTAssertTrue([emptyBlob isKindOfClass:[NSData class]]);
+	XCTAssertEqual(emptyBlob.length, (NSUInteger)0);
+	XCTAssertNil(error);
+
+	const unsigned char blobBytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	NSString *embedded = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error];
+	XCTAssertEqualObjects(embedded, @"A\0B");
+	XCTAssertEqual(embedded.length, (NSUInteger)3);
+	NSData *blob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error];
+	XCTAssertEqualObjects(blob, [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)]);
+	XCTAssertNil(error);
+
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertEqualObjects([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error], @"Ünïcode 日本語");
+	XCTAssertNil(error);
+
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	error = nil;
+	id invalidText = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error];
+	XCTAssertNil(invalidText);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	error = nil;
+	id validBlobOnSameRow = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error];
+	XCTAssertEqualObjects(validBlobOnSameRow, [NSData dataWithBytes:"\x03" length:1]);
+	XCTAssertNil(error);
+
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
 @end

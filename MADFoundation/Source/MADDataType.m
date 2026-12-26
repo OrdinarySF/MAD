@@ -35,6 +35,42 @@ BOOL MADNumberIsBoolean(NSNumber *number) {
 	return NO;
 }
 
+BOOL MADNumberGetStrictUnsignedInteger(id value, NSUInteger *outValue) {
+	if (value == nil || ![value isKindOfClass: [NSNumber class]]) return NO;
+	NSNumber *number = (NSNumber *)value;
+	if (MADNumberIsBoolean(number)) return NO;
+	const char *type = number.objCType;
+	if (type == NULL || type[0] == '\0') return NO;
+	unsigned long long magnitude = 0;
+	switch (type[0]) {
+		case 'c':
+		case 's':
+		case 'i':
+		case 'l':
+		case 'q': {
+			long long signedValue = number.longLongValue;
+			if (signedValue < 0) return NO;
+			magnitude = (unsigned long long)signedValue;
+			break;
+		}
+		case 'C':
+		case 'S':
+		case 'I':
+		case 'L':
+		case 'Q': {
+			magnitude = number.unsignedLongLongValue;
+			break;
+		}
+		default:
+			// Floating point ('f', 'd', 'D'), boolean ('B') and decimal/unknown
+			// number representations are not exact integer metadata.
+			return NO;
+	}
+	if (magnitude > (unsigned long long)NSUIntegerMax) return NO;
+	if (outValue != NULL) *outValue = (NSUInteger)magnitude;
+	return YES;
+}
+
 //  The comparison selector for a sort or group level.  The cache's sort
 //  descriptors carry it and the in-memory tables sort by it; the report
 //  formatter compares group keys directly from the level's MADDataType

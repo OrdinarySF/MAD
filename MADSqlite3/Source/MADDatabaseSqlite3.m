@@ -127,10 +127,22 @@ static int MADSQLiteBindUTF8Text(sqlite3_stmt *statement, int columnNumber, NSSt
 	return sqlite3_bind_text(statement, columnNumber, utf8, (int)length, SQLITE_TRANSIENT);
 }
 
+static NSError *MADSQLiteValueConversionError(NSString *reason);
+static NSError *MADSQLiteRowAcquisitionError(NSError *underlying);
+
+// sqlite3_column_blob/text return the same NULL as SQL NULL on an OOM
+// conversion, so consult sqlite3_errcode immediately after each call (before any
+// other SQLite interface, as sqlite3.h requires) and keep a genuine zero-length
+// value distinct from a failed extraction.  A zero-length BLOB may legally carry
+// a NULL pointer; an empty TEXT value is a valid zero bytes too.
 static NSData *MADSQLiteResultData(sqlite3_stmt *statement, int column) {
+	sqlite3 *database = sqlite3_db_handle(statement);
+	if (database == NULL) return nil;
 	const void *bytes = sqlite3_column_blob(statement, column);
+	if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
 	int length = sqlite3_column_bytes(statement, column);
-	if (length <= 0) return [NSData data];
+	if (sqlite3_errcode(database) == SQLITE_NOMEM || length < 0) return nil;
+	if (length == 0) return [NSData data];
 	if (bytes == NULL) return nil;
 	return [[NSData alloc] initWithBytes: bytes length: (NSUInteger)length];
 }
@@ -197,9 +209,13 @@ static BOOL MADSQLiteBytesAreValidUTF8(const unsigned char *bytes, NSUInteger le
 #endif
 
 static NSString *MADSQLiteResultText(sqlite3_stmt *statement, int column) {
+	sqlite3 *database = sqlite3_db_handle(statement);
+	if (database == NULL) return nil;
 	const unsigned char *bytes = sqlite3_column_text(statement, column);
+	if (sqlite3_errcode(database) == SQLITE_NOMEM) return nil;
 	int length = sqlite3_column_bytes(statement, column);
-	if (length <= 0) return @"";
+	if (sqlite3_errcode(database) == SQLITE_NOMEM || length < 0) return nil;
+	if (length == 0) return @"";
 	if (bytes == NULL) return nil;
 #if !__APPLE__
 	if (!MADSQLiteBytesAreValidUTF8(bytes, (NSUInteger)length)) return nil;
@@ -1944,63 +1960,77 @@ static void MADSqlite3LogMalformedBinding(MADDatabaseDataBinding *databinding, N
 							[self readRow:rowCounter];
 
 							id resultsForRow = nil;
+							NSError *rowValueError = nil;
 							if (useRowArray) {
 								NSMutableArray *rowValues = [[NSMutableArray alloc] initWithCapacity:(NSUInteger)numberOfColumns];
 								for (int colCtr = 0; colCtr < numberOfColumns; colCtr++) {
 									NSString *fieldKey = fieldKeys[(NSUInteger)colCtr];
 									if (fieldKey != nil) {
 										id value = [MADDatabaseSqlite3 databaseResultValue:statement
-																			 columnNumber:colCtr];
-										[rowValues addObject:value ?: [NSNull null]];
+																			 columnNumber:colCtr
+																				dataType:MADDataTypeUnknown
+																				   error:&rowValueError];
+										if (value == nil) {
+											if (rowValueError == nil) {
+												rowValueError = MADSQLiteValueConversionError(
+													NSLocalizedString(@"The query result could not be read.", @"Failure reason when a stored result value cannot be extracted."));
+											}
+											break;
+										}
+										[rowValues addObject:value];
 									} else {
 										os_log_error(GetSqlite3Log(), "Error: %s at %s", "Field Key is nil.", __PRETTY_FUNCTION__);
 										[rowValues addObject:[NSNull null]];
 									}
 								}
-								resultsForRow = rowValues;
+								if (rowValueError == nil) resultsForRow = rowValues;
 							} else {
 								NSMutableDictionary *rowDictionary = [[NSMutableDictionary alloc] initWithCapacity:(NSUInteger)numberOfColumns];
 								for (int colCtr = 0; colCtr < numberOfColumns; colCtr++) {
 									NSString *fieldKey = fieldKeys[(NSUInteger)colCtr];
 									if (fieldKey != nil) {
-										rowDictionary[fieldKey] = [MADDatabaseSqlite3 databaseResultValue:statement
-																							 columnNumber:colCtr];
+										id value = [MADDatabaseSqlite3 databaseResultValue:statement
+																			 columnNumber:colCtr
+																				dataType:MADDataTypeUnknown
+																				   error:&rowValueError];
+										if (value == nil) {
+											if (rowValueError == nil) {
+												rowValueError = MADSQLiteValueConversionError(
+													NSLocalizedString(@"The query result could not be read.", @"Failure reason when a stored result value cannot be extracted."));
+											}
+											break;
+										}
+										rowDictionary[fieldKey] = value;
 									} else {
 										os_log_error(GetSqlite3Log(), "Error: %s at %s", "Field Key is nil.", __PRETTY_FUNCTION__);
 									}
 								}
-								resultsForRow = rowDictionary;
+								if (rowValueError == nil) resultsForRow = rowDictionary;
 							}
 
-							BOOL insertFailed = NO;
-							NSError *rowInsertError = nil;
-							if (useRowArray) {
-								insertFailed = ![(id <MADDataTableWriting>)dataTable addRow:(NSArray *)resultsForRow
-																						error:&rowInsertError];
-							} else if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
-								insertFailed = ![(id <MADDataTableWriting>)dataTable addRowWithDataForFieldKeys:(NSDictionary *)resultsForRow
-																											error:&rowInsertError];
-							} else {
-								[dataTable addRowWithDataForFieldKeys:(NSDictionary *)resultsForRow];
-							}
-							if (insertFailed) {
+							if (rowValueError != nil) {
 								success = NO;
-								NSMutableDictionary *info = [NSMutableDictionary dictionary];
-								info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping.");
-								NSString *reason = rowInsertError.localizedFailureReason ?: rowInsertError.localizedDescription;
-								if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
-								if (rowInsertError != nil) info[NSUnderlyingErrorKey] = rowInsertError;
-								NSInteger errorCode = MADDatabaseSqlite3ErrorExecuteFailed;
-								if ([rowInsertError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
-									rowInsertError.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
-									errorCode = MADDatabaseSqlite3ErrorValueUnrepresentable;
-								}
-								validationError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-																	  code:errorCode
-																  userInfo:info];
+								validationError = MADSQLiteRowAcquisitionError(rowValueError);
 								stopRowLoop = YES;
 							} else {
-								rowCounter++;
+								BOOL insertFailed = NO;
+								NSError *rowInsertError = nil;
+								if (useRowArray) {
+									insertFailed = ![(id <MADDataTableWriting>)dataTable addRow:(NSArray *)resultsForRow
+																							error:&rowInsertError];
+								} else if ([dataTable respondsToSelector:@selector(addRowWithDataForFieldKeys:error:)]) {
+									insertFailed = ![(id <MADDataTableWriting>)dataTable addRowWithDataForFieldKeys:(NSDictionary *)resultsForRow
+																												error:&rowInsertError];
+								} else {
+									[dataTable addRowWithDataForFieldKeys:(NSDictionary *)resultsForRow];
+								}
+								if (insertFailed) {
+									success = NO;
+									validationError = MADSQLiteRowAcquisitionError(rowInsertError);
+									stopRowLoop = YES;
+								} else {
+									rowCounter++;
+								}
 							}
 						}
 					}
@@ -2885,6 +2915,20 @@ static NSError *MADSQLiteValueConversionError(NSString *reason) {
 						   userInfo:info];
 }
 
+static NSError *MADSQLiteRowAcquisitionError(NSError *underlying) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping.");
+	NSString *reason = underlying.localizedFailureReason ?: underlying.localizedDescription;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
+	NSInteger errorCode = MADDatabaseSqlite3ErrorExecuteFailed;
+	if ([underlying.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+		underlying.code == MADDatabaseSqlite3ErrorValueUnrepresentable) {
+		errorCode = MADDatabaseSqlite3ErrorValueUnrepresentable;
+	}
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain code:errorCode userInfo:info];
+}
+
 static NSError *MADSQLiteRowDatabaseIntegrityError(NSInteger code, NSString *description, NSString *reason) {
 	NSMutableDictionary *info = [NSMutableDictionary dictionary];
 	info[NSLocalizedDescriptionKey] = description;
@@ -3068,8 +3112,12 @@ static BOOL MADSQLitePragmaInteger(sqlite3 *database, const char *sql, sqlite3_i
 		case SQLITE3_TEXT: {
 			NSString *text = MADSQLiteResultText(sqliteStatement, columnNumber);
 			if (text == nil) {
+				sqlite3 *database = sqlite3_db_handle(sqliteStatement);
+				BOOL memoryFailure = (database != NULL && sqlite3_errcode(database) == SQLITE_NOMEM);
 				if (error != NULL) *error = MADSQLiteValueConversionError(
-					NSLocalizedString(@"The stored text value is not valid UTF-8.", @"Failure reason when stored result text cannot be decoded."));
+					memoryFailure
+					? NSLocalizedString(@"The query result could not be read.", @"Failure reason when a stored result text value cannot be extracted.")
+					: NSLocalizedString(@"The stored text value is not valid UTF-8.", @"Failure reason when stored result text cannot be decoded."));
 				return nil;
 			}
 			raw = text;

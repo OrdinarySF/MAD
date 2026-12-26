@@ -72,6 +72,9 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 	@property (nonatomic, strong) NSMutableArray *fastEnumerationObjects;
 	@property (nonatomic, readwrite, copy, nullable) NSError *error;
 
+- (nullable instancetype)initializationFailedWithError:(NSError *)failure
+											callerError:(NSError * _Nullable __autoreleasing *)error;
+
 @end
 
 @implementation MADDataTableObjectEnumerator {
@@ -91,6 +94,21 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 						   userInfo:@{ NSLocalizedDescriptionKey: message ?: @"The cached row could not be read." }];
 }
 
+- (nullable instancetype)initializationFailedWithError:(NSError *)failure
+											callerError:(NSError * _Nullable __autoreleasing *)error {
+	[self close];
+	self.error = failure;
+	_empty = YES;
+	_exhausted = YES;
+	if (error != NULL) {
+		*error = failure;
+		return nil;
+	}
+	// A caller that did not supply an error pointer still receives an empty
+	// enumerator carrying the preparation failure instead of a silent nil.
+	return self;
+}
+
 - (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
 											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
 										 columnKeys:(NSArray <NSString *> *)columnKeys
@@ -106,9 +124,8 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 		[database setDatabaseConnection:databaseConnection];
 		NSError *openError = nil;
 		if (![database openDatabaseReadOnlyWithError: &openError]) {
-			if (error != NULL) *error = openError ?: [self errorForCode:-783 message:NSLocalizedString(@"The cached row database could not be opened.", @"Error when the cached row database cannot be opened.")];
-			[self close];
-			return nil;
+			NSError *failure = openError ?: [self errorForCode:-783 message:NSLocalizedString(@"The cached row database could not be opened.", @"Error when the cached row database cannot be opened.")];
+			return [self initializationFailedWithError:failure callerError:error];
 		}
 		self.databaseForQuery = database;
 
@@ -123,37 +140,31 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 		if (![MADDatabaseSqlite3 verifyRowDatabaseFileIntegrity: (void *)self.databaseForQuery->_database
 															url: databaseURL
 														  error: &integrityError]) {
-			if (error != NULL) *error = integrityError ?: [self errorForCode:-783 message:NSLocalizedString(@"The cached row database is damaged or incomplete.", @"Error when the cached row database file is inconsistent.")];
-			[self close];
-			return nil;
+			NSError *failure = integrityError ?: [self errorForCode:-783 message:NSLocalizedString(@"The cached row database is damaged or incomplete.", @"Error when the cached row database file is inconsistent.")];
+			return [self initializationFailedWithError:failure callerError:error];
 		}
 
 		_empty = columnKeys.count == 0 || columns.count == 0;
 		if (!_empty) {
 			self->_statement = NULL;
-			NSString *sql = [query getSql:nil];
-			if (sql.length == 0) {
-				NSError *sqlError = [self errorForCode:-782 message:NSLocalizedString(@"The cached row query produced no SQL.", @"Error when the cached row query has no SQL text.")];
-				if (error != NULL) *error = sqlError;
-				[self close];
-				return nil;
+			NSError *queryError = nil;
+			NSString *sql = [query getSql:&queryError];
+			if (queryError != nil || sql.length == 0) {
+				NSError *sqlError = queryError ?: [self errorForCode:-782 message:NSLocalizedString(@"The cached row query produced no SQL.", @"Error when the cached row query has no SQL text.")];
+				return [self initializationFailedWithError:sqlError callerError:error];
 			}
 			char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
 			if (queryString == NULL) {
 				NSError *memoryError = [self errorForCode:-782 message:NSLocalizedString(@"The cached row query could not be prepared.", @"Error when the cached row query cannot be allocated.")];
-				if (error != NULL) *error = memoryError;
-				[self close];
-				return nil;
+				return [self initializationFailedWithError:memoryError callerError:error];
 			}
 			int prepareResult = sqlite3_prepare_v2(self.databaseForQuery->_database, queryString, -1, &_statement, NULL);
-			if (prepareResult != SQLITE_OK) {
+			if (prepareResult != SQLITE_OK || _statement == NULL) {
 				const char *detail = sqlite3_errmsg(self.databaseForQuery->_database);
 				NSError *prepareError = [self errorForCode:-782
 					message:[NSString stringWithFormat:@"The cached row query could not be prepared: %s", detail ?: sqlite3_errstr(prepareResult)]];
 				sqlite3_free(queryString);
-				if (error != NULL) *error = prepareError;
-				[self close];
-				return nil;
+				return [self initializationFailedWithError:prepareError callerError:error];
 			}
 			sqlite3_free(queryString);
 		}
@@ -171,28 +182,24 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
 										 columnKeys:(NSArray <NSString *> *)columnKeys
 											 query:(MADQuery *)query {
-	NSError *failure = nil;
-	MADDataTableObjectEnumerator *opened = [self initWithDatabaseConnection: databaseConnection
-																	 columns: columns
-																  columnKeys: columnKeys
-																	   query: query
-																	   error: &failure];
-	if (opened != nil) return opened;
-	// Callers that cannot receive an error still need to see why enumeration
-	// produced no rows; the empty enumerator carries the preparation failure.
-	MADDataTableObjectEnumerator *empty = [[MADDataTableObjectEnumerator alloc] init];
-	empty->_empty = YES;
-	empty->_exhausted = YES;
-	empty->_statement = NULL;
-	empty.fastEnumerationObjects = [[NSMutableArray alloc] init];
-	empty.error = failure ?: [self errorForCode:-783 message:NSLocalizedString(@"The cached row database could not be opened.", @"Error when the cached row database cannot be opened.")];
-	return empty;
+	return [self initWithDatabaseConnection:databaseConnection
+									columns:columns
+								 columnKeys:columnKeys
+									  query:query
+									  error:NULL];
 }
 
 - (void)close {
 	if (_statement != NULL) {
-		sqlite3_finalize(_statement);
+		sqlite3_stmt *statement = _statement;
 		_statement = NULL;
+		int finalizeResult = sqlite3_finalize(statement);
+		if (finalizeResult != SQLITE_OK && self.error == nil) {
+			const char *detail = self.databaseForQuery != nil
+				? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+			self.error = [self errorForCode:finalizeResult
+				message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(finalizeResult)]];
+		}
 	}
 	MADDatabaseSqlite3 *database = self.databaseForQuery;
 	if (database != nil) {
@@ -244,10 +251,28 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 	if (state->state == 0) {
 		state->state = 1;
 		state->mutationsPtr = &state->extra[0];
-		if (_statement == NULL) return 0;
-		sqlite3_reset(_statement);
+		state->itemsPtr = stackbuf;
+		if (_statement == NULL || _empty) {
+			state->state = 2;
+			return 0;
+		}
+		if (self.error != nil) {
+			// A previous step or conversion failure is sticky: do not reset the
+			// statement and silently start the query over.
+			state->state = 2;
+			return 0;
+		}
+		int resetResult = sqlite3_reset(_statement);
+		if (resetResult != SQLITE_OK) {
+			const char *detail = self.databaseForQuery != nil
+				? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+			self.error = [self errorForCode:resetResult
+				message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(resetResult)]];
+			_exhausted = YES;
+			state->state = 2;
+			return 0;
+		}
 		_exhausted = NO;
-		self.error = nil;
 		[self.fastEnumerationObjects removeAllObjects];
 	}
 
@@ -268,13 +293,21 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 					} else {
 						self.error = rowError ?: [self errorForCode:-784 message:NSLocalizedString(@"The cached row could not be read.", @"Error when a cached row cannot be converted.")];
 						sqlite3_reset(_statement);
+						_exhausted = YES;
 						stackbuf[i] = nil;
 						state->state = 2;
 						break;
 					}
 					co = nil;
 				} else if (stepResult == SQLITE_DONE) {
-					sqlite3_reset(_statement);
+					int resetResult = sqlite3_reset(_statement);
+					if (resetResult != SQLITE_OK && self.error == nil) {
+						const char *detail = self.databaseForQuery != nil
+							? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+						self.error = [self errorForCode:resetResult
+							message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(resetResult)]];
+					}
+					_exhausted = YES;
 					stackbuf[i] = nil;
 					state->state = 2;
 					break;
@@ -284,6 +317,7 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 					self.error = [self errorForCode:stepResult
 						message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(stepResult)]];
 					sqlite3_reset(_statement);
+					_exhausted = YES;
 					stackbuf[i] = nil;
 					state->state = 2;
 					break;

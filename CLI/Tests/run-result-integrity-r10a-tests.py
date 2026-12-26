@@ -220,6 +220,55 @@ def table_name_of(rowdb: Path) -> str:
         con.close()
 
 
+def mutate_map_row_counter(cache: Path, receipt: dict, value=..., key_exists: bool = True,
+                           map_path: Path | None = None) -> None:
+    path = map_path if map_path is not None else cache / receipt["columnMapFile"]
+    with path.open("rb") as handle:
+        plist = plistlib.load(handle)
+    if not key_exists:
+        plist.pop("rowCounter", None)
+    else:
+        plist["rowCounter"] = value
+    with path.open("wb") as handle:
+        plistlib.dump(plist, handle, fmt=plistlib.FMT_BINARY)
+
+
+def mutate_receipt_row_count(cache: Path, value=..., key_exists: bool = True) -> None:
+    path = cache / "generation.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not key_exists:
+        data.pop("rowCount", None)
+    else:
+        data["rowCount"] = value
+    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+
+
+def expect_metadata_refusal(mad: Mad, name: str, case: Path, home: Path, doc_name: str = "Doc.mad"):
+    proc, payload = mad.json(["result", doc_name], case, home)
+    check(f"{name} result refuses", proc.returncode != 0 and payload.get("ok") is False
+          and isinstance((payload.get("error") or {}).get("code"), str)
+          and bool((payload.get("error") or {}).get("code")),
+          f"exit {proc.returncode}: {str(payload)[:300]}")
+    check(f"{name} result emits no rows", "rows" not in payload, str(payload)[:200])
+    text = json.dumps(payload)
+    check(f"{name} result has no exception escape",
+          "unrecognized selector" not in text and "NSException" not in text, text[:300])
+    proc, inspected = mad.json(["inspect", doc_name], case, home)
+    cache = inspected.get("cache") if isinstance(inspected, dict) else None
+    check(f"{name} inspect refuses gracefully",
+          proc.returncode == 0 and isinstance(cache, dict) and cache.get("available") is False
+          and "unrecognized selector" not in proc.stdout and "NSException" not in proc.stdout,
+          f"exit {proc.returncode}: {str(inspected)[:300]}")
+
+
+def strip_modern_metadata(cache: Path, receipt: dict) -> None:
+    for path in (cache / "generation.json",
+                 cache / "publication-format.json",
+                 cache / receipt["columnMapFile"],
+                 cache / (receipt["generation"] + ".telemetry.json")):
+        path.unlink(missing_ok=True)
+
+
 def surface(mad: Mad, args, case: Path, home: Path, destination: Path | None = None):
     proc = mad.run(args, case, home)
     payload = None
@@ -577,6 +626,174 @@ def main() -> int:
     data["rowCount"] = 11
     receipt_path.write_text(json.dumps(data), encoding="utf-8")
     expect_refusal(mad, "M receipt-map-count", case, home)
+
+    # ---------------------------------------------------------------- N source conversion
+    # A non-NULL source TEXT value containing invalid UTF-8 must fail acquisition:
+    # the refresh must not publish a new generation with a substituted NULL or
+    # leave the previous healthy generation, result or document damaged.
+    case, home, cache, receipt, doc = refresh_case(mad, work, template_db, "N-source-conversion")
+    receipt_path = cache / "generation.json"
+    rowdb_path = cache / receipt["rowFile"]
+    receipt_before = receipt_path.read_bytes()
+    rowdb_before = rowdb_path.read_bytes()
+    doc_path = case / doc
+    doc_before = doc_path.read_bytes()
+    result_before_proc, result_before = mad.json(["result", doc], case, home)
+    check("N healthy result precondition", result_before_proc.returncode == 0
+          and result_before.get("rows") == expected_json_rows(), str(result_before)[:200])
+    source_db = case / "ledger.sqlite3"
+    con = sqlite3.connect(source_db)
+    con.execute("UPDATE ledger SET note = CAST(X'FF' AS TEXT) WHERE entry_id = 1006")
+    con.commit(); con.close()
+    proc, payload = mad.json(["refresh", doc], case, home)
+    check("N invalid source UTF-8 refuses refresh", proc.returncode != 0 and payload.get("ok") is False,
+          f"exit {proc.returncode}: {str(payload)[:300]}")
+    refresh_error = payload.get("error") or {}
+    check("N refresh reports invalid stored text conversion",
+          refresh_error.get("code") in ("E_SOURCE", "E_UNREPRESENTABLE")
+          and "not valid UTF-8" in refresh_error.get("message", "")
+          and payload.get("published") is False, str(payload)[:300])
+    check("N refresh preserves receipt bytes", receipt_path.read_bytes() == receipt_before)
+    check("N refresh preserves published row database", rowdb_path.read_bytes() == rowdb_before)
+    check("N refresh preserves original document bytes", doc_path.read_bytes() == doc_before)
+    check("N failed refresh leaves no published replacement",
+          len(list(cache.glob("*.maddb"))) == 1 and json.loads(receipt_path.read_text(encoding="utf-8"))["generation"] == receipt["generation"],
+          str(sorted(p.name for p in cache.iterdir())))
+    proc, after = mad.json(["result", doc], case, home)
+    check("N previous healthy result remains readable and unsubstituted",
+          proc.returncode == 0 and after.get("rows") == expected_json_rows()
+          and after.get("rows")[5][3] == "adjust-b", f"exit {proc.returncode}: {str(after)[:300]}")
+
+    # ---------------------------------------------------------------- O recorded metadata
+    # Strict validation of the original recorded row-count representation in the
+    # receipt, the modern column map, and a legacy stable map.
+    modern_metadata = [
+        ("map-float-12.5", "map", 12.5),
+        ("map-float-12.0", "map", 12.0),
+        ("map-fraction-0.5", "map", 0.5),
+        ("map-negative-int", "map", -1),
+        ("map-negative-float", "map", -0.5),
+        ("map-bool-true", "map", True),
+        ("map-bool-false", "map", False),
+        ("map-missing", "map", ...),
+        ("map-string", "map", "12"),
+        ("map-array", "map", [12]),
+        ("map-dict", "map", {"count": 12}),
+        ("map-nan", "map", float("nan")),
+        ("map-inf", "map", float("inf")),
+        ("map-negative-inf", "map", float("-inf")),
+        ("map-overflow-double", "map", 1e20),
+        ("receipt-float-12.5", "receipt", 12.5),
+        ("receipt-float-12.0", "receipt", 12.0),
+        ("receipt-fraction-0.5", "receipt", 0.5),
+        ("receipt-negative", "receipt", -1),
+        ("receipt-bool-true", "receipt", True),
+        ("receipt-missing", "receipt", ...),
+        ("receipt-string", "receipt", "12"),
+        ("receipt-array", "receipt", [12]),
+        ("receipt-dict", "receipt", {"count": 12}),
+        ("receipt-overflow-int", "receipt", 18446744073709551616),
+        ("receipt-overflow-float", "receipt", 1e20),
+    ]
+    for name, target, value in modern_metadata:
+        suffix = name.split("-", 1)[1]
+        case, home, cache, receipt, doc = refresh_case(mad, work, template_db, f"O-{name}")
+        if target == "map":
+            if value is ...:
+                mutate_map_row_counter(cache, receipt, key_exists=False)
+            else:
+                mutate_map_row_counter(cache, receipt, value)
+        else:
+            if value is ...:
+                mutate_receipt_row_count(cache, key_exists=False)
+            else:
+                mutate_receipt_row_count(cache, value)
+        expect_metadata_refusal(mad, f"O {name}", case, home)
+
+    zero_metadata = [
+        ("zero-map-float-0.5", "map", 0.5),
+        ("zero-map-float-0.0", "map", 0.0),
+        ("zero-map-negative-float", "map", -0.5),
+        ("zero-map-bool-false", "map", False),
+        ("zero-map-bool-true", "map", True),
+        ("zero-map-missing", "map", ...),
+        ("zero-map-string", "map", "0"),
+        ("zero-map-array", "map", [0]),
+        ("zero-map-dict", "map", {"count": 0}),
+        ("zero-map-nan", "map", float("nan")),
+        ("zero-map-inf", "map", float("inf")),
+        ("zero-map-overflow", "map", 1e20),
+        ("zero-receipt-float-0.5", "receipt", 0.5),
+        ("zero-receipt-negative", "receipt", -1),
+        ("zero-receipt-bool-false", "receipt", False),
+        ("zero-receipt-missing", "receipt", ...),
+        ("zero-receipt-string", "receipt", "0"),
+    ]
+    for name, target, value in zero_metadata:
+        case, home, cache, receipt, doc = refresh_case(mad, work, template_db, f"O-{name}", "Zero.mad", empty=True)
+        if target == "map":
+            if value is ...:
+                mutate_map_row_counter(cache, receipt, key_exists=False)
+            else:
+                mutate_map_row_counter(cache, receipt, value)
+        else:
+            if value is ...:
+                mutate_receipt_row_count(cache, key_exists=False)
+            else:
+                mutate_receipt_row_count(cache, value)
+        expect_metadata_refusal(mad, f"O {name}", case, home, "Zero.mad")
+
+    # Valid integer representations remain usable (positive and zero), and the
+    # supported historical empty-row publication remains usable (case B above).
+    for name, value, zero in (("valid-map-12", 12, False), ("valid-receipt-12", 12, False),
+                              ("valid-zero-map-0", 0, True), ("valid-zero-receipt-0", 0, True)):
+        doc_name = "Zero.mad" if zero else "Doc.mad"
+        case, home, cache, receipt, doc = refresh_case(mad, work, template_db, f"O-{name}", doc_name, empty=zero)
+        if name.startswith("valid-map") or name.startswith("valid-zero-map"):
+            mutate_map_row_counter(cache, receipt, value)
+        else:
+            mutate_receipt_row_count(cache, value)
+        proc, payload = mad.json(["result", doc], case, home)
+        check(f"O {name} remains usable", proc.returncode == 0 and payload.get("ok") is not False
+              and payload.get("rowCount") == (0 if zero else 12), str(payload)[:250])
+
+    # Legacy stable-map publications have no receipt; malformed metadata must
+    # fail gracefully with a structured error, not an Objective-C exception.
+    legacy_metadata = [
+        ("legacy-map-float-12.5", 12.5),
+        ("legacy-map-float-12.0", 12.0),
+        ("legacy-map-fraction-0.5", 0.5),
+        ("legacy-map-negative", -1),
+        ("legacy-map-bool-true", True),
+        ("legacy-map-bool-false", False),
+        ("legacy-map-missing", ...),
+        ("legacy-map-string", "12"),
+        ("legacy-map-array", [12]),
+        ("legacy-map-dict", {"count": 12}),
+        ("legacy-map-nan", float("nan")),
+        ("legacy-map-inf", float("inf")),
+        ("legacy-map-overflow", 1e20),
+    ]
+    for name, value in legacy_metadata:
+        case, home, cache, receipt, doc = refresh_case(mad, work, template_db, f"O-{name}")
+        strip_modern_metadata(cache, receipt)
+        stable = cache / (cache.name + ".mdcache")
+        check(f"O {name} stable map exists", stable.is_file(), str(sorted(p.name for p in cache.iterdir())))
+        if not stable.is_file():
+            continue
+        if value is ...:
+            mutate_map_row_counter(cache, receipt, key_exists=False, map_path=stable)
+        else:
+            mutate_map_row_counter(cache, receipt, value, map_path=stable)
+        expect_metadata_refusal(mad, f"O {name}", case, home)
+
+    case, home, cache, receipt, doc = refresh_case(mad, work, template_db, "O-legacy-map-valid-12")
+    strip_modern_metadata(cache, receipt)
+    stable = cache / (cache.name + ".mdcache")
+    mutate_map_row_counter(cache, receipt, 12, map_path=stable)
+    proc, payload = mad.json(["result", doc], case, home)
+    check("O legacy-map-valid-12 remains usable", proc.returncode == 0
+          and payload.get("rows") == expected_json_rows(), str(payload)[:250])
 
     # ---------------------------------------------------------------- serve surfaces
     case, home, cache, receipt, doc = refresh_case(mad, work, template_db, "serve-late")

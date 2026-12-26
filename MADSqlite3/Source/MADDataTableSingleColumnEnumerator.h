@@ -24,7 +24,9 @@ NS_ASSUME_NONNULL_BEGIN
 									 query:(MADQuery *)query;
 
 /// The open, integrity, prepare, step or conversion failure that stopped
-/// enumeration, or nil at the normal end.
+/// enumeration, or nil at the normal end.  A reported failure is retained across
+/// later reads, fast enumeration and finalization; normal exhaustion and early
+/// termination are not errors.
 @property (nonatomic, readonly, copy, nullable) NSError *error;
 
 @end

@@ -934,9 +934,9 @@ static BOOL MADReceiptValidateEntry(NSDictionary *manifest,
 		if (!MADReceiptValidateColumn(receiptColumn, key, mapColumn, mapFile, error)) return NO;
 	}
 	id mapRowCount = map[@"rowCounter"];
-	if (![mapRowCount isKindOfClass: [NSNumber class]] ||
-		MADNumberIsBoolean((NSNumber *)mapRowCount) ||
-		[(NSNumber *)mapRowCount unsignedLongLongValue] != (unsigned long long)rowCount) {
+	NSUInteger mappedRowCount = 0;
+	if (!MADNumberGetStrictUnsignedInteger(mapRowCount, &mappedRowCount) ||
+		(unsigned long long)mappedRowCount != (unsigned long long)rowCount) {
 		if (error) *error = MADReceiptError([NSString stringWithFormat:
 			@"The generation receipt's row count does not match its column map '%@'.", mapFile]);
 		return NO;

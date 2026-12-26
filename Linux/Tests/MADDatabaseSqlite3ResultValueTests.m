@@ -313,6 +313,50 @@ static void testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob(void) {
 	sqlite3_close(database);
 }
 
+static void testErrorAwareDecoderDistinguishesNullEmptyAndFailedConversion(void) {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_open(":memory:", &database) == SQLITE_OK, "in-memory database opens");
+	MAD_PASS(sqlite3_exec(database,
+		"CREATE TABLE v (t TEXT, b BLOB);"
+		"INSERT INTO v VALUES (NULL, NULL), ('', x''), ('A' || char(0) || 'B', x'000100FF00'), "
+		"('Ünïcode 日本語', x'0102'), (CAST(X'FF' AS TEXT), x'03');",
+		NULL, NULL, NULL) == SQLITE_OK, "error-aware decoder fixture is created");
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT t, b FROM v ORDER BY rowid;", -1, &statement, NULL) == SQLITE_OK,
+		"error-aware select prepares");
+	NSError *error = nil;
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "NULL row is ready");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error], [NSNull null], "SQL NULL stays NSNull");
+	MAD_PASS(error == nil, "SQL NULL has no error");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "empty row is ready");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error], @"", "empty text stays empty");
+	NSData *emptyBlob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error];
+	MAD_PASS([emptyBlob isKindOfClass:[NSData class]] && [emptyBlob length] == (NSUInteger)0, "empty blob stays zero-length data");
+	MAD_PASS(error == nil, "empty text and blob have no error");
+	const unsigned char blobBytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "embedded row is ready");
+	NSString *embedded = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error];
+	MAD_PASS_EQUAL(embedded, @"A\0B", "embedded NUL text preserved");
+	NSData *blob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error];
+	MAD_PASS_EQUAL(blob, [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)], "zero-byte blob preserved");
+	MAD_PASS(error == nil, "valid values have no error");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "unicode row is ready");
+	MAD_PASS_EQUAL([MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error], @"Ünïcode 日本語", "valid Unicode preserved");
+	MAD_PASS(error == nil, "Unicode has no error");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "invalid row is ready");
+	error = nil;
+	id invalidText = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:0 dataType:MADDataTypeUnknown error:&error];
+	MAD_PASS(invalidText == nil, "invalid UTF-8 text is refused");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain]
+			 && error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "invalid text reports a conversion error");
+	error = nil;
+	id validBlob = [MADDatabaseSqlite3 databaseResultValue:statement columnNumber:1 dataType:MADDataTypeUnknown error:&error];
+	MAD_PASS_EQUAL(validBlob, [NSData dataWithBytes:"\x03" length:1], "a valid blob on the same row still decodes");
+	MAD_PASS(error == nil, "a valid blob has no error");
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3ResultValueTests",
 	MAD_TEST(testUntypedFactoryMapsEverySqliteColumnType),
 	MAD_TEST(testCastFactoryMapsTheNumericFamily),
@@ -321,4 +365,5 @@ MAD_TEST_MAIN("MADDatabaseSqlite3ResultValueTests",
 	MAD_TEST(testCastFactoryReadsExactDecimalTextWithoutDoubleRounding),
 	MAD_TEST(testCastFactoryDateFamilyOnANonTextColumnAnswersNothing),
 	MAD_TEST(testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes),
-	MAD_TEST(testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob));
+	MAD_TEST(testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob),
+	MAD_TEST(testErrorAwareDecoderDistinguishesNullEmptyAndFailedConversion));
