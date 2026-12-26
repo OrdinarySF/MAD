@@ -2063,6 +2063,13 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 			selectedManifest = manifest;
 		} else {
 			[document resetCache];
+			if (document.currentResult == nil) {
+				NSError *legacyError = MADCLIPublicationLoadError(document);
+				if (legacyError != nil) {
+					if (lockError) *lockError = legacyError;
+					return NO;
+				}
+			}
 			entry.manifestGenerationTokens = nil;
 			entry.loadedManifest = nil;
 		}
@@ -2318,15 +2325,26 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		if (MADCLIReadReceiptWithParameters(document, entry.parameterValues, &receipt, NULL) == MADCLIReceiptStateValid) publication = receipt;
 	}
 	id publishedAt = [NSNull null];
+	NSString *verificationStructure = @"session";
 	if (resultForQuery.identifier.length > 0 && publication != nil) {
 		NSString *publishedGeneration = rootNode
 			? publication[@"generation"]
 			: publication[@"nodes"][@(query.identifier).stringValue][@"generation"];
 		if ([publishedGeneration isKindOfClass: [NSString class]] &&
-			[publishedGeneration isEqualToString: resultForQuery.identifier] &&
-			[publication[@"publishedAt"] isKindOfClass: [NSString class]]) {
-			publishedAt = publication[@"publishedAt"];
+			[publishedGeneration isEqualToString: resultForQuery.identifier]) {
+			verificationStructure = @"verified";
+			if ([publication[@"publishedAt"] isKindOfClass: [NSString class]]) {
+				publishedAt = publication[@"publishedAt"];
+			}
+		} else {
+			verificationStructure = @"invalid";
 		}
+	} else if (publication != nil) {
+		verificationStructure = @"invalid";
+	} else if (entry.sessionCacheURL != nil) {
+		verificationStructure = @"session";
+	} else {
+		verificationStructure = resultForQuery != nil ? @"legacy" : @"none";
 	}
 	NSMutableDictionary *resultObject = [@{
 		@"query": @(query.identifier),
@@ -2336,6 +2354,7 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		@"rows": rows,
 		@"generation": resultForQuery.identifier ?: [NSNull null],
 		@"publishedAt": publishedAt,
+		@"verification": MADCLIVerificationObject(verificationStructure, !summary),
 	} mutableCopy];
 	if (exactValues) resultObject[@"valueEncoding"] = @"exact";
 	MADCLIServeWriteResult(requestID, [resultObject copy]);

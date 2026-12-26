@@ -163,6 +163,10 @@ typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSSt
 			   isRoot:(BOOL)isRoot
 				error:(NSError * _Nullable __autoreleasing *)error;
 
+/// The offline cache read's diagnostic when a legacy/session cache load was
+/// refused (nil for a missing cache or a healthy load).  Mirrors MADocument.
+@property (readonly, nonatomic, strong, nullable) NSError *publicationLoadError;
+
 @end
 
 NS_ASSUME_NONNULL_END

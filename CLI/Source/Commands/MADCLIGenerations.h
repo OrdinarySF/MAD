@@ -65,6 +65,19 @@ MADCLIReadGenerationManifest(id<MADDocumentDataProtocol> document,
 /// MADocument cannot; the headless document on macOS, Linux and Windows can.
 FOUNDATION_EXPORT BOOL MADCLIDocumentSupportsGenerationReceipts(id<MADDocumentDataProtocol> document);
 
+/// The document's diagnostic from its last offline cache read when that read
+/// was refused (nil for a missing cache or a healthy load).  Works for the
+/// headless document and MADocument adapters.
+FOUNDATION_EXPORT NSError * _Nullable MADCLIPublicationLoadError(id<MADDocumentDataProtocol> document);
+
+/// The additive verification-state object used by metadata-oriented surfaces.
+/// `structure` is "verified", "legacy", "session", "invalid", "unavailable" or
+/// "none"; `rowsRead` distinguishes a completed row read from metadata-only
+/// inspection.  Row content integrity is reported as "not-checked" because the
+/// publication receipt does not bind row content yet (BUG-073, DESIGN-014).
+FOUNDATION_EXPORT NSDictionary<NSString *, NSString *> *MADCLIVerificationObject(NSString * _Nonnull structure,
+																				 BOOL rowsRead);
+
 typedef NS_ENUM(NSInteger, MADCLIReceiptState) {
 	/// No receipt: a pre-receipt cache, including a release-era composed one with
 	/// retained node maps.  Its root may be read as latest-only; pinned and node

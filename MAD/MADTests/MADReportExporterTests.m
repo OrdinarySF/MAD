@@ -1284,7 +1284,7 @@ static void MADPreparedFieldMetadataRun(void) {
 	MAD_PREP_CHECK(amountColumn != nil && amountColumn.type == MADDataTypeDecimal,
 				   "result column is exact Decimal");
 	if (amountColumn == nil) return;
-	amountColumn.type = MADDataTypeNumber;
+	amountColumn.type = MADDataTypeUnknown;
 	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
 				   "changed result schema reformats");
 	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);
@@ -3784,8 +3784,10 @@ static MADHeadlessDocument *MADCompositionComposedDocument(NSString *directory, 
 		[table setValue: queryName forKey: @"name"];
 		RptqObject *idField = insert(@"RptqDatabaseSchemaField", tableId + 2);
 		[idField setValue: @"invoice_id" forKey: @"name"];
+		[idField setValue: @(MADDataTypeInteger) forKey: @"dataType"];
 		RptqObject *amountField = insert(@"RptqDatabaseSchemaField", tableId + 3);
 		[amountField setValue: @"amount" forKey: @"name"];
+		[amountField setValue: @(MADDataTypeDouble) forKey: @"dataType"];
 		[database setValue: @[ table ] forKey: @"hasTables"];
 		[table setValue: @[ idField, amountField ] forKey: @"hasFields"];
 
@@ -3820,6 +3822,7 @@ static MADHeadlessDocument *MADCompositionComposedDocument(NSString *directory, 
 	RptqObject *paymentsSchemaTable = [context objectForEntity: @"RptqDatabaseSchemaTable" identifier: 301];
 	RptqObject *paymentIdSchemaField = [context insertObjectForEntity: @"RptqDatabaseSchemaField" identifier: 304];
 	[paymentIdSchemaField setValue: @"payment_id" forKey: @"name"];
+	[paymentIdSchemaField setValue: @(MADDataTypeInteger) forKey: @"dataType"];
 	NSMutableArray *paymentsFields = [[paymentsSchemaTable valueForKey: @"hasFields"] mutableCopy];
 	[paymentsFields addObject: paymentIdSchemaField];
 	[paymentsSchemaTable setValue: paymentsFields forKey: @"hasFields"];
@@ -4673,8 +4676,10 @@ static MADHeadlessDocument *MADCompositionGraphDocumentOfClass(NSString *directo
 		[table setValue: name forKey: @"name"];
 		RptqObject *idField = insert(@"RptqDatabaseSchemaField", counter++);
 		[idField setValue: @"id" forKey: @"name"];
+		[idField setValue: @(MADDataTypeInteger) forKey: @"dataType"];
 		RptqObject *valueField = insert(@"RptqDatabaseSchemaField", counter++);
 		[valueField setValue: @"value" forKey: @"name"];
+		[valueField setValue: @(MADDataTypeDouble) forKey: @"dataType"];
 		[database setValue: @[ table ] forKey: @"hasTables"];
 		[table setValue: @[ idField, valueField ] forKey: @"hasFields"];
 

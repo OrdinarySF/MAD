@@ -149,7 +149,9 @@ static void testExactDecimalColumnsUseExactAggregateFunctions(void) {
 		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
 		NSString *expected = [NSString stringWithFormat:@"SELECT %@(main.tbl.amount) FROM main.tbl WHERE rowid = 1", functionName];
 		MAD_PASS_EQUAL([query getSql:NULL], expected, "exact decimal aggregate function mapping");
-		MAD_PASS(query.resultDataType == MADDataTypeDecimal, "the aggregate result is typed as Decimal");
+		MADDataType expectedType = (type.integerValue == MTAggregateFunctionTypeCount)
+			? MADDataTypeInteger : MADDataTypeDecimal;
+		MAD_PASS(query.resultDataType == expectedType, "the aggregate result type matches the function");
 	}
 }
 

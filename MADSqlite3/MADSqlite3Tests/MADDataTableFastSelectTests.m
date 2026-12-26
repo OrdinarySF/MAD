@@ -149,6 +149,31 @@ static MADDataTableFast *MADIntegrityCachedTextTable(NSURL *directory, NSUIntege
 	return table;
 }
 
+
+static MADDataTableFast *MADIntegrityCachedSchemaTable(NSURL *directory, NSUInteger tag, NSError **error) {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tag cacheDirectory:directory];
+	MADDataColumn *idColumn = [MADDataColumn newDataColumnWithIdentifier:@"id"];
+	idColumn.fieldName = idColumn.identifier;
+	idColumn.type = MADDataTypeString;
+	MADDataColumn *amountColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amountColumn.fieldName = amountColumn.identifier;
+	amountColumn.type = MADDataTypeDecimal;
+	amountColumn.dataPercision = 2;
+	[table addColumn:idColumn];
+	[table addColumn:amountColumn];
+	if (![table addRowWithDataForFieldKeys:@{ @"id": @"a", @"amount": @"12.50" } error:error]) return nil;
+	NSURL *mapURL = [directory URLByAppendingPathComponent:[table newFilenameMDCache]];
+	if (![table cacheWithUrl:mapURL error:error]) return nil;
+	return table;
+}
+
+static NSString *MADIntegrityColumnKeyForIdentifier(MADDataTableFast *table, NSString *identifier) {
+	for (NSString *key in table.columnKeys) {
+		if ([table.columns[key].identifier isEqualToString:identifier]) return key;
+	}
+	return nil;
+}
+
 static BOOL MADIntegrityCorruptRootPage(MADDataTableFast *table) {
 	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
 	NSData *immutable = [NSData dataWithContentsOfURL:table.rowDatabaseURL options:0 error:NULL];
@@ -2475,6 +2500,76 @@ static NSString *MADSelectStringValue(NSString *name) {
 	XCTAssertTrue(badSingle.error == singleCaptured, @"the original single-column conversion error must be retained");
 	XCTAssertNil([badSingle nextObject]);
 	XCTAssertTrue(badSingle.error == singleCaptured);
+}
+
+
+- (void)testReadOnlyCacheLoadRefusesRowSchemaMismatch {
+	NSURL *directory = self.directory;
+	NSArray<NSString *> *labels = @[@"missing column", @"unexpected column", @"wrong column order", @"declared type contradiction", @"view substitution"];
+	NSError *error = nil;
+	for (NSUInteger index = 0; index < labels.count; index++) {
+		NSString *label = labels[index];
+		NSUInteger tag = 790 + index;
+		MADDataTableFast *source = MADIntegrityCachedSchemaTable(directory, tag, &error);
+		XCTAssertNotNil(source, @"%@", error);
+		NSDictionary *plist = [source copyPlist];
+		NSString *idKey = MADIntegrityColumnKeyForIdentifier(source, @"id");
+		NSString *amountKey = MADIntegrityColumnKeyForIdentifier(source, @"amount");
+		XCTAssertNotNil(idKey); XCTAssertNotNil(amountKey);
+		[source closeConnections];
+		BOOL mutated = NO;
+		if (index == 0) {
+			NSString *sql = [NSString stringWithFormat:
+				@"CREATE TABLE rebuild (\"%@\" TEXT); INSERT INTO rebuild SELECT \"%@\" FROM t%lu; DROP TABLE t%lu; ALTER TABLE rebuild RENAME TO t%lu;",
+				idKey, idKey, (unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+		} else if (index == 1) {
+			mutated = MADIntegrityRawExec(source, [NSString stringWithFormat:@"ALTER TABLE t%lu ADD COLUMN extra TEXT;", (unsigned long)tag]);
+		} else if (index == 2) {
+			NSString *sql = [NSString stringWithFormat:
+				@"CREATE TABLE rebuild (\"%@\" TEXT MAD_DECIMAL, \"%@\" TEXT);"
+				@" INSERT INTO rebuild SELECT \"%@\", \"%@\" FROM t%lu;"
+				@" DROP TABLE t%lu; ALTER TABLE rebuild RENAME TO t%lu;",
+				amountKey, idKey, amountKey, idKey,
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+		} else if (index == 3) {
+			NSString *sql = [NSString stringWithFormat:
+				@"CREATE TABLE rebuild (\"%@\" TEXT, \"%@\" INTEGER);"
+				@" INSERT INTO rebuild SELECT \"%@\", \"%@\" FROM t%lu;"
+				@" DROP TABLE t%lu; ALTER TABLE rebuild RENAME TO t%lu;",
+				idKey, amountKey, idKey, amountKey,
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+		} else {
+			NSString *sql = [NSString stringWithFormat:
+				@"ALTER TABLE t%lu RENAME TO base_t%lu;"
+				@" CREATE VIEW t%lu AS SELECT \"%@\", \"%@\" FROM base_t%lu;",
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag,
+				idKey, amountKey, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+		}
+		XCTAssertTrue(mutated, @"%@ mutation", label);
+		MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:tag cacheDirectory:directory];
+		error = nil;
+		XCTAssertFalse([reloaded loadWithPlist:plist error:&error], @"%@ must be refused", label);
+		XCTAssertNotNil(error, @"%@", label);
+		XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain, @"%@", label);
+		XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowSchemaMismatch, @"%@: %@", label, error);
+	}
+	MADDataTableFast *emptySource = MADIntegrityCachedSchemaTable(directory, 795, &error);
+	XCTAssertNotNil(emptySource, @"%@", error);
+	NSMutableDictionary *emptyMap = [[emptySource copyPlist] mutableCopy];
+	emptyMap[@"columnKeys"] = @[];
+	emptyMap[@"columns"] = @{};
+	[emptySource closeConnections];
+	MADDataTableFast *emptyReload = [[MADDataTableFast alloc] initWithId:795 cacheDirectory:directory];
+	error = nil;
+	XCTAssertFalse([emptyReload loadWithPlist:emptyMap error:&error], @"empty map with rows must be refused");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowSchemaMismatch, @"%@", error);
+
 }
 
 @end

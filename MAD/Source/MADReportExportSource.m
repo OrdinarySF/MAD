@@ -26,11 +26,13 @@
 #import <MAD/RptqDocument.h>
 #import <MAD/RptqDocument+Extras.h>
 #import <MAD/RptqDatabase.h>
+#import <MAD/RptqDatabase+Extras.h>
 #import <MAD/RptqDatabaseSchemaField.h>
 #import <MAD/RptqDatabaseSchemaTable.h>
 #import <MAD/RptqQuery.h>
 #import <MAD/RptqQuery+Extras.h>
 #import <MAD/RptqQueryTable.h>
+#import <MAD/RptqQueryTable+Extras.h>
 #import <MAD/RptqQueryField.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
@@ -406,6 +408,80 @@ static NSString *MADReportExactDecimalText(id value, NSInteger scale, NSString *
 		NSLocalizedDescriptionKey: [NSString stringWithFormat:
 			NSLocalizedString(@"The node '%@' has not been refreshed; refresh the document first.", @"Export of an unrefreshed node."),
 			query.name.length > 0 ? query.name : @"?"] }];
+}
+
++ (NSDictionary<NSString *, RptqDatabaseSchemaField *> *)declaredSchemaFieldsByOutputKeyForDocument:(id<MADDocumentDataProtocol>)document {
+	if (document == nil) return @{};
+	RptqDocument *model = document.activeDocumentModel;
+	if (model == nil) return @{};
+	NSMutableDictionary<NSString *, RptqDatabaseSchemaField *> *fields = [NSMutableDictionary dictionary];
+	NSMutableSet<NSString *> *ambiguous = [NSMutableSet set];
+	void (^record)(NSString *, RptqDatabaseSchemaField *) = ^(NSString *key, RptqDatabaseSchemaField *field) {
+		if (key.length == 0 || field == nil || [ambiguous containsObject:key]) return;
+		RptqDatabaseSchemaField *existing = fields[key];
+		if (existing != nil && existing.identifier != field.identifier) {
+			[ambiguous addObject:key];
+			[fields removeObjectForKey:key];
+			return;
+		}
+		if (existing != nil && existing.decimals != field.decimals &&
+			(existing.decimals > 0 || field.decimals > 0)) {
+			[ambiguous addObject:key];
+			[fields removeObjectForKey:key];
+			return;
+		}
+		fields[key] = field;
+	};
+	NSMutableArray<RptqQuery *> *queries = [NSMutableArray array];
+	NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+	for (RptqDatabase *database in model.hasDatabaseSchemas) {
+		for (RptqQuery *query in database.hasQueries) {
+			if ([seen containsObject:@(query.identifier)]) continue;
+			[seen addObject:@(query.identifier)];
+			[queries addObject:query];
+		}
+	}
+	if (model.rootQuery != nil && ![seen containsObject:@(model.rootQuery.identifier)]) {
+		[seen addObject:@(model.rootQuery.identifier)];
+		[queries addObject:model.rootQuery];
+	}
+	RptqQuery *defaultQuery = model.defaultDatabase.defaultQuery;
+	if (defaultQuery != nil && ![seen containsObject:@(defaultQuery.identifier)]) {
+		[seen addObject:@(defaultQuery.identifier)];
+		[queries addObject:defaultQuery];
+	}
+	for (RptqQuery *query in queries) {
+		BOOL composing = [query isComposing] ||
+			[query.hasQueryTables.anyObject upstreamQuery] != nil;
+		if (composing) {
+			NSArray<RptqQueryField *> *outputs = [query orderedOutputFieldsWithError:NULL] ?: @[];
+			for (RptqQueryField *output in outputs) {
+				if (output.outputKey.length > 0 && output.databaseSchemaField != nil) {
+					record(output.outputKey, output.databaseSchemaField);
+				}
+			}
+		}
+		for (RptqQueryTable *queryTable in query.hasQueryTables) {
+			NSString *alias = [queryTable queryAlias];
+			for (RptqQueryField *field in queryTable.hasQueryFields) {
+				RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+				if (schemaField == nil) continue;
+				if (field.outputKey.length > 0) record(field.outputKey, schemaField);
+				NSString *name = schemaField.name ?: @"";
+				if (alias.length > 0 && name.length > 0) {
+					record([NSString stringWithFormat:@"\"%@\".\"%@\"", alias, name], schemaField);
+					record([NSString stringWithFormat:@"%@.%@", alias, name], schemaField);
+				}
+			}
+		}
+	}
+	NSArray<RptqQueryField *> *compositionOutputs = [model orderedCompositionOutputsWithError:NULL];
+	for (RptqQueryField *output in compositionOutputs ?: @[]) {
+		if (output.outputKey.length > 0 && output.databaseSchemaField != nil) {
+			record(output.outputKey, output.databaseSchemaField);
+		}
+	}
+	return [fields copy];
 }
 
 + (nullable instancetype)sourceWithDocument:(id <MADDocumentDataProtocol>)document

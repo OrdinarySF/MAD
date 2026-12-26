@@ -1481,8 +1481,10 @@ static MADHeadlessDocument *MADCompositionGraphDocumentOfClass(NSString *directo
 		[table setValue: name forKey: @"name"];
 		RptqObject *idField = MADCompositionGraphInsert(context, @"RptqDatabaseSchemaField", counter++);
 		[idField setValue: @"id" forKey: @"name"];
+		[idField setValue: @(MADDataTypeInteger) forKey: @"dataType"];
 		RptqObject *valueField = MADCompositionGraphInsert(context, @"RptqDatabaseSchemaField", counter++);
 		[valueField setValue: @"value" forKey: @"name"];
+		[valueField setValue: @(MADDataTypeDouble) forKey: @"dataType"];
 		[database setValue: @[ table ] forKey: @"hasTables"];
 		[table setValue: @[ idField, valueField ] forKey: @"hasFields"];
 
@@ -4199,7 +4201,7 @@ static void MADPreparedFieldMetadataRun(void) {
 	MAD_PREP_CHECK(amountColumn != nil && amountColumn.type == MADDataTypeDecimal,
 				   "result column is exact Decimal");
 	if (amountColumn == nil) return;
-	amountColumn.type = MADDataTypeNumber;
+	amountColumn.type = MADDataTypeUnknown;
 	MAD_PREP_CHECK([MADReportPageBuilder prepareDocumentForRender:document error:&error],
 				   "changed result schema reformats");
 	texts = MADPreparedFieldTexts(builder, formatter, trim, &error);

@@ -357,6 +357,125 @@ static void testErrorAwareDecoderDistinguishesNullEmptyAndFailedConversion(void)
 	sqlite3_close(database);
 }
 
+
+static void testErrorAwareDecoderRefusesStorageClassContradictingLogicalType(void) {
+	sqlite3 *database = NULL;
+	sqlite3_stmt *statement = NULL;
+	NSError *error = nil;
+	MAD_PASS(sqlite3_open(":memory:", &database) == SQLITE_OK, "in-memory database opens");
+	MAD_PASS(sqlite3_exec(database,
+		"CREATE TABLE v (d TEXT, n NUMERIC, i INTEGER, t TEXT, b BLOB, r REAL, dn REAL, di INTEGER, db BLOB, legacy NUMERIC);"
+		"INSERT INTO v VALUES ('1250.00', 5, 42, 'Café', x'0102', 1.5, 1767225600.0, 1767225600, x'01', 1250.5);"
+		"INSERT INTO v VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
+		NULL, NULL, NULL) == SQLITE_OK, "typed rows created");
+	MAD_PASS(sqlite3_prepare_v2(database, "SELECT d, n, i, t, b, r, dn, di, db, legacy FROM v ORDER BY rowid;", -1, &statement, NULL) == SQLITE_OK, "select prepares");
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "first row ready");
+
+	// Canonical and historical representations that agree with the logical type.
+	NSArray *accepted = @[
+		@[@"decimal text", @0, @(MADDataTypeDecimal)],
+		@[@"number integer", @1, @(MADDataTypeNumber)],
+		@[@"integer cell", @2, @(MADDataTypeInteger)],
+		@[@"string text", @3, @(MADDataTypeString)],
+		@[@"blob cell", @4, @(MADDataTypeBlob)],
+		@[@"real cell", @5, @(MADDataTypeDouble)],
+		@[@"date epoch real", @6, @(MADDataTypeDate)],
+		@[@"date epoch integer", @7, @(MADDataTypeDate)],
+		@[@"legacy numeric decimal", @9, @(MADDataTypeDecimal)],
+	];
+	for (NSArray *entry in accepted) {
+		NSString *label = entry[0];
+		error = nil;
+		id value = [MADDatabaseSqlite3 databaseResultValue: statement
+											 columnNumber: [entry[1] intValue]
+												  dataType: (MADDataType)[entry[2] intValue]
+													 error: &error];
+		MAD_PASS(value != nil && error == nil, "accepted storage class: %s", [label UTF8String]);
+	}
+
+	// A storage class that contradicts the logical column type is refused.
+	NSArray *refused = @[
+		@[@"decimal cell as integer", @0, @(MADDataTypeInteger)],
+		@[@"text cell as blob", @3, @(MADDataTypeBlob)],
+		@[@"blob cell as decimal", @4, @(MADDataTypeDecimal)],
+		@[@"blob cell as date", @8, @(MADDataTypeDate)],
+		@[@"real cell as integer", @5, @(MADDataTypeInteger)],
+	];
+	for (NSArray *entry in refused) {
+		NSString *label = entry[0];
+		error = nil;
+		id value = [MADDatabaseSqlite3 databaseResultValue: statement
+											 columnNumber: [entry[1] intValue]
+												  dataType: (MADDataType)[entry[2] intValue]
+													 error: &error];
+		(void)value; MAD_PASS(value == nil && error != nil, "%s refuses", [label UTF8String]);
+		MAD_PASS([error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] && error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "%s conversion error", [label UTF8String]);
+	}
+
+	// SQL NULL is valid for every logical type.
+	MAD_PASS(sqlite3_step(statement) == SQLITE_ROW, "null row ready");
+	for (NSNumber *type in @[@(MADDataTypeDecimal), @(MADDataTypeInteger), @(MADDataTypeString), @(MADDataTypeBlob), @(MADDataTypeDate)]) {
+		error = nil;
+		id value = [MADDatabaseSqlite3 databaseResultValue: statement
+											 columnNumber: 4
+												  dataType: (MADDataType)type.intValue
+													 error: &error];
+		MAD_PASS_EQUAL(value, [NSNull null], "NULL accepted for any logical type"); MAD_PASS(error == nil, "NULL has no error");
+	}
+	sqlite3_finalize(statement);
+	sqlite3_close(database);
+}
+
+static void testVerifyResultTableSchemaChecksIdentityColumnsOrderAndDeclaredTypes(void) {
+	sqlite3 *database = NULL;
+	MAD_PASS(sqlite3_open(":memory:", &database) == SQLITE_OK, "in-memory schema database opens");
+	MAD_PASS(sqlite3_exec(database,
+		"CREATE TABLE t42 (\"c1\" TEXT, \"c2\" INTEGER, \"c3\" TEXT MAD_DECIMAL, \"c4\" NUMERIC, \"c5\" NONE);"
+		"CREATE TABLE hist (\"a\" NUMERIC, \"b\" TEXT, \"c\" TEXT MAD_DECIMAL);"
+		"CREATE TABLE realcols (\"f\" REAL, \"d\" REAL);"
+		"CREATE VIEW tview AS SELECT c1, c2 FROM t42;",
+		NULL, NULL, NULL) == SQLITE_OK, "schema fixture created");
+	NSArray *names = @[@"c1", @"c2", @"c3", @"c4", @"c5"];
+	NSArray *types = @[@(MADDataTypeString), @(MADDataTypeInteger), @(MADDataTypeDecimal), @(MADDataTypeNumber), @(MADDataTypeBlob)];
+	NSError *error = nil;
+	BOOL ok = [MADDatabaseSqlite3 verifyResultTableSchema:(void *)database tableName:@"t42"
+											  columnNames:names logicalColumnTypes:types error:&error];
+	MAD_PASS(ok && error == nil, "schema check succeeds: %s", [[error description] UTF8String]);
+	error = nil;
+	ok = [MADDatabaseSqlite3 verifyResultTableSchema:(void *)database tableName:@"hist"
+										 columnNames:@[@"a", @"b", @"c"]
+								  logicalColumnTypes:@[@(MADDataTypeDecimal), @(MADDataTypeDecimal), @(MADDataTypeDecimal)]
+											  error:&error];
+	MAD_PASS(ok && error == nil, "historical decimal declarations accepted: %s", [[error description] UTF8String]);
+	error = nil;
+	ok = [MADDatabaseSqlite3 verifyResultTableSchema:(void *)database tableName:@"realcols"
+										 columnNames:@[@"f", @"d"]
+								  logicalColumnTypes:@[@(MADDataTypeFloat), @(MADDataTypeDouble)]
+											  error:&error];
+	MAD_PASS(ok && error == nil, "float/double declarations accepted: %s", [[error description] UTF8String]);
+	struct { NSString *label; NSString *table; NSArray *names; NSArray *types; NSInteger code; NSString *reason; } bad[] = {
+		{@"missing table", @"absent", names, types, MADDatabaseSqlite3ErrorExecuteFailed, @"no such table: absent"},
+		{@"missing column", @"t42", @[@"c1", @"c2", @"c3", @"c4"], @[@(MADDataTypeString), @(MADDataTypeInteger), @(MADDataTypeDecimal), @(MADDataTypeNumber)], MADDatabaseSqlite3ErrorRowSchemaMismatch, @"columns"},
+		{@"unexpected column", @"t42", @[@"c1", @"c2", @"c3", @"c4", @"c5", @"c6"], [types arrayByAddingObject:@(MADDataTypeString)], MADDatabaseSqlite3ErrorRowSchemaMismatch, @"columns"},
+		{@"wrong order", @"t42", @[@"c2", @"c1", @"c3", @"c4", @"c5"], @[@(MADDataTypeInteger), @(MADDataTypeString), @(MADDataTypeDecimal), @(MADDataTypeNumber), @(MADDataTypeBlob)], MADDatabaseSqlite3ErrorRowSchemaMismatch, @"column 1"},
+		{@"declared type contradiction", @"t42", names, @[@(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeDecimal), @(MADDataTypeNumber), @(MADDataTypeBlob)], MADDatabaseSqlite3ErrorRowSchemaMismatch, @"requires TEXT"},
+		{@"view instead of table", @"tview", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeInteger)], MADDatabaseSqlite3ErrorRowSchemaMismatch, @"not an ordinary table"},
+		{@"mismatched logical list", @"t42", names, @[@(MADDataTypeString)], MADDatabaseSqlite3ErrorRowSchemaMismatch, @"type list disagree"},
+	};
+	for (size_t index = 0; index < sizeof(bad) / sizeof(bad[0]); index++) {
+		error = nil;
+		ok = [MADDatabaseSqlite3 verifyResultTableSchema:(void *)database tableName:bad[index].table
+											 columnNames:bad[index].names logicalColumnTypes:bad[index].types error:&error];
+		MAD_PASS(!ok && error != nil, "%s refuses", [bad[index].label UTF8String]);
+		MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] && error.code == bad[index].code,
+				 "%s error classification", [bad[index].label UTF8String]);
+		NSString *reason = error.userInfo[NSLocalizedFailureReasonErrorKey] ?: error.localizedDescription ?: @"";
+		MAD_PASS([reason rangeOfString:bad[index].reason].location != NSNotFound, "%s reason: %s",
+				 [bad[index].label UTF8String], [reason UTF8String]);
+	}
+	sqlite3_close(database);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3ResultValueTests",
 	MAD_TEST(testUntypedFactoryMapsEverySqliteColumnType),
 	MAD_TEST(testCastFactoryMapsTheNumericFamily),
@@ -366,4 +485,6 @@ MAD_TEST_MAIN("MADDatabaseSqlite3ResultValueTests",
 	MAD_TEST(testCastFactoryDateFamilyOnANonTextColumnAnswersNothing),
 	MAD_TEST(testUntypedAndCastFactoriesPreserveEmbeddedNulTextEmptyBlobAndZeroBytes),
 	MAD_TEST(testUntypedFactoryKeepsNullDistinctFromEmptyTextAndBlob),
-	MAD_TEST(testErrorAwareDecoderDistinguishesNullEmptyAndFailedConversion));
+	MAD_TEST(testErrorAwareDecoderDistinguishesNullEmptyAndFailedConversion),
+	MAD_TEST(testErrorAwareDecoderRefusesStorageClassContradictingLogicalType),
+	MAD_TEST(testVerifyResultTableSchemaChecksIdentityColumnsOrderAndDeclaredTypes));

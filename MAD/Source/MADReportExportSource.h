@@ -26,7 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol MADDocumentDataProtocol;
 
-@class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery;
+@class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery, RptqDatabaseSchemaField;
 
 /// A forward-only reader over one slice of a source's rows.  Each call returns
 /// one row keyed by column key, or nil at the end (no error) or on a read
@@ -57,6 +57,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// result (it has not been refreshed).  Shared so the data exporters and the render
 /// exporters refuse an unrefreshed node the same way.
 + (NSError *)errorForUnrefreshedNode:(RptqQuery *)query;
+
+/// Declared schema fields keyed by the result column keys the document's queries
+/// and composition outputs name (the same mapping the exporters use).  A key that
+/// resolves to conflicting schema declarations across queries is omitted rather
+/// than guessed.  Used to cross-check publication metadata against the definition.
++ (NSDictionary<NSString *, RptqDatabaseSchemaField *> *)declaredSchemaFieldsByOutputKeyForDocument:(id <MADDocumentDataProtocol>)document;
 
 @property (readonly, nonatomic, strong) id <MADDocumentDataProtocol> document;
 

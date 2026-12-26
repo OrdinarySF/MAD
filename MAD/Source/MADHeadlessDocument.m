@@ -740,6 +740,10 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	[self.execution resetCache];
 }
 
+- (NSError *)publicationLoadError {
+	return self.execution.publicationLoadError;
+}
+
 #pragma mark - Publication
 
 - (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {

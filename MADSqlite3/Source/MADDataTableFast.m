@@ -624,15 +624,18 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	dispatch_queue_t queue = dispatch_queue_create(MADQueueBulkAdd, DISPATCH_QUEUE_SERIAL);
 	self.queueBulkAdd = queue;
 	
-	// What is stored is the file name, which -cacheUrlForStoredValue: resolves
-	// against the cache directory in use, so the cache outlives the data container
-	// it was written in.  A plist written by an older build still holds an absolute
-	// URL; that form is honoured only while the directory it names exists, because
-	// SQLITE_OPEN_CREATE cannot create a file inside a directory that is gone, and
-	// -openDatabaseWithFlags: asserts when the open fails.  A URL that cannot be
-	// used, and a name that cannot be resolved, are both left nil, which asks
-	// -urlFastCache to build one.  See docs/project/registers/BUGS.md.
 	NSString *storedCache = plist[[MADDataTableFast keyUrlFastCache]];
+	if (storedCache != nil && ![storedCache isKindOfClass:[NSString class]]) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
+					@"Error when a saved result's column map fails logical validation."),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's row database name is not a string.",
+					@"Failure reason when a column map's urlFastCache is not a string."),
+			}];
+		}
+		return NO;
+	}
 	BOOL resolvedStoredCache = NO;
 	if (storedCache.length > 0) {
 		NSURL *resolved = [self cacheUrlForStoredValue: storedCache];
@@ -641,9 +644,23 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	} else {
 		os_log_error(mlog, "[MADDataTableFast %p loadWithPlist] urlFastCache string from plist is nil.", self);
 	}
-	
-	NSNumber *tagWrapper = [plist[[MADDataTableFast keyTag]] copy];
-	self.tag = tagWrapper.unsignedIntegerValue;
+
+	id tagValue = plist[[MADDataTableFast keyTag]];
+	if (tagValue != nil) {
+		NSUInteger parsedTag = 0;
+		if (!MADNumberGetStrictUnsignedInteger(tagValue, &parsedTag)) {
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
+						@"Error when a saved result's column map fails logical validation."),
+					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's result table identity is not a valid unsigned integer.",
+						@"Failure reason when a column map's tag identifying the row table is malformed."),
+				}];
+			}
+			return NO;
+		}
+		self.tag = parsedTag;
+	}
 	
 	NSNumber *bulkInsertLoopWrapper = plist[[MADDataTableFast keyBulkInsertLoop]];
 	_bulkInsertLoop = bulkInsertLoopWrapper.boolValue;
@@ -703,6 +720,53 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 					(unsigned long)recordedRowCount, (unsigned long)observedRowCount]);
 		}
 		return NO;
+	}
+	// Validate the row database's table structure against the column map before
+	// trusting the result metadata.  A missing/extra/reordered column or a
+	// declared SQLite type that contradicts the map's logical column type means
+	// readers would silently misrepresent cells.
+	if (self.columnKeys.count == 0) {
+		if (observedRowCount != 0) {
+			[self closeConnections];
+			if (outError != NULL) {
+				*outError = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+					NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
+						@"Error when a published row database's table or columns disagree with the saved column map."),
+					NSLocalizedString(@"The column map describes no columns but the result table contains rows.",
+						@"Failure reason when an empty column map is paired with a non-empty result table."));
+			}
+			return NO;
+		}
+	} else {
+		MADDatabaseSqlite3 *database = self.databaseForSelects;
+		sqlite3 *handle = (database != nil) ? (sqlite3 *)database->_database : NULL;
+		NSMutableArray<NSNumber *> *logicalTypes = [NSMutableArray arrayWithCapacity:self.columnKeys.count];
+		BOOL columnsComplete = YES;
+		for (NSString *key in self.columnKeys) {
+			MADDataColumn *column = self.columns[key];
+			if (column == nil) {
+				columnsComplete = NO;
+				break;
+			}
+			[logicalTypes addObject:@((NSInteger)column.type)];
+		}
+		NSError *schemaError = nil;
+		if (!columnsComplete ||
+			![MADDatabaseSqlite3 verifyResultTableSchema:(void *)handle
+												tableName:self.tableName
+											  columnNames:self.columnKeys
+									   logicalColumnTypes:logicalTypes
+													error:&schemaError]) {
+			[self closeConnections];
+			if (outError != NULL) {
+				*outError = schemaError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+					NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
+						@"Error when a published row database's table or columns disagree with the saved column map."),
+					NSLocalizedString(@"The column map is missing metadata for one of its columns.",
+						@"Failure reason when a column key has no column metadata at schema validation time."));
+			}
+			return NO;
+		}
 	}
 	self.rowCounter = observedRowCount;
 	return YES;
