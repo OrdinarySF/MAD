@@ -12,7 +12,7 @@
 #import <Foundation/NSEnumerator.h>
 #import <Foundation/NSObject.h>
 
-@class MADDatabaseConnection, MADQuery, MADDataColumn;
+@class MADDatabaseConnection, MADQuery, MADDataColumn, NSError;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -22,6 +22,12 @@ NS_ASSUME_NONNULL_BEGIN
 								   columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
 								columnKeys:(NSArray <NSString *> *)columnKeys
 									 query:(MADQuery *)query;
+
+/// The open, integrity, prepare, step or conversion failure that stopped
+/// enumeration, or nil at the normal end.  A reported failure is retained across
+/// later reads, fast enumeration and finalization; normal exhaustion and early
+/// termination are not errors.
+@property (nonatomic, readonly, copy, nullable) NSError *error;
 
 @end
 

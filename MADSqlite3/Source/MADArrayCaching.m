@@ -498,6 +498,20 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 
 }
 
+- (void)abortBulkInserts {
+	if (_usesLayoutRecords) {
+		if (_layoutBulkOpen) {
+			_layoutBuildFailed = YES;
+			if (_bulkInsertError == nil) {
+				[self layoutSetBulkError:[self layoutErrorWithCode:MADLayoutRecordErrorStoreWrite reason:nil]];
+			}
+		}
+		return;
+	}
+	// The legacy archive path has no transaction rollback.  The matching
+	// -endBulkInserts finishes the batch so the connection is not left mid-transaction.
+}
+
 - (BOOL)prepareStatements {
 	return [self prepareStatementInsert] &&
 		[self prepareStatementSelect] &&

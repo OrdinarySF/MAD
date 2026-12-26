@@ -32,6 +32,7 @@
 
 #import "sqlite3.h"
 #include <limits.h>
+#include <string.h>
 
 // Minimal MADCacheProtocol implementation that points MADArrayCaching at a
 // caller-supplied directory.
@@ -142,6 +143,23 @@ static void MADLayoutConcurrentReader(void *rawContext, size_t worker) {
 - (void)endBulkInsert {
 	self.endBulkInsertCount++;
 	[self.callLog addObject:@"endBulkInsert"];
+}
+
+@end
+
+// Error-reporting dictionary writer: the row loop uses this selector when a
+// destination implements it (MADQLSourceSink and other publication sinks do).
+@interface MADErrorWritePortRecorder : MADWritePortRecorder
+@end
+
+@implementation MADErrorWritePortRecorder
+
+- (BOOL)addRowWithDataForFieldKeys:(NSDictionary<NSString *, id> *)row
+							 error:(NSError * __autoreleasing *)error {
+	[self.callLog addObject:@"addRowWithDataForFieldKeys:error:"];
+	[self.rows addObject:row];
+	if (error != NULL) *error = nil;
+	return YES;
 }
 
 @end
@@ -1162,7 +1180,7 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	sqlite3 *handle = NULL;
 	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
-	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
 	sqlite3_close(handle);
 
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
@@ -1235,7 +1253,7 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	sqlite3 *handle = NULL;
 	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
-	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
 	sqlite3_close(handle);
 
 	MADArrayCachingDirectoryDouble *reading = [[MADArrayCachingDirectoryDouble alloc] init];
@@ -1590,6 +1608,178 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	XCTAssertNotNil(error);
 	XCTAssertEqualObjects(stepFailure.callLog, @[],
 						  @"a step error before the first row leaves the destination untouched");
+}
+
+#pragma mark - Source acquisition conversion failures
+
+- (void)testSourceAcquisitionRefusesInvalidUTF8OnArrayAndDictionaryPaths {
+	sqlite3 *ddl = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &ddl), SQLITE_OK);
+	const char *schema =
+		"CREATE TABLE source (id INTEGER, note TEXT);"
+		"INSERT INTO source VALUES (1, 'first'), (2, 'second'), (3, 'third'), (4, 'fourth'), (5, 'fifth');"
+		"UPDATE source SET note = CAST(X'FF' AS TEXT) WHERE id = 4;";
+	XCTAssertEqual(sqlite3_exec(ddl, schema, NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(ddl);
+
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = self.tempDirectory;
+
+	// Array path: MADDataTableFast receives values directly.
+	MADDataTableFast *fast = [[MADDataTableFast alloc] initWithId:64 fromCache:YES];
+	fast.cacheDelegate = cacheDouble;
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, note FROM source ORDER BY id"
+							  fieldKeys:@[@"id", @"note"]
+						   onConnection:nil
+						intoResultTable:fast
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	XCTAssertFalse(success, @"invalid stored UTF-8 must abort array acquisition");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	XCTAssertEqual([fast numberOfRows], (NSUInteger)3);
+	XCTAssertEqual(fast.rowCounter, (NSUInteger)3);
+	XCTAssertEqualObjects([fast objectAtRow:0][@"note"], @"first");
+	XCTAssertEqualObjects([fast objectAtRow:1][@"note"], @"second");
+	XCTAssertEqualObjects([fast objectAtRow:2][@"note"], @"third");
+	XCTAssertEqual([fast objectAtRow:3], nil, @"the failed row was never inserted");
+
+	// Dictionary path, error-reporting writer.
+	MADErrorWritePortRecorder *recorder = [[MADErrorWritePortRecorder alloc] init];
+	error = nil;
+	success = [database executeSQL:@"SELECT id, note FROM source ORDER BY id"
+						 fieldKeys:@[@"id", @"note"]
+					  onConnection:nil
+				   intoResultTable:recorder
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						   withError:&error];
+	XCTAssertFalse(success, @"invalid stored UTF-8 must abort dictionary acquisition");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	XCTAssertEqual(recorder.rows.count, (NSUInteger)3);
+	XCTAssertEqualObjects(recorder.rows[0][@"note"], @"first");
+	XCTAssertEqualObjects(recorder.rows[1][@"note"], @"second");
+	XCTAssertEqualObjects(recorder.rows[2][@"note"], @"third");
+
+	// Dictionary path, legacy void writer: conversion fails before the write.
+	MADWritePortRecorder *legacy = [[MADWritePortRecorder alloc] init];
+	error = nil;
+	success = [database executeSQL:@"SELECT id, note FROM source ORDER BY id"
+						 fieldKeys:@[@"id", @"note"]
+					  onConnection:nil
+				   intoResultTable:legacy
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						   withError:&error];
+	XCTAssertFalse(success, @"a void writer does not make a conversion failure succeed");
+	XCTAssertNotNil(error);
+	XCTAssertEqual(legacy.rows.count, (NSUInteger)3);
+	XCTAssertEqualObjects(legacy.rows[2][@"note"], @"third");
+
+	// The connection remains usable after the failed acquisition.
+	error = nil;
+	MADErrorWritePortRecorder *after = [[MADErrorWritePortRecorder alloc] init];
+	success = [database executeSQL:@"SELECT 7 AS id, 'ok' AS note"
+						  fieldKeys:@[@"id", @"note"]
+					   onConnection:nil
+					intoResultTable:after
+					 transactionSet:NO
+					 returnsResults:YES
+					 binaryBindings:nil
+						   withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertEqualObjects(after.rows[0][@"note"], @"ok");
+}
+
+- (void)testSourceAcquisitionPreservesNullEmptyEmbeddedNulZeroAndUnicode {
+	sqlite3 *ddl = NULL;
+	XCTAssertEqual(sqlite3_open(self.databaseURL.path.UTF8String, &ddl), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(ddl,
+		"CREATE TABLE edge (id INTEGER, note TEXT, payload BLOB);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_stmt *insert = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(ddl, "INSERT INTO edge VALUES (?, ?, ?);", -1, &insert, NULL), SQLITE_OK);
+	const char embeddedText[] = {'A', '\0', 'B'};
+	const unsigned char blobBytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	const char unicodeText[] = "Ünïcode 日本語";
+
+#define MAD_INSERT_EDGE(ID, TEXT_PTR, TEXT_LEN, BLOB_PTR, BLOB_LEN) do { \
+	XCTAssertEqual(sqlite3_bind_int(insert, 1, (ID)), SQLITE_OK); \
+	if ((TEXT_PTR) == NULL) XCTAssertEqual(sqlite3_bind_null(insert, 2), SQLITE_OK); \
+	else XCTAssertEqual(sqlite3_bind_text(insert, 2, (TEXT_PTR), (TEXT_LEN), SQLITE_TRANSIENT), SQLITE_OK); \
+	if ((BLOB_PTR) == NULL) XCTAssertEqual(sqlite3_bind_null(insert, 3), SQLITE_OK); \
+	else XCTAssertEqual(sqlite3_bind_blob(insert, 3, (BLOB_PTR), (BLOB_LEN), SQLITE_TRANSIENT), SQLITE_OK); \
+	XCTAssertEqual(sqlite3_step(insert), SQLITE_DONE); \
+	XCTAssertEqual(sqlite3_reset(insert), SQLITE_OK); \
+} while (0)
+
+	MAD_INSERT_EDGE(0, NULL, 0, NULL, 0);
+	MAD_INSERT_EDGE(1, "", 0, "", 0);
+	MAD_INSERT_EDGE(2, embeddedText, (int)sizeof(embeddedText), blobBytes, (int)sizeof(blobBytes));
+	MAD_INSERT_EDGE(3, unicodeText, (int)strlen(unicodeText), NULL, 0);
+#undef MAD_INSERT_EDGE
+	sqlite3_finalize(insert);
+	sqlite3_close(ddl);
+
+	MADDatabaseSqlite3 *database = [self makeOpenDatabase];
+	MADErrorWritePortRecorder *recorder = [[MADErrorWritePortRecorder alloc] init];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, note, payload FROM edge ORDER BY id"
+							  fieldKeys:@[@"id", @"note", @"payload"]
+						   onConnection:nil
+						intoResultTable:recorder
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertNil(error);
+	XCTAssertEqual(recorder.rows.count, (NSUInteger)4);
+	XCTAssertEqualObjects(recorder.rows[0][@"id"], @0);
+	XCTAssertEqualObjects(recorder.rows[0][@"note"], [NSNull null]);
+	XCTAssertEqualObjects(recorder.rows[0][@"payload"], [NSNull null]);
+	XCTAssertEqualObjects(recorder.rows[1][@"note"], @"");
+	NSData *emptyBlob = recorder.rows[1][@"payload"];
+	XCTAssertTrue([emptyBlob isKindOfClass:[NSData class]]);
+	XCTAssertEqual(emptyBlob.length, (NSUInteger)0);
+	XCTAssertEqualObjects(recorder.rows[2][@"note"], @"A\0B");
+	XCTAssertEqual([(NSString *)recorder.rows[2][@"note"] length], (NSUInteger)3);
+	XCTAssertEqualObjects(recorder.rows[2][@"payload"], [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)]);
+	XCTAssertEqualObjects(recorder.rows[3][@"note"], @"Ünïcode 日本語");
+	XCTAssertEqualObjects(recorder.rows[3][@"payload"], [NSNull null]);
+
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = self.tempDirectory;
+	MADDataTableFast *fast = [[MADDataTableFast alloc] initWithId:65 fromCache:YES];
+	fast.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT id, note, payload FROM edge ORDER BY id"
+						 fieldKeys:@[@"id", @"note", @"payload"]
+					  onConnection:nil
+				   intoResultTable:fast
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						   withError:&error];
+	XCTAssertTrue(success, @"%@", error);
+	XCTAssertEqual([fast numberOfRows], (NSUInteger)4);
+	XCTAssertEqualObjects([fast objectAtRow:0][@"id"], @0);
+	XCTAssertEqualObjects([fast objectAtRow:0][@"note"], [NSNull null]);
+	XCTAssertEqualObjects([fast objectAtRow:0][@"payload"], [NSNull null]);
+	XCTAssertEqualObjects([fast objectAtRow:1][@"note"], @"");
+	XCTAssertEqualObjects([fast objectAtRow:1][@"payload"], [NSData data]);
+	XCTAssertEqualObjects([fast objectAtRow:2][@"note"], @"A\0B");
+	XCTAssertEqualObjects([fast objectAtRow:2][@"payload"], [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)]);
+	XCTAssertEqualObjects([fast objectAtRow:3][@"note"], @"Ünïcode 日本語");
+	XCTAssertEqualObjects([fast objectAtRow:3][@"payload"], [NSNull null]);
 }
 
 #pragma mark - Checkpoint

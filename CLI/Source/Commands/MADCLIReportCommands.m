@@ -3219,7 +3219,12 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			NSDictionary *nodes = manifest[@"nodes"];
 			NSString *token = [nodes isKindOfClass: [NSDictionary class]]
 				? nodes[@(node.identifier).stringValue][@"generation"] : nil;
-			if (token.length > 0) MADCLIInstallGeneration(document, manifest, token, NULL);
+			if (token.length > 0) {
+				NSError *installError = nil;
+				if (!MADCLIInstallGeneration(document, manifest, token, &installError)) {
+					return MADCLIOutcomeForFailure(installError, @"E_GENERATION", @"read");
+				}
+			}
 		}
 	}
 	if (!MADCLICheckResultAge(context, document, parameterValues, error)) return nil;
@@ -3669,12 +3674,20 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	if (cached) {
 		if (!hasGeneration) {
 			NSDictionary *manifest = nil;
-			if (!MADCLILoadCurrentReceipt(document, parameterValues, &manifest, pins, error)) return nil;
+			NSError *loadError = nil;
+			if (!MADCLILoadCurrentReceipt(document, parameterValues, &manifest, pins, &loadError)) {
+				return MADCLIOutcomeForFailure(loadError, @"E_GENERATION", @"read");
+			}
 			if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
 				NSDictionary *nodes = manifest[@"nodes"];
 				NSString *token = [nodes isKindOfClass: [NSDictionary class]]
 					? nodes[@(node.identifier).stringValue][@"generation"] : nil;
-				if (token.length > 0) MADCLIInstallGeneration(document, manifest, token, NULL);
+				if (token.length > 0) {
+					NSError *installError = nil;
+					if (!MADCLIInstallGeneration(document, manifest, token, &installError)) {
+						return MADCLIOutcomeForFailure(installError, @"E_GENERATION", @"read");
+					}
+				}
 			}
 		}
 		if (!MADCLICheckResultAge(context, document, parameterValues, error)) return nil;

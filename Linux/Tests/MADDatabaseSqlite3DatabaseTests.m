@@ -27,6 +27,7 @@
 #import <MADAPI/MADQuery.h>
 #import <MADAPI/MADDatabaseDataBinding.h>
 #include <limits.h>
+#include <string.h>
 
 #import <MADSqlite3/sqlite3.h>
 
@@ -121,6 +122,23 @@
 - (void)endBulkInsert {
 	self.endBulkInsertCount++;
 	[self.callLog addObject:@"endBulkInsert"];
+}
+
+@end
+
+// Error-reporting dictionary writer: the row loop uses this selector when a
+// destination implements it (publication sinks do).
+@interface MADErrorWritePortRecorder : MADWritePortRecorder
+@end
+
+@implementation MADErrorWritePortRecorder
+
+- (BOOL)addRowWithDataForFieldKeys:(NSDictionary<NSString *, id> *)row
+							 error:(NSError * __autoreleasing *)error {
+	[self.callLog addObject:@"addRowWithDataForFieldKeys:error:"];
+	[self.rows addObject:row];
+	if (error != NULL) *error = nil;
+	return YES;
 }
 
 @end
@@ -482,7 +500,7 @@ static void testLoadWithPlistKeepsACacheUrlWhoseDirectoryIsPresent(void) {
 	sqlite3 *handle = NULL;
 	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
 	if (handle != NULL) {
-		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
 		sqlite3_close(handle);
 	}
 
@@ -563,7 +581,7 @@ static void testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow(void)
 	sqlite3 *handle = NULL;
 	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
 	if (handle != NULL) {
-		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
 		sqlite3_close(handle);
 	}
 
@@ -2036,6 +2054,165 @@ static void testExecuteSQLBulkStatementRetriesWithoutStaleBindingsOrNull(void) {
 	removeTempDirectory(tempDirectory);
 }
 
+static void testSourceAcquisitionRefusesInvalidUTF8OnArrayAndDictionaryPaths(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"test.sqlite"];
+	sqlite3 *ddl = NULL;
+	MAD_PASS(sqlite3_open(databaseURL.path.UTF8String, &ddl) == SQLITE_OK, "open source database");
+	const char *schema =
+		"CREATE TABLE source (id INTEGER, note TEXT);"
+		"INSERT INTO source VALUES (1, 'first'), (2, 'second'), (3, 'third'), (4, 'fourth'), (5, 'fifth');"
+		"UPDATE source SET note = CAST(X'FF' AS TEXT) WHERE id = 4;";
+	MAD_PASS(sqlite3_exec(ddl, schema, NULL, NULL, NULL) == SQLITE_OK, "create source rows");
+	sqlite3_close(ddl);
+
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = tempDirectory;
+
+	MADDataTableFast *fast = [[MADDataTableFast alloc] initWithId:64 fromCache:YES];
+	fast.cacheDelegate = cacheDouble;
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, note FROM source ORDER BY id"
+							  fieldKeys:@[@"id", @"note"]
+						   onConnection:nil
+						intoResultTable:fast
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	MAD_PASS(!success, "invalid stored UTF-8 must abort array acquisition");
+	MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain]
+			 && error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the array acquisition reports a conversion error");
+	MAD_PASS([fast numberOfRows] == (NSUInteger)3, "only the healthy prefix reaches the fast table");
+	MAD_PASS_EQUAL([fast objectAtRow:0][@"note"], @"first", "first row preserved");
+	MAD_PASS_EQUAL([fast objectAtRow:2][@"note"], @"third", "third row preserved");
+	MAD_PASS([fast objectAtRow:3] == nil, "the failed row was never inserted");
+
+	MADErrorWritePortRecorder *recorder = [[MADErrorWritePortRecorder alloc] init];
+	error = nil;
+	success = [database executeSQL:@"SELECT id, note FROM source ORDER BY id"
+						 fieldKeys:@[@"id", @"note"]
+					  onConnection:nil
+				   intoResultTable:recorder
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						   withError:&error];
+	MAD_PASS(!success, "invalid stored UTF-8 must abort dictionary acquisition");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorValueUnrepresentable,
+			 "the dictionary acquisition reports a conversion error");
+	MAD_PASS(recorder.rows.count == (NSUInteger)3, "only the healthy prefix reaches the dictionary writer");
+	MAD_PASS_EQUAL(recorder.rows[2][@"note"], @"third", "the third dictionary row is preserved");
+
+	MADWritePortRecorder *legacy = [[MADWritePortRecorder alloc] init];
+	error = nil;
+	success = [database executeSQL:@"SELECT id, note FROM source ORDER BY id"
+						 fieldKeys:@[@"id", @"note"]
+					  onConnection:nil
+				   intoResultTable:legacy
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						   withError:&error];
+	MAD_PASS(!success, "a void writer does not make a conversion failure succeed");
+	MAD_PASS(legacy.rows.count == (NSUInteger)3, "the void writer receives only the healthy prefix");
+
+	error = nil;
+	MADErrorWritePortRecorder *after = [[MADErrorWritePortRecorder alloc] init];
+	success = [database executeSQL:@"SELECT 7 AS id, 'ok' AS note"
+						  fieldKeys:@[@"id", @"note"]
+					   onConnection:nil
+					intoResultTable:after
+					 transactionSet:NO
+					 returnsResults:YES
+					 binaryBindings:nil
+						   withError:&error];
+	MAD_PASS(success, "the connection remains usable after a failed acquisition");
+	MAD_PASS_EQUAL(after.rows[0][@"note"], @"ok", "the next query succeeds");
+	removeTempDirectory(tempDirectory);
+}
+
+static void testSourceAcquisitionPreservesNullEmptyEmbeddedNulZeroAndUnicode(void) {
+	NSURL *tempDirectory = makeTempDirectory();
+	NSURL *databaseURL = [tempDirectory URLByAppendingPathComponent:@"test.sqlite"];
+	sqlite3 *ddl = NULL;
+	MAD_PASS(sqlite3_open(databaseURL.path.UTF8String, &ddl) == SQLITE_OK, "open source database");
+	MAD_PASS(sqlite3_exec(ddl, "CREATE TABLE edge (id INTEGER, note TEXT, payload BLOB);", NULL, NULL, NULL) == SQLITE_OK, "create edge table");
+	sqlite3_stmt *insert = NULL;
+	MAD_PASS(sqlite3_prepare_v2(ddl, "INSERT INTO edge VALUES (?, ?, ?);", -1, &insert, NULL) == SQLITE_OK, "prepare insert");
+	const char embeddedText[] = {'A', '\0', 'B'};
+	const unsigned char blobBytes[] = {0x00, 0x01, 0x00, 0xFF, 0x00};
+	const char unicodeText[] = "Ünïcode 日本語";
+	MAD_PASS(sqlite3_bind_int(insert, 1, 0) == SQLITE_OK && sqlite3_bind_null(insert, 2) == SQLITE_OK
+			 && sqlite3_bind_null(insert, 3) == SQLITE_OK && sqlite3_step(insert) == SQLITE_DONE
+			 && sqlite3_reset(insert) == SQLITE_OK, "insert NULL row");
+	MAD_PASS(sqlite3_bind_int(insert, 1, 1) == SQLITE_OK
+			 && sqlite3_bind_text(insert, 2, "", 0, SQLITE_TRANSIENT) == SQLITE_OK
+			 && sqlite3_bind_blob(insert, 3, "", 0, SQLITE_TRANSIENT) == SQLITE_OK
+			 && sqlite3_step(insert) == SQLITE_DONE && sqlite3_reset(insert) == SQLITE_OK, "insert empty row");
+	MAD_PASS(sqlite3_bind_int(insert, 1, 2) == SQLITE_OK
+			 && sqlite3_bind_text(insert, 2, embeddedText, (int)sizeof(embeddedText), SQLITE_TRANSIENT) == SQLITE_OK
+			 && sqlite3_bind_blob(insert, 3, blobBytes, (int)sizeof(blobBytes), SQLITE_TRANSIENT) == SQLITE_OK
+			 && sqlite3_step(insert) == SQLITE_DONE && sqlite3_reset(insert) == SQLITE_OK, "insert embedded NUL row");
+	MAD_PASS(sqlite3_bind_int(insert, 1, 3) == SQLITE_OK
+			 && sqlite3_bind_text(insert, 2, unicodeText, (int)strlen(unicodeText), SQLITE_TRANSIENT) == SQLITE_OK
+			 && sqlite3_bind_null(insert, 3) == SQLITE_OK
+			 && sqlite3_step(insert) == SQLITE_DONE, "insert unicode row");
+	sqlite3_finalize(insert);
+	sqlite3_close(ddl);
+
+	MADDatabaseSqlite3 *database = makeOpenDatabase(databaseURL);
+	MADErrorWritePortRecorder *recorder = [[MADErrorWritePortRecorder alloc] init];
+	NSError *error = nil;
+	BOOL success = [database executeSQL:@"SELECT id, note, payload FROM edge ORDER BY id"
+							  fieldKeys:@[@"id", @"note", @"payload"]
+						   onConnection:nil
+						intoResultTable:recorder
+						 transactionSet:NO
+						 returnsResults:YES
+						 binaryBindings:nil
+							  withError:&error];
+	MAD_PASS(success, "healthy edge values acquire: %s", [[error description] UTF8String]);
+	MAD_PASS(recorder.rows.count == (NSUInteger)4, "all four rows acquired");
+	MAD_PASS_EQUAL(recorder.rows[0][@"id"], @0, "zero integer preserved");
+	MAD_PASS_EQUAL(recorder.rows[0][@"note"], [NSNull null], "SQL NULL text preserved");
+	MAD_PASS_EQUAL(recorder.rows[0][@"payload"], [NSNull null], "SQL NULL blob preserved");
+	MAD_PASS_EQUAL(recorder.rows[1][@"note"], @"", "empty text preserved");
+	id emptyBlob = recorder.rows[1][@"payload"];
+	MAD_PASS([emptyBlob isKindOfClass:[NSData class]] && [emptyBlob length] == (NSUInteger)0, "empty blob preserved");
+	MAD_PASS_EQUAL(recorder.rows[2][@"note"], @"A\0B", "embedded NUL text preserved");
+	MAD_PASS([(NSString *)recorder.rows[2][@"note"] length] == (NSUInteger)3, "embedded NUL text length preserved");
+	id expectedBlob = [NSData dataWithBytes:blobBytes length:sizeof(blobBytes)];
+	MAD_PASS_EQUAL(recorder.rows[2][@"payload"], expectedBlob, "zero-byte blob preserved");
+	MAD_PASS_EQUAL(recorder.rows[3][@"note"], @"Ünïcode 日本語", "valid Unicode preserved");
+
+	MADArrayCachingDirectoryDouble *cacheDouble = [[MADArrayCachingDirectoryDouble alloc] init];
+	cacheDouble.directory = tempDirectory;
+	MADDataTableFast *fast = [[MADDataTableFast alloc] initWithId:65 fromCache:YES];
+	fast.cacheDelegate = cacheDouble;
+	error = nil;
+	success = [database executeSQL:@"SELECT id, note, payload FROM edge ORDER BY id"
+						 fieldKeys:@[@"id", @"note", @"payload"]
+					  onConnection:nil
+				   intoResultTable:fast
+					transactionSet:NO
+					returnsResults:YES
+					binaryBindings:nil
+						   withError:&error];
+	MAD_PASS(success, "healthy edge values acquire into fast table: %s", [[error description] UTF8String]);
+	MAD_PASS([fast numberOfRows] == (NSUInteger)4, "fast table has all four rows");
+	MAD_PASS_EQUAL([fast objectAtRow:0][@"note"], [NSNull null], "fast table keeps SQL NULL");
+	MAD_PASS_EQUAL([fast objectAtRow:1][@"note"], @"", "fast table keeps empty text");
+	MAD_PASS_EQUAL([fast objectAtRow:1][@"payload"], [NSData data], "fast table keeps empty blob");
+	MAD_PASS_EQUAL([fast objectAtRow:2][@"note"], @"A\0B", "fast table keeps embedded NUL text");
+	MAD_PASS_EQUAL([fast objectAtRow:2][@"payload"], expectedBlob, "fast table keeps zero-byte blob");
+	MAD_PASS_EQUAL([fast objectAtRow:3][@"note"], @"Ünïcode 日本語", "fast table keeps Unicode");
+	MAD_PASS_EQUAL([fast objectAtRow:3][@"payload"], [NSNull null], "fast table keeps SQL NULL blob");
+	removeTempDirectory(tempDirectory);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -2082,4 +2259,6 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testLayoutDecodedCacheBudgetZeroOversizeEvictionAndConcurrency),
 	MAD_TEST(testLayoutStoreStressMutatedDuplicatedReorderedForeignAndLegacy),
 	MAD_TEST(testExecuteSQLRejectsMalformedBinaryBindingsAndWrongCount),
-	MAD_TEST(testExecuteSQLBulkStatementRetriesWithoutStaleBindingsOrNull));
+	MAD_TEST(testExecuteSQLBulkStatementRetriesWithoutStaleBindingsOrNull),
+	MAD_TEST(testSourceAcquisitionRefusesInvalidUTF8OnArrayAndDictionaryPaths),
+	MAD_TEST(testSourceAcquisitionPreservesNullEmptyEmbeddedNulZeroAndUnicode));

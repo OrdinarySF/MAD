@@ -28,6 +28,7 @@
 #import <Foundation/NSURL.h>
 #import <Foundation/NSEnumerator.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADDataType.h>
 #if __APPLE__
 #import <TargetConditionals.h>
 #endif
@@ -268,7 +269,7 @@ NSString * const MADDataTableErrorDomain = @"com.everydayapps.MADDataTableErrorD
 		}
 		return NO;
 	}
-	
+
 	NSString *name = plist[[MADDataTable keyName]] ?: @"";
 	self.name = [name copy];
 	
@@ -305,7 +306,20 @@ NSString * const MADDataTableErrorDomain = @"com.everydayapps.MADDataTableErrorD
 		}
 		return NO;
 	}
-	NSDictionary *columnsPlist = [[NSDictionary alloc] initWithDictionary: plistDataColumn
+	// Validate the recorded count as an exact unsigned integer before any state
+	// is changed.  The old -unsignedIntegerValue conversion truncated fractional
+	// and floating values, coerced booleans and missing keys to zero, and threw
+	// on strings, arrays and dictionaries.
+	NSUInteger recordedRowCount = 0;
+	if (!MADNumberGetStrictUnsignedInteger(plist[[MADDataTable keyRowCounter]], &recordedRowCount)) {
+		if (outError) {
+			*outError = [NSError errorWithDomain:MADDataTableErrorDomain
+											code:-7
+										userInfo:@{NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when a data-table property list has an invalid recorded row count.")}];
+		}
+		return NO;
+	}
+		NSDictionary *columnsPlist = [[NSDictionary alloc] initWithDictionary: plistDataColumn
 																copyItems: YES];
 	
 	for (NSString *key in columnKeys) {
@@ -323,8 +337,7 @@ NSString * const MADDataTableErrorDomain = @"com.everydayapps.MADDataTableErrorD
 	}
 	self.columnKeys = columnKeys;
 	
-	NSNumber *rowCounterObj = plist[[MADDataTable keyRowCounter]];
-	self.rowCounter = rowCounterObj.unsignedIntegerValue;
+	self.rowCounter = recordedRowCount;
 
 	return YES;
 }

@@ -79,14 +79,19 @@ NS_ASSUME_NONNULL_BEGIN
 								error:(NSError * __autoreleasing *)error;
 
 /// Overrides MADDataTableCursoring.  A table with no columns has nothing to walk, so
-/// this subclass answers nil where the protocol's declaration promises an enumerator.
+/// this subclass answers nil.  A preparation failure after columns exist is
+/// retained on the returned empty MADDataTableObjectEnumerator's `error` property
+/// rather than discarded as nil.
 - (nullable NSEnumerator *)objectEnumerator;
 
 /// A streaming enumerator over the table in its current sort order, skipping
 /// `offset` rows and returning at most `limit` rows (NSNotFound for every
 /// remaining row).  The slice is applied by SQLite rather than by advancing the
 /// cursor, so a page never reads the rows before it.  Nil without an error means
-/// the table has no columns to walk.
+/// the table has no columns to walk.  When the caller passes a NULL error pointer,
+/// a preparation failure is carried on the returned empty enumerator's `error`
+/// property instead of being discarded; when an error pointer is supplied, a
+/// preparation failure returns nil and fills it.
 - (nullable MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
 															  limit:(NSUInteger)limit
 															  error:(NSError * _Nullable __autoreleasing *)error;

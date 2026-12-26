@@ -21,6 +21,9 @@
 #import <Foundation/NSDecimalNumber.h>
 
 #import "MADDataTableFast.h"
+#import "MADDataTableObjectEnumerator.h"
+#import "MADDataTableSingleColumnEnumerator.h"
+#import "MADDatabaseConnectionSqlite3.h"
 #import "MADDatabaseSqlite3.h"
 #import "MADQueryCacheSelectLimitOffset.h"
 #import "sqlite3.h"
@@ -84,6 +87,144 @@ static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes,
 	sqlite3_free(columnName);
 	sqlite3_close(db);
 	return inserted;
+}
+
+
+// Raw mutation helpers for the result-read integrity cases below.  They run on
+// disposable tables in the per-test directory, never on user caches.
+static BOOL MADIntegrityRawExec(MADDataTableFast *table, NSString *sql) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *database = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	char *message = NULL;
+	int result = sqlite3_exec(database, sql.UTF8String, NULL, NULL, &message);
+	if (message != NULL) sqlite3_free(message);
+	sqlite3_close(database);
+	return result == SQLITE_OK;
+}
+
+static BOOL MADIntegritySetRawText(MADDataTableFast *table, sqlite3_int64 rowid, const char *bytes, int length) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *database = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	NSString *column = table.columnKeys.count > 0 ? table.columnKeys[0] : nil;
+	BOOL updated = NO;
+	if (column != nil) {
+		NSString *sql = [NSString stringWithFormat:@"UPDATE \"%@\" SET \"%@\" = ? WHERE rowid = ?;",
+			table.tableName, column];
+		sqlite3_stmt *statement = NULL;
+		if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
+			if (sqlite3_bind_text(statement, 1, bytes, length, SQLITE_TRANSIENT) == SQLITE_OK &&
+				sqlite3_bind_int64(statement, 2, rowid) == SQLITE_OK &&
+				sqlite3_step(statement) == SQLITE_DONE) {
+				updated = YES;
+			}
+		}
+		if (statement != NULL) sqlite3_finalize(statement);
+	}
+	sqlite3_close(database);
+	return updated;
+}
+
+static MADDataTableFast *MADIntegrityCachedTextTable(NSURL *directory, NSUInteger tag,
+													 NSArray<NSString *> *values, NSError **error) {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tag cacheDirectory:directory];
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeString;
+	column.primaryKey = NO;
+	column.notNull = NO;
+	[table addColumn:column];
+	for (NSString *value in values) {
+		if (![table addRowWithDataForFieldKeys:@{ @"value": value } error:error]) return nil;
+	}
+	NSURL *mapURL = [directory URLByAppendingPathComponent:[table newFilenameMDCache]];
+	if (![table cacheWithUrl:mapURL error:error]) return nil;
+	return table;
+}
+
+static BOOL MADIntegrityCorruptRootPage(MADDataTableFast *table) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	NSData *immutable = [NSData dataWithContentsOfURL:table.rowDatabaseURL options:0 error:NULL];
+	if (immutable.length < 100) return NO;
+	NSMutableData *data = [immutable mutableCopy];
+	const unsigned char *bytes = data.bytes;
+	NSUInteger pageSize = ((NSUInteger)bytes[16] << 8) | (NSUInteger)bytes[17];
+	if (pageSize == 1) pageSize = 65536;
+	sqlite3 *database = NULL;
+	int64_t rootPage = 0;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(database, "SELECT rootpage FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1;", -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		rootPage = sqlite3_column_int64(statement, 0);
+	}
+	if (statement != NULL) sqlite3_finalize(statement);
+	sqlite3_close(database);
+	if (rootPage <= 0 || pageSize < 512) return NO;
+	NSUInteger offset = (NSUInteger)(rootPage - 1) * pageSize;
+	if (offset + 5 > data.length) return NO;
+	unsigned char *mutableBytes = data.mutableBytes;
+	mutableBytes[offset + 3] = 0x7F;
+	mutableBytes[offset + 4] = 0xFF;
+	return [data writeToURL:table.rowDatabaseURL atomically:YES];
+}
+
+static BOOL MADIntegrityReplaceWithIncompleteDatabase(MADDataTableFast *table, NSUInteger keepRows) {
+	NSURL *rowURL = table.rowDatabaseURL;
+	NSURL *newURL = [[rowURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"incomplete.maddb"];
+	[[NSFileManager defaultManager] removeItemAtURL:newURL error:NULL];
+	sqlite3 *source = NULL;
+	sqlite3 *target = NULL;
+	if (sqlite3_open(rowURL.path.UTF8String, &source) != SQLITE_OK) {
+		if (source != NULL) sqlite3_close(source);
+		return NO;
+	}
+	if (sqlite3_open(newURL.path.UTF8String, &target) != SQLITE_OK) {
+		if (target != NULL) sqlite3_close(target);
+		sqlite3_close(source);
+		return NO;
+	}
+	sqlite3_stmt *stmt = NULL;
+	char *schema = NULL;
+	if (sqlite3_prepare_v2(source, "SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1;", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW) {
+		const unsigned char *text = sqlite3_column_text(stmt, 0);
+		if (text != NULL) schema = sqlite3_mprintf("%s", (const char *)text);
+	}
+	if (stmt != NULL) sqlite3_finalize(stmt);
+	BOOL ok = NO;
+	if (schema != NULL && sqlite3_exec(target, schema, NULL, NULL, NULL) == SQLITE_OK) {
+		NSString *column = table.columnKeys.count > 0 ? table.columnKeys[0] : @"value";
+		NSString *insert = [NSString stringWithFormat:@"INSERT INTO \"%@\" (\"%@\") VALUES (?);", table.tableName, column];
+		for (NSUInteger index = 0; index < keepRows; index++) {
+			sqlite3_stmt *ins = NULL;
+			if (sqlite3_prepare_v2(target, insert.UTF8String, -1, &ins, NULL) != SQLITE_OK) break;
+			NSString *value = [NSString stringWithFormat:@"row-%lu", (unsigned long)index];
+			if (sqlite3_bind_text(ins, 1, value.UTF8String, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+				sqlite3_step(ins) != SQLITE_DONE) {
+				sqlite3_finalize(ins);
+				break;
+			}
+			sqlite3_finalize(ins);
+			if (index + 1 == keepRows) ok = YES;
+		}
+	}
+	if (schema != NULL) sqlite3_free(schema);
+	sqlite3_close(target);
+	sqlite3_close(source);
+	if (!ok) return NO;
+	[[NSFileManager defaultManager] removeItemAtURL:rowURL error:NULL];
+	return [[NSFileManager defaultManager] moveItemAtURL:newURL toURL:rowURL error:NULL];
 }
 
 #pragma mark - Test query
@@ -1876,6 +2017,464 @@ static NSString *MADSelectStringValue(NSString *name) {
 				@"row %lu stored decimal bytes", (unsigned long)index);
 		}
 	}
+}
+
+
+#pragma mark - Result-read integrity (BUG-074, BUG-075)
+
+- (void)testReadOnlyCacheLoadRefusesTruncatedRowDatabase {
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(self.directory, 771, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(source, @"%@", error);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	NSData *data = [NSData dataWithContentsOfURL:source.rowDatabaseURL options:0 error:NULL];
+	XCTAssertGreaterThan(data.length, (NSUInteger)0);
+	NSData *truncated = [data subdataWithRange:NSMakeRange(0, (NSUInteger)(data.length * 0.6))];
+	XCTAssertTrue([truncated writeToURL:source.rowDatabaseURL atomically:YES]);
+
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:771 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:plist error:&error], @"a truncated row database must be refused");
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowDatabaseInvalid);
+	XCTAssertEqual(reloaded.rowCounter, (NSUInteger)4, @"the recorded count is retained");
+
+	// A load through the column map URL follows the same strict path.
+	NSURL *mapURL = [self.directory URLByAppendingPathComponent:@"771.mdcache"];
+	XCTAssertTrue([source cacheWithUrl:mapURL error:NULL], @"fixture map remains writable");
+	MADDataTableFast *fromMap = [[MADDataTableFast alloc] initWithId:771 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([fromMap loadFromCacheWithUrl:mapURL error:&error]);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowDatabaseInvalid);
+}
+
+- (void)testReadOnlyCacheLoadRefusesRowCountDisagreement {
+	NSError *error = nil;
+	// Deleted row: 4 recorded, 3 observed.
+	MADDataTableFast *deleted = MADIntegrityCachedTextTable(self.directory, 772, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(deleted, @"%@", error);
+	NSDictionary *deletedPlist = [deleted copyPlist];
+	[deleted closeConnections];
+	XCTAssertTrue(MADIntegrityRawExec(deleted, @"DELETE FROM t772 WHERE rowid = 4;"));
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:772 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:deletedPlist error:&error]);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowCountMismatch);
+	XCTAssertEqual(reloaded.rowCounter, (NSUInteger)4);
+
+	// Inserted row: 4 recorded, 5 observed.
+	MADDataTableFast *inserted = MADIntegrityCachedTextTable(self.directory, 773, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(inserted, @"%@", error);
+	NSDictionary *insertedPlist = [inserted copyPlist];
+	[inserted closeConnections];
+	XCTAssertTrue(MADIntegrityRawExec(inserted, [NSString stringWithFormat:@"INSERT INTO t773 (\"%@\") VALUES ('extra');", inserted.columnKeys[0]]));
+	reloaded = [[MADDataTableFast alloc] initWithId:773 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:insertedPlist error:&error]);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowCountMismatch);
+	XCTAssertEqual(reloaded.rowCounter, (NSUInteger)4);
+
+	// Valid SQLite with the same schema but fewer rows.
+	MADDataTableFast *incomplete = MADIntegrityCachedTextTable(self.directory, 774, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(incomplete, @"%@", error);
+	NSDictionary *incompletePlist = [incomplete copyPlist];
+	[incomplete closeConnections];
+	XCTAssertTrue(MADIntegrityReplaceWithIncompleteDatabase(incomplete, 2));
+	reloaded = [[MADDataTableFast alloc] initWithId:774 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:incompletePlist error:&error]);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowCountMismatch);
+	XCTAssertEqual(reloaded.rowCounter, (NSUInteger)4);
+}
+
+- (void)testReadOnlyCacheLoadRefusesMissingTableAndMalformedCount {
+	NSError *error = nil;
+	MADDataTableFast *dropped = MADIntegrityCachedTextTable(self.directory, 775, @[@"a", @"b"], &error);
+	XCTAssertNotNil(dropped, @"%@", error);
+	NSDictionary *droppedPlist = [dropped copyPlist];
+	[dropped closeConnections];
+	XCTAssertTrue(MADIntegrityRawExec(dropped, @"DROP TABLE t775;"));
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:775 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:droppedPlist error:&error]);
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertEqual(reloaded.rowCounter, (NSUInteger)2);
+
+	MADDataTableFast *malformed = MADIntegrityCachedTextTable(self.directory, 776, @[@"a", @"b"], &error);
+	XCTAssertNotNil(malformed, @"%@", error);
+	NSDictionary *malformedPlist = [malformed copyPlist];
+	[malformed closeConnections];
+	XCTAssertTrue(MADIntegrityCorruptRootPage(malformed));
+	reloaded = [[MADDataTableFast alloc] initWithId:776 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:malformedPlist error:&error], @"a malformed count query must fail closed");
+	XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorExecuteFailed);
+	XCTAssertEqual(reloaded.rowCounter, (NSUInteger)2);
+}
+
+- (void)testReadOnlyCacheLoadPreservesSqlNullEmptyZeroAndZeroRows {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:777 cacheDirectory:self.directory];
+	MADDataColumn *idColumn = [MADDataColumn newDataColumnWithIdentifier:@"id"];
+	idColumn.fieldName = idColumn.identifier;
+	idColumn.type = MADDataTypeInteger;
+	MADDataColumn *labelColumn = [MADDataColumn newDataColumnWithIdentifier:@"label"];
+	labelColumn.fieldName = labelColumn.identifier;
+	labelColumn.type = MADDataTypeString;
+	MADDataColumn *amountColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amountColumn.fieldName = amountColumn.identifier;
+	amountColumn.type = MADDataTypeDecimal;
+	[table addColumn:idColumn];
+	[table addColumn:labelColumn];
+	[table addColumn:amountColumn];
+	NSError *error = nil;
+	NSDictionary *row1Values = @{@"id": @1, @"label": [NSNull null], @"amount": @"0"};
+	NSDictionary *row2Values = @{@"id": @2, @"label": @"", @"amount": @"1.50"};
+	NSDictionary *row3Values = @{@"id": @3, @"label": @"x", @"amount": [NSNull null]};
+	XCTAssertTrue([table addRowWithDataForFieldKeys:row1Values error:&error], @"%@", error);
+	XCTAssertTrue([table addRowWithDataForFieldKeys:row2Values error:&error], @"%@", error);
+	XCTAssertTrue([table addRowWithDataForFieldKeys:row3Values error:&error], @"%@", error);
+	NSDictionary *plist = [table copyPlist];
+	NSURL *mapURL = [self.directory URLByAppendingPathComponent:[table newFilenameMDCache]];
+	XCTAssertTrue([table cacheWithUrl:mapURL error:&error], @"%@", error);
+	[table closeConnections];
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:777 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([reloaded loadWithPlist:plist error:&error], @"%@", error);
+	XCTAssertEqual(reloaded.numberOfRows, (NSUInteger)3);
+	NSDictionary *row1 = [reloaded dataForRow:1 error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(row1[@"label"], [NSNull null], @"SQL NULL stays distinct from empty text");
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)row1[@"amount"] stringValue]), @"0");
+	NSDictionary *row2 = [reloaded dataForRow:2 error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(row2[@"label"], @"");
+	XCTAssertEqualObjects(MADDecimalCanonicalString([(NSDecimalNumber *)row2[@"amount"] stringValue]), @"1.5");
+	NSDictionary *row3 = [reloaded dataForRow:3 error:&error];
+	XCTAssertNil(error);
+	XCTAssertEqualObjects(row3[@"amount"], [NSNull null]);
+
+	// A healthy zero-row publication loads with a successfully observed zero count.
+	MADDataTableFast *empty = [[MADDataTableFast alloc] initWithId:778 cacheDirectory:self.directory];
+	MADDataColumn *only = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	only.fieldName = only.identifier;
+	only.type = MADDataTypeString;
+	[empty addColumn:only];
+	NSDictionary *emptyPlist = [empty copyPlist];
+	NSURL *emptyMap = [self.directory URLByAppendingPathComponent:[empty newFilenameMDCache]];
+	XCTAssertTrue([empty cacheWithUrl:emptyMap error:&error], @"%@", error);
+	[empty closeConnections];
+	MADDataTableFast *reloadedEmpty = [[MADDataTableFast alloc] initWithId:778 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([reloadedEmpty loadWithPlist:emptyPlist error:&error], @"%@", error);
+	XCTAssertEqual(reloadedEmpty.numberOfRows, (NSUInteger)0);
+}
+
+- (void)testReadOnlyCacheRowReadFailuresCannotBecomeNullRows {
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(self.directory, 779, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(source, @"%@", error);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	const char invalid[] = { (char)0xFF };
+	XCTAssertTrue(MADIntegritySetRawText(source, 4, invalid, 1));
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:779 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([reloaded loadWithPlist:plist error:&error], @"row data is read lazily; the header and count still match: %@", error);
+
+	MADDataTableObjectEnumerator *enumerator = [reloaded objectEnumeratorFromRow:0 limit:NSNotFound error:&error];
+	XCTAssertNotNil(enumerator);
+	XCTAssertNil(error);
+	NSMutableArray *prefix = [NSMutableArray array];
+	NSDictionary *row = nil;
+	while ((row = (NSDictionary *)[enumerator nextObject]) != nil) {
+		[prefix addObject: row[@"value"]];
+	}
+	XCTAssertEqualObjects(prefix, (@[@"a", @"b", @"c"]), @"earlier rows are still delivered");
+	XCTAssertNotNil(enumerator.error, @"the failed last row is reported, not the normal end");
+	XCTAssertEqualObjects(enumerator.error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(enumerator.error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	XCTAssertEqual([NSNull null], [NSNull null]);
+
+	// A limited slice ending before the bad row succeeds normally.
+	error = nil;
+	MADDataTableObjectEnumerator *early = [reloaded objectEnumeratorFromRow:0 limit:2 error:&error];
+	XCTAssertNotNil(early);
+	NSMutableArray *firstTwo = [NSMutableArray array];
+	while ((row = (NSDictionary *)[early nextObject]) != nil) [firstTwo addObject: row[@"value"]];
+	XCTAssertEqualObjects(firstTwo, (@[@"a", @"b"]));
+	XCTAssertNil(early.error);
+
+	// A limited late slice that includes the bad row fails instead of returning a NULL.
+	error = nil;
+	MADDataTableObjectEnumerator *late = [reloaded objectEnumeratorFromRow:2 limit:2 error:&error];
+	XCTAssertNotNil(late);
+	row = (NSDictionary *)[late nextObject];
+	XCTAssertEqualObjects(row[@"value"], @"c");
+	XCTAssertNil([late nextObject]);
+	XCTAssertNotNil(late.error);
+
+	// Single-row cell read and the error-less row array refuse the failed conversion.
+	error = nil;
+	XCTAssertNil([reloaded dataForRow:4 error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	NSArray *prefixThroughAPI = [reloaded objectAtRow:0 limit:4];
+	XCTAssertEqual(prefixThroughAPI.count, (NSUInteger)3);
+
+	// Truncating a loaded row database after open makes the next row reader refuse.
+	MADDataTableFast *truncatedSource = MADIntegrityCachedTextTable(self.directory, 780, @[@"x", @"y"], &error);
+	XCTAssertNotNil(truncatedSource, @"%@", error);
+	NSDictionary *truncatedPlist = [truncatedSource copyPlist];
+	[truncatedSource closeConnections];
+	MADDataTableFast *loaded = [[MADDataTableFast alloc] initWithId:780 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([loaded loadWithPlist:truncatedPlist error:&error], @"%@", error);
+	[loaded closeConnections];
+	NSData *data = [NSData dataWithContentsOfURL:loaded.rowDatabaseURL options:0 error:NULL];
+	XCTAssertTrue([[data subdataWithRange:NSMakeRange(0, (NSUInteger)(data.length * 0.6))] writeToURL:loaded.rowDatabaseURL atomically:YES]);
+	error = nil;
+	XCTAssertNil([loaded objectEnumeratorFromRow:0 limit:NSNotFound error:&error], @"the read-time integrity check refuses the truncated file");
+	XCTAssertNotNil(error);
+	XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowDatabaseInvalid);
+}
+
+- (void)testLoadWithPlistRejectsMalformedRecordedRowCounts {
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(self.directory, 781, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(source, @"%@", error);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+
+	NSArray *badFourRowCounts = @[
+		@4.5, @4.0, @(-1), @YES, @NO, @(NAN), @(INFINITY), @(-INFINITY), @(1e20),
+		@"4", @[@4], @{@"count": @4},
+	];
+	for (id bad in badFourRowCounts) {
+		NSMutableDictionary *mutated = [plist mutableCopy];
+		mutated[@"rowCounter"] = bad;
+		MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:781 cacheDirectory:self.directory];
+		NSError *loadError = nil;
+		BOOL threw = NO;
+		BOOL loaded = NO;
+		@try {
+			loaded = [reloaded loadWithPlist:mutated error:&loadError];
+		} @catch (NSException *exception) {
+			threw = YES;
+		}
+		XCTAssertFalse(threw, @"malformed rowCounter %@ raised an exception", bad);
+		XCTAssertFalse(loaded, @"malformed rowCounter %@ must be refused", bad);
+		XCTAssertEqualObjects(loadError.domain, MADDataTableErrorDomain, @"%@", bad);
+		XCTAssertEqual(loadError.code, -7, @"%@", bad);
+	}
+	NSMutableDictionary *missing = [plist mutableCopy];
+	[missing removeObjectForKey:@"rowCounter"];
+	MADDataTableFast *missingReload = [[MADDataTableFast alloc] initWithId:781 cacheDirectory:self.directory];
+	NSError *missingError = nil;
+	XCTAssertFalse([missingReload loadWithPlist:missing error:&missingError]);
+	XCTAssertEqualObjects(missingError.domain, MADDataTableErrorDomain);
+	XCTAssertEqual(missingError.code, -7);
+
+	// Valid recorded count: positive, zero, and the supported historical empty file.
+	MADDataTableFast *valid = [[MADDataTableFast alloc] initWithId:781 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([valid loadWithPlist:plist error:&error], @"%@", error);
+	XCTAssertEqual(valid.rowCounter, (NSUInteger)4);
+
+	MADDataTableFast *zero = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:self.directory];
+	MADDataColumn *zeroColumn = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	zeroColumn.fieldName = zeroColumn.identifier;
+	zeroColumn.type = MADDataTypeString;
+	[zero addColumn:zeroColumn];
+	NSDictionary *zeroPlist = [zero copyPlist];
+	NSURL *zeroMap = [self.directory URLByAppendingPathComponent:[zero newFilenameMDCache]];
+	XCTAssertTrue([zero cacheWithUrl:zeroMap error:&error], @"%@", error);
+	[zero closeConnections];
+	NSArray *badZeroRowCounts = @[
+		@0.5, @0.0, @(-0.5), @YES, @NO, @(NAN), @(INFINITY), @(1e20),
+		@"0", @[@0], @{@"count": @0},
+	];
+	for (id bad in badZeroRowCounts) {
+		NSMutableDictionary *mutated = [zeroPlist mutableCopy];
+		mutated[@"rowCounter"] = bad;
+		MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:self.directory];
+		NSError *loadError = nil;
+		BOOL threw = NO;
+		BOOL loaded = NO;
+		@try {
+			loaded = [reloaded loadWithPlist:mutated error:&loadError];
+		} @catch (NSException *exception) {
+			threw = YES;
+		}
+		XCTAssertFalse(threw, @"malformed zero-row rowCounter %@ raised an exception", bad);
+		XCTAssertFalse(loaded, @"malformed zero-row rowCounter %@ must be refused", bad);
+		XCTAssertEqualObjects(loadError.domain, MADDataTableErrorDomain, @"%@", bad);
+		XCTAssertEqual(loadError.code, -7, @"%@", bad);
+	}
+	NSMutableDictionary *zeroMissing = [zeroPlist mutableCopy];
+	[zeroMissing removeObjectForKey:@"rowCounter"];
+	MADDataTableFast *zeroMissingReload = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:self.directory];
+	NSError *zeroMissingError = nil;
+	XCTAssertFalse([zeroMissingReload loadWithPlist:zeroMissing error:&zeroMissingError]);
+	XCTAssertEqualObjects(zeroMissingError.domain, MADDataTableErrorDomain);
+	XCTAssertEqual(zeroMissingError.code, -7);
+
+	MADDataTableFast *validZero = [[MADDataTableFast alloc] initWithId:782 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([validZero loadWithPlist:zeroPlist error:&error], @"%@", error);
+	XCTAssertEqual(validZero.rowCounter, (NSUInteger)0);
+}
+
+- (void)testObjectEnumeratorPreparationFailureIsCarriedNotDiscarded {
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(self.directory, 783, @[@"x", @"y"], &error);
+	XCTAssertNotNil(source, @"%@", error);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	MADDataTableFast *loaded = [[MADDataTableFast alloc] initWithId:783 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([loaded loadWithPlist:plist error:&error], @"%@", error);
+	[loaded closeConnections];
+	NSData *data = [NSData dataWithContentsOfURL:loaded.rowDatabaseURL options:0 error:NULL];
+	XCTAssertGreaterThan(data.length, (NSUInteger)0);
+	XCTAssertTrue([[data subdataWithRange:NSMakeRange(0, (NSUInteger)(data.length * 0.6))] writeToURL:loaded.rowDatabaseURL atomically:YES]);
+
+	NSEnumerator *raw = [loaded objectEnumerator];
+	XCTAssertNotNil(raw, @"a preparation failure must be carried by an empty enumerator, not discarded as nil");
+	MADDataTableObjectEnumerator *enumerator = (MADDataTableObjectEnumerator *)raw;
+	XCTAssertNotNil(enumerator.error);
+	XCTAssertEqualObjects(enumerator.error.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(enumerator.error.code, MADDatabaseSqlite3ErrorRowDatabaseInvalid);
+	XCTAssertNil([enumerator nextObject]);
+	XCTAssertNotNil(enumerator.error);
+	NSFastEnumerationState state = {0};
+	__unsafe_unretained id stack[4];
+	XCTAssertEqual([enumerator countByEnumeratingWithState:&state objects:stack count:4], (NSUInteger)0);
+	XCTAssertNotNil(enumerator.error);
+
+	MADDataTableObjectEnumerator *sorted = (MADDataTableObjectEnumerator *)[loaded enumeratorForAllObjectsSorted];
+	XCTAssertNotNil(sorted);
+	XCTAssertNotNil(sorted.error);
+	MADDataTableSingleColumnEnumerator *rowids = (MADDataTableSingleColumnEnumerator *)[loaded enumeratorForAllObjectsSortedRowIdOnly];
+	XCTAssertNotNil(rowids);
+	XCTAssertNotNil(rowids.error);
+}
+
+- (void)testEnumeratorErrorRetentionNormalExhaustionAndEarlyTermination {
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(self.directory, 784, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(source, @"%@", error);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	const char invalid[] = { (char)0xFF };
+	XCTAssertTrue(MADIntegritySetRawText(source, 4, invalid, 1));
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:784 cacheDirectory:self.directory];
+	error = nil;
+	XCTAssertTrue([reloaded loadWithPlist:plist error:&error], @"%@", error);
+
+	MADDataTableObjectEnumerator *failed = [reloaded objectEnumeratorFromRow:0 limit:NSNotFound error:&error];
+	XCTAssertNotNil(failed);
+	NSDictionary *row = nil;
+	NSUInteger delivered = 0;
+	while ((row = (NSDictionary *)[failed nextObject]) != nil) delivered++;
+	XCTAssertEqual(delivered, (NSUInteger)3);
+	XCTAssertNotNil(failed.error);
+	NSError *captured = failed.error;
+	NSFastEnumerationState state = {0};
+	__unsafe_unretained id stack[4];
+	XCTAssertEqual([failed countByEnumeratingWithState:&state objects:stack count:4], (NSUInteger)0,
+				   @"a failed enumerator must not restart or clear its error on fast enumeration");
+	XCTAssertTrue(failed.error == captured, @"the original conversion error must be retained");
+	XCTAssertNil([failed nextObject]);
+	XCTAssertTrue(failed.error == captured);
+	[failed close];
+	XCTAssertTrue(failed.error == captured, @"closing after a step failure must not replace the reported error");
+	[failed close];
+	XCTAssertTrue(failed.error == captured);
+
+	// A healthy enumerator is exhausted after fast enumeration; a second fast
+	// enumeration may restart, and normal early termination is not an error.
+	MADDataTableFast *healthySource = MADIntegrityCachedTextTable(self.directory, 785, @[@"a", @"b", @"c", @"d"], &error);
+	XCTAssertNotNil(healthySource, @"%@", error);
+	MADDataTableObjectEnumerator *healthy = [healthySource objectEnumerator];
+	XCTAssertNotNil(healthy);
+	NSMutableArray *firstPass = [NSMutableArray array];
+	for (NSDictionary *item in healthy) [firstPass addObject:item[@"value"]];
+	XCTAssertEqualObjects(firstPass, (@[@"a", @"b", @"c", @"d"]));
+	XCTAssertNil(healthy.error);
+	XCTAssertNil([healthy nextObject], @"normal exhaustion remains exhausted after fast enumeration");
+	NSMutableArray *secondPass = [NSMutableArray array];
+	for (NSDictionary *item in healthy) [secondPass addObject:item[@"value"]];
+	XCTAssertEqualObjects(secondPass, (@[@"a", @"b", @"c", @"d"]));
+	XCTAssertNil(healthy.error);
+	[healthy close];
+	XCTAssertNil(healthy.error);
+	XCTAssertNil([healthy nextObject]);
+
+	MADDataTableObjectEnumerator *early = [healthySource objectEnumerator];
+	NSUInteger seen = 0;
+	for (NSDictionary *item in early) {
+		(void)item;
+		if (++seen == 2) break;
+	}
+	XCTAssertEqual(seen, (NSUInteger)2);
+	XCTAssertNil(early.error);
+	[early close];
+	XCTAssertNil(early.error);
+
+	MADDataTableSingleColumnEnumerator *rowids = (MADDataTableSingleColumnEnumerator *)[healthySource enumeratorForAllObjectsSortedRowIdOnly];
+	XCTAssertNotNil(rowids);
+	NSMutableArray *rowidValues = [NSMutableArray array];
+	for (NSNumber *rowid in rowids) [rowidValues addObject:rowid];
+	XCTAssertEqual(rowidValues.count, (NSUInteger)4);
+	XCTAssertNil(rowids.error);
+	XCTAssertNil([rowids nextObject], @"a normally exhausted single-column enumerator stays exhausted");
+	NSMutableArray *rowidSecond = [NSMutableArray array];
+	for (NSNumber *rowid in rowids) [rowidSecond addObject:rowid];
+	XCTAssertEqual(rowidSecond.count, (NSUInteger)4);
+	XCTAssertNil(rowids.error);
+
+	MADDataTableSingleColumnEnumerator *earlyRowids = (MADDataTableSingleColumnEnumerator *)[healthySource enumeratorForAllObjectsSortedRowIdOnly];
+	NSUInteger rowidSeen = 0;
+	for (NSNumber *rowid in earlyRowids) {
+		(void)rowid;
+		if (++rowidSeen == 2) break;
+	}
+	XCTAssertEqual(rowidSeen, (NSUInteger)2);
+	XCTAssertNil(earlyRowids.error);
+
+	// A single-column conversion failure is retained when fast enumeration is
+	// attempted afterwards, rather than resetting and running the query again.
+	NSString *dbPath = [self.directory.path stringByAppendingPathComponent:@"review-single-column.sqlite3"];
+	sqlite3 *scratch = NULL;
+	XCTAssertEqual(sqlite3_open(dbPath.UTF8String, &scratch), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(scratch, "CREATE TABLE scratch (value TEXT);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(scratch);
+	MADFlatSelectQuery *badQuery = [[MADFlatSelectQuery alloc] initWithObject:nil];
+	badQuery.sql = @"SELECT CAST(X'FF' AS TEXT) AS value;";
+	MADDataColumn *badColumn = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	badColumn.fieldName = badColumn.identifier;
+	badColumn.type = MADDataTypeString;
+	MADDatabaseConnectionSqlite3 *badConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:[NSURL fileURLWithPath:dbPath]];
+	MADDataTableSingleColumnEnumerator *badSingle = [[MADDataTableSingleColumnEnumerator alloc]
+		initWithDatabaseConnection:badConnection
+						   columns:@{@"value": badColumn}
+						columnKeys:@[@"value"]
+							 query:badQuery];
+	XCTAssertNil([badSingle nextObject]);
+	XCTAssertNotNil(badSingle.error);
+	XCTAssertEqual(badSingle.error.code, MADDatabaseSqlite3ErrorValueUnrepresentable);
+	NSError *singleCaptured = badSingle.error;
+	NSFastEnumerationState singleState = {0};
+	__unsafe_unretained id singleStack[2];
+	XCTAssertEqual([badSingle countByEnumeratingWithState:&singleState objects:singleStack count:2], (NSUInteger)0);
+	XCTAssertTrue(badSingle.error == singleCaptured, @"the original single-column conversion error must be retained");
+	XCTAssertNil([badSingle nextObject]);
+	XCTAssertTrue(badSingle.error == singleCaptured);
 }
 
 @end

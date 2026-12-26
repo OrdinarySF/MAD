@@ -47,6 +47,7 @@
 
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDataTableObjectEnumerator.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 // MADDataTableObjectEnumerator.h and MADDataTableSingleColumnEnumerator.h are
 // private headers of the MADSqlite3 framework, so the tests reach them through
@@ -982,7 +983,7 @@ static void testFastTableBulkInsertRowCount(void) {
 
 /// The plist carries the row counter but not the rows -- those are in the cache
 /// file.  A counter that disagrees with the file must not survive a reload.
-static void testFastTableReloadRecountsRowsFromCacheFile(void) {
+static void testFastTableReloadRefusesMismatchedRowCounter(void) {
 	regressionSetUp();
 	MADDataTableFast *source = newFastTableWithTag(1001);
 	bulkInsertRows(@[@[@"alice", @30], @[@"bob", @20], @[@"carol", @40]], source);
@@ -997,11 +998,19 @@ static void testFastTableReloadRecountsRowsFromCacheFile(void) {
 	// disk would be.
 	MADDataTableFast *restored = [[MADDataTableFast alloc] initWithId:1001 cacheDirectory:gRegressionCacheDirectory];
 	NSError *loadError = nil;
-	MAD_PASS([restored loadWithPlist:plist error:&loadError], "loadWithPlist failed: %s", [[loadError description] UTF8String]);
+	MAD_PASS(![restored loadWithPlist:plist error:&loadError], "a recorded/observed count disagreement is refused");
+	MAD_PASS(loadError != nil, "the refused load reports an error");
+	MAD_PASS_EQUAL(loadError.domain, MADDatabaseSqlite3ErrorDomain, "the refusal uses the SQLite domain");
+	MAD_PASS(loadError.code == MADDatabaseSqlite3ErrorRowCountMismatch, "the refusal reports the count mismatch code");
+	MAD_PASS([restored rowCounter] == (NSUInteger)99, "the recorded count is retained, not overwritten");
 
-	MAD_PASS([restored numberOfRows] == (NSUInteger)3, "the rows are recounted from the file");
-	MAD_PASS([restored count] == (NSUInteger)3, "the count is recounted from the file");
-	MAD_PASS([restored rowCounter] == (NSUInteger)3, "the stale plist counter is replaced");
+	// The same rows with the truthful recorded count load normally.
+	plist[@"rowCounter"] = @3;
+	MADDataTableFast *matching = [[MADDataTableFast alloc] initWithId:1001 cacheDirectory:gRegressionCacheDirectory];
+	NSError *matchingError = nil;
+	MAD_PASS([matching loadWithPlist:plist error:&matchingError], "matching load failed: %s", [[matchingError description] UTF8String]);
+	MAD_PASS([matching numberOfRows] == (NSUInteger)3, "the rows are recounted from the file");
+	MAD_PASS([matching count] == (NSUInteger)3, "the count is recounted from the file");
 	regressionTearDown();
 }
 
@@ -1799,7 +1808,7 @@ MAD_TEST_MAIN("MADDataTableRegressionTests",
 	MAD_TEST(testFastTableNumberOfColumnsTracksColumnKeys),
 	MAD_TEST(testFastTableObjectEnumeratorIsNilWithoutColumns),
 	MAD_TEST(testFastTableBulkInsertRowCount),
-	MAD_TEST(testFastTableReloadRecountsRowsFromCacheFile),
+	MAD_TEST(testFastTableReloadRefusesMismatchedRowCounter),
 	MAD_TEST(testFastTableDropTableZeroesRowCount),
 	MAD_TEST(testFastTableDropForeignTableKeepsRowCount),
 	MAD_TEST(testFastTableDeleteAllZeroesRowCount),

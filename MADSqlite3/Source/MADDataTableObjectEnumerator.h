@@ -18,23 +18,30 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MADDataTableObjectEnumerator : NSEnumerator
 
 /// Opens the query and prepares it.  Returns nil and fills `error` when the
-/// statement cannot be prepared.
+/// statement cannot be prepared if `error` is non-NULL.  When `error` is NULL,
+/// returns an empty enumerator carrying the preparation failure in its `error`
+/// property instead of discarding it.
 - (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
 											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
 										 columnKeys:(NSArray <NSString *> *)columnKeys
 											  query:(MADQuery *)query
 											  error:(NSError * _Nullable __autoreleasing *)error;
 
-/// The same, swallowing a preparation failure as an empty enumerator.
+/// The same, retaining any preparation failure on the returned empty enumerator
+/// rather than discarding it as nil.
 - (nullable instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
 											columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
 										 columnKeys:(NSArray <NSString *> *)columnKeys
 											 query:(MADQuery *)query;
 
-/// The read failure that stopped enumeration, or nil at the normal end.
+/// The open, integrity, preparation, step or conversion failure that stopped
+/// enumeration, or nil at the normal end.  A reported failure is retained across
+/// later reads, fast enumeration and `close`; it is never replaced by a duplicate
+/// finalization message.  Normal exhaustion and early termination are not errors.
 @property (nonatomic, readonly, copy, nullable) NSError *error;
 
-/// Finalizes the statement and closes the read connection.  Idempotent.
+/// Finalizes the statement and closes the read connection.  Idempotent.  A
+/// finalization failure is recorded only when no earlier error was reported.
 - (void)close;
 
 @end

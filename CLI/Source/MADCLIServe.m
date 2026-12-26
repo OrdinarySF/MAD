@@ -2123,21 +2123,30 @@ static BOOL MADCLIServeResultIsCurrent(MADCLIServeDocument *entry, NSError **err
 
 /// Installs the requested node's retained generation when the session only has
 /// the root loaded.  A legacy cache has no node map, so the read stays "not
-/// refreshed" rather than substituting the root's rows.
-static void MADCLIServeInstallNodeGeneration(MADCLIServeDocument *entry,
+/// refreshed" rather than substituting the root's rows.  Returns NO and fills
+/// `error` when the node generation exists but cannot be verified or read.
+static BOOL MADCLIServeInstallNodeGeneration(MADCLIServeDocument *entry,
 											 RptqQuery *query,
 											 RptqDocument *model,
-											 NSDictionary *manifest) {
-	if (manifest == nil || query == nil || [query isLayoutRootInDocument: model]) return;
+											 NSDictionary *manifest,
+											 NSError **error) {
+	if (manifest == nil || query == nil || [query isLayoutRootInDocument: model]) return YES;
 	id <MADDocumentDataProtocol> document = entry.document.document;
-	if (document.nodeResults[@(query.identifier)] != nil) return;
+	if (document.nodeResults[@(query.identifier)] != nil) return YES;
 	NSDictionary *nodes = manifest[@"nodes"];
-	if (![nodes isKindOfClass: [NSDictionary class]]) return;
+	if (![nodes isKindOfClass: [NSDictionary class]]) return YES;
 	NSString *token = nodes[@(query.identifier).stringValue][@"generation"];
-	if (![token isKindOfClass: [NSString class]] || token.length == 0) return;
+	if (![token isKindOfClass: [NSString class]] || token.length == 0) return YES;
 	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
-	if (cacheDirectory == nil) return;
-	MADPublicationWithLock(cacheDirectory, -1, NULL, ^BOOL(NSError **lockError) {
+	if (cacheDirectory == nil) {
+		if (error != NULL) {
+			*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+				@"The reviewed node generation could not be located; refresh the report.", @"result", nil, nil);
+		}
+		return NO;
+	}
+	__block NSError *installFailure = nil;
+	BOOL ok = MADPublicationWithLock(cacheDirectory, -1, &installFailure, ^BOOL(NSError **lockError) {
 		if (document.nodeResults[@(query.identifier)] != nil) {
 			MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
 			return YES;
@@ -2148,11 +2157,21 @@ static void MADCLIServeInstallNodeGeneration(MADCLIServeDocument *entry,
 		// Acquire the pin before installing: the node map and row database must
 		// remain selectable until the session releases the pin.
 		MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
-		if (MADCLIInstallGeneration(document, manifest, token, NULL)) {
-			MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
+		NSError *generationError = nil;
+		if (!MADCLIInstallGeneration(document, manifest, token, &generationError)) {
+			if (lockError) *lockError = generationError ?: MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+				@"The node generation could not be verified; refresh the report.", @"result", nil, nil);
+			return NO;
 		}
+		MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
 		return YES;
 	});
+	if (!ok) {
+		if (error != NULL) *error = installFailure ?: MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+			@"The node generation could not be verified; refresh the report.", @"result", nil, nil);
+		return NO;
+	}
+	return YES;
 }
 
 /// A node's materialized rows: the selected query's output columns and rows, read
@@ -2200,7 +2219,11 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
 		return;
 	}
-	MADCLIServeInstallNodeGeneration(entry, query, document.activeDocumentModel, manifest);
+	NSError *nodeError = nil;
+	if (!MADCLIServeInstallNodeGeneration(entry, query, document.activeDocumentModel, manifest, &nodeError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(nodeError));
+		return;
+	}
 	if (!MADCLIServeResultIsCurrent(entry, &error)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
 		return;
@@ -2232,7 +2255,11 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	if (!summary) {
 		NSError *rowFailure = nil;
 		MADReportRowReader *reader = [source rowReaderFromRow: 0 limit: NSNotFound error: &rowFailure];
-		while (rowFailure == nil) {
+		if (reader == nil && rowFailure == nil && source.numberOfRows > 0) {
+			rowFailure = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
+				@"The result rows could not be read; refresh the report.", @"read", nil, nil);
+		}
+		while (rowFailure == nil && reader != nil) {
 			@autoreleasepool {
 				NSError *rowError = nil;
 				NSDictionary <NSString *, id> *row = [reader nextRowWithError: &rowError];
@@ -2631,7 +2658,11 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
 			return;
 		}
-		MADCLIServeInstallNodeGeneration(entry, query, document.activeDocumentModel, exportManifest);
+		NSError *nodeError = nil;
+		if (!MADCLIServeInstallNodeGeneration(entry, query, document.activeDocumentModel, exportManifest, &nodeError)) {
+			MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(nodeError));
+			return;
+		}
 	}
 	if (!MADCLIServeResultIsCurrent(entry, &cacheError)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(cacheError));
