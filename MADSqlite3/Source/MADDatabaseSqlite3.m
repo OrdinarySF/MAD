@@ -138,8 +138,17 @@ static NSData *MADSQLiteResultData(sqlite3_stmt *statement, int column) {
 // Strict UTF-8 validation so an invalid stored byte sequence is a read failure on
 // every platform instead of a platform-dependent replacement character.  Embedded
 // U+0000 is valid UTF-8 and stays part of the value.
+#if !__APPLE__
 static BOOL MADSQLiteBytesAreValidUTF8(const unsigned char *bytes, NSUInteger length) {
 	NSUInteger index = 0;
+	// Fast path for the common ASCII case: eight bytes per iteration until a
+	// high bit is seen, then validate the remaining code points strictly.
+	while (index + 8 <= length) {
+		uint64_t word = 0;
+		memcpy(&word, bytes + index, sizeof(word));
+		if ((word & UINT64_C(0x8080808080808080)) != 0) break;
+		index += 8;
+	}
 	while (index < length) {
 		unsigned char first = bytes[index];
 		if (first < 0x80) { index++; continue; }
@@ -185,13 +194,16 @@ static BOOL MADSQLiteBytesAreValidUTF8(const unsigned char *bytes, NSUInteger le
 	}
 	return YES;
 }
+#endif
 
 static NSString *MADSQLiteResultText(sqlite3_stmt *statement, int column) {
 	const unsigned char *bytes = sqlite3_column_text(statement, column);
 	int length = sqlite3_column_bytes(statement, column);
 	if (length <= 0) return @"";
 	if (bytes == NULL) return nil;
+#if !__APPLE__
 	if (!MADSQLiteBytesAreValidUTF8(bytes, (NSUInteger)length)) return nil;
+#endif
 	return [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding];
 }
 

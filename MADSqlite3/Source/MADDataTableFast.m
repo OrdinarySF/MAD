@@ -280,9 +280,16 @@ static int MADDataTableFastBindCanonicalValue(id value,
 static BOOL MADDataTableFastValueIsUnrepresentable(MADResult *value, MADDataType dataType) {
 	if (value == nil) return YES;
 	if (dataType == MADDataTypeDecimal && [value isKindOfClass:[NSString class]]) return YES;
-	if ([value isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)value)) {
-		double numeric = [(NSNumber *)value doubleValue];
-		if (!isfinite(numeric)) return YES;
+	if ([value isKindOfClass:[NSNumber class]]) {
+		// NSDecimalNumber values from the cache are built only from finite decimal
+		// text; skip the expensive double conversion that would also overflow
+		// valid large decades.
+		if ([value isKindOfClass:[NSDecimalNumber class]]) return NO;
+		const char *type = [(NSNumber *)value objCType];
+		if (type != NULL && (type[0] == 'd' || type[0] == 'f')) {
+			double numeric = [(NSNumber *)value doubleValue];
+			if (!isfinite(numeric)) return YES;
+		}
 	}
 	return NO;
 }
