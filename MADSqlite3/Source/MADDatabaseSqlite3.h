@@ -25,6 +25,12 @@ typedef NS_ENUM(NSInteger, MADDatabaseSqlite3ErrorCode) {
 	MADDatabaseSqlite3ErrorConnectFailed = 4832,
 	MADDatabaseSqlite3ErrorFileNotFound  = 4833,
 	MADDatabaseSqlite3ErrorValueUnrepresentable = 4786,
+	/// A read-only row database's physical size disagrees with its SQLite header
+	/// (for example a truncated file whose missing pages SQLite would zero-fill and
+	/// read as SQL NULL).
+	MADDatabaseSqlite3ErrorRowDatabaseInvalid = 4787,
+	/// The published recorded row count disagrees with the database's observed count.
+	MADDatabaseSqlite3ErrorRowCountMismatch = 4788,
 };
 
 @class MADDatabaseDataBinding;
@@ -97,6 +103,23 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg);
 /// Reads a cache value and converts the exact-decimal TEXT storage of a Decimal or
 /// Number column back to NSDecimalNumber (legacy REAL storage stays NSNumber).
 + (MADResult *)databaseResultValue:(void *)statement columnNumber:(int)columnNumber dataType:(MADDataType)dataType;
+/// Reads one cell and reports a failed conversion instead of substituting SQL
+/// NULL.  A legitimate SQL NULL returns NSNull; returns nil with `error` set when
+/// a non-NULL value cannot be decoded (for example stored text that is not valid
+/// UTF-8 or bytes SQLite cannot return).
++ (MADResult * _Nullable)databaseResultValue:(void *)statement
+								 columnNumber:(int)columnNumber
+									 dataType:(MADDataType)dataType
+										error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Cheap O(1) physical consistency check for a read-only row database: the file
+/// is a regular file whose byte size is an exact multiple of its SQLite page size
+/// and agrees with the page count SQLite reports.  This catches a truncated or
+/// partially written database whose missing pages SQLite would otherwise read as
+/// zero-filled rows of SQL NULL.  It does not scan tables or pages.
++ (BOOL)verifyRowDatabaseFileIntegrity:(void *)databaseHandle
+								   url:(NSURL *)fileURL
+								 error:(NSError * _Nullable __autoreleasing *)error;
 + (MADResult *)databaseResultValueCast: (void * /* sqlite3_stmt * */)statement
 					   forColumnNumber: (int)columnCounter
 							  withType: (MADDataType)type;

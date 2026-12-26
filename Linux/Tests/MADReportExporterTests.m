@@ -5233,6 +5233,27 @@ static void testElementBaselineComposedBarcodeUsesExplicitOutputKeys(void) {
 	}
 }
 
+// A formatter row enumerator that yields its good rows and then stops with a read
+// failure, so tests can exercise the shared formatter error path instead of an
+// element's per-row data read.
+@interface MADEnumerationErrorEnumerator : NSEnumerator
+@property (nonatomic, strong) NSArray *rows;
+@property (nonatomic, assign) NSUInteger index;
+@property (nonatomic, strong) NSError *failure;
+@property (nonatomic, assign) BOOL failed;
+@end
+
+@implementation MADEnumerationErrorEnumerator
+- (id)nextObject {
+	if (self.index < self.rows.count) return self.rows[self.index++];
+	self.failed = YES;
+	return nil;
+}
+- (NSError *)error {
+	return self.failed ? self.failure : nil;
+}
+@end
+
 @interface MADElementErrorInjectingDocument : MADHeadlessDocument
 @property (nonatomic, assign) NSUInteger injectAfterReads;
 @property (nonatomic, assign) NSUInteger selectedReads;
@@ -5241,9 +5262,19 @@ static void testElementBaselineComposedBarcodeUsesExplicitOutputKeys(void) {
 @property (nonatomic, assign) BOOL injectOnRowRead;
 @property (nonatomic, assign) NSUInteger totalColumnReads;
 @property (nonatomic, assign) NSUInteger totalRowReads;
+@property (nonatomic, assign) BOOL injectEnumerationError;
 @end
 
 @implementation MADElementErrorInjectingDocument
+
+- (NSEnumerator *)enumeratorForReportData {
+	if (!self.injectEnumerationError) return [super enumeratorForReportData];
+	MADEnumerationErrorEnumerator *enumerator = [[MADEnumerationErrorEnumerator alloc] init];
+	enumerator.rows = @[ @{ MADIdentifierROWID: @1, @"name": @"one" } ];
+	enumerator.failure = [NSError errorWithDomain: @"MADTest" code: 12
+										userInfo: @{ NSLocalizedDescriptionKey: @"forced enumeration failure" }];
+	return enumerator;
+}
 
 - (BOOL)injectErrorAtCount:(NSUInteger)count {
 	if (self.injectAfterReads == 0 || count <= self.injectAfterReads) return NO;
@@ -5390,6 +5421,52 @@ static void testElementDataSourceErrorAfterGoodRowsPreservesDestination(void) {
 			MAD_PASS(![name hasPrefix:@".mad-export-"] && ![name hasPrefix:@".mad-pdf-"],
 					 "%s left no staging file %s", [format UTF8String], [name UTF8String]);
 		}
+	}
+}
+
+
+static void testFormatterEnumerationErrorAfterGoodRowsPreservesDestination(void) {
+	NSArray<NSString *> *formats = @[ @"json-report", @"html", @"html-flow", @"pdf" ];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding: NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *errorDescription = nil;
+		MADElementErrorInjectingDocument *document =
+			(MADElementErrorInjectingDocument *)MADElementFailureDocument(NO, &errorDescription);
+		MAD_PASS(document != nil, "the fixture document builds: %s", errorDescription != nil ? errorDescription.UTF8String : "");
+		if (document == nil) return;
+		document.injectEnumerationError = YES;
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		MAD_PASS([sentinel writeToURL:url atomically:YES], "the sentinel destination is written");
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		MAD_PASS(exporterClass != Nil, "%s exporter is registered", format.UTF8String);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		MAD_PASS(!exported, "%s rejects a failed row enumeration", format.UTF8String);
+		MAD_PASS(renderError != nil, "%s reports the enumeration failure", format.UTF8String);
+		MAD_PASS_EQUAL(renderError.domain, MADReportRenderErrorDomain, "the render domain is preserved");
+		MAD_PASS(renderError.code == MADReportRenderErrorRowReadFailed, "the enumeration failure has the row-read code");
+		NSError *underlying = renderError.userInfo[NSUnderlyingErrorKey];
+		MAD_PASS_EQUAL(underlying.domain, @"MADTest", "the underlying read failure is preserved");
+		MAD_PASS(underlying.code == (NSInteger)12, "the underlying read failure code is preserved");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL: url], sentinel,
+					   "the existing destination is byte-for-byte unchanged");
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			MAD_PASS(![name hasPrefix:@".mad-export-"] && ![name hasPrefix:@".mad-pdf-"],
+					 "no staging file is left: %s", name.UTF8String);
+		}
+		document.injectEnumerationError = NO;
+		renderError = nil;
+		MAD_PASS([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError],
+				 "%s export succeeds after the failure is cleared: %s", format.UTF8String,
+				 renderError != nil ? [[renderError description] UTF8String] : "");
+		MAD_PASS(![[NSData dataWithContentsOfURL: url] isEqual: sentinel],
+				 "%s replaces the destination after a healthy retry", format.UTF8String);
 	}
 }
 
@@ -7437,6 +7514,7 @@ MAD_TEST_MAIN("MADReportExporterTests",
 	MAD_TEST(testConcurrentImageExportsStayIndependentAndRejectStaleBytes),
 	MAD_TEST(testElementBaselineComposedBarcodeUsesExplicitOutputKeys),
 	MAD_TEST(testElementDataSourceErrorAfterGoodRowsPreservesDestination),
+	MAD_TEST(testFormatterEnumerationErrorAfterGoodRowsPreservesDestination),
 	MAD_TEST(testElementBarcodeDataSourceErrorPreservesDestination),
 	MAD_TEST(testElementMixedReportReadCountsWithPageBuilder),
 	MAD_TEST(testPageBuilderPreparedDefinitionsTrackDefinitionChanges),

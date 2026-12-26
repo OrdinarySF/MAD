@@ -43,6 +43,9 @@ typedef NS_ENUM(NSInteger, MADReportRenderErrorCode) {
 	/// A derived layout record or store failed validation and could not be
 	/// rebuilt from the pinned verified rows; no partial page is presented.
 	MADReportRenderErrorDerivedLayoutCorrupt = 7,
+	/// Row enumeration failed (an open, integrity, prepare, step or conversion
+	/// error) before the complete result was read; no partial report is committed.
+	MADReportRenderErrorRowReadFailed = 8,
 };
 
 /// The affected element's store identifier (NSNumber), when one is available.

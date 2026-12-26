@@ -122,9 +122,12 @@ static os_log_t mlog;
 // Column metadata resolved once per bulk insert so the per-row bind loop does not
 // hash a column key and dictionary lookup twice for every cell.
 - (NSArray<MADDataColumn *> *)resolvedBulkColumns;
-// Asks the cache file how many rows it actually holds.  Falls back to the stored
-// counter when the file cannot answer (no table yet, or no connection).
-- (NSUInteger)recountRows;
+// Asks the cache file how many rows it actually holds.  Returns NO and fills
+// `error` when the file is structurally inconsistent, the expected result table
+// cannot be queried, or SQLite fails while counting; `outCount` is written only
+// on success.  A successful zero count is reported as YES with 0.
+- (BOOL)recountRowsWithError:(NSError * _Nullable __autoreleasing *)error
+			   observedCount:(NSUInteger *)outCount;
 
 // The directory this table's cache file belongs in: whichever one the caller set,
 // else the cache delegate's, else the application group's cache directory.
@@ -348,6 +351,34 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 							   code:MADDatabaseSqlite3ErrorExecuteFailed
 						   userInfo:@{ NSLocalizedDescriptionKey:
 		NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted.") }];
+}
+
+static NSError *MADDataTableFastResultIntegrityError(NSInteger code, NSString *description, NSString *reason) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain code:code userInfo:info];
+}
+
+static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *columnIdentifier) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = underlying.localizedDescription
+		?: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted.");
+	NSString *reason = underlying.localizedFailureReason;
+	NSString *prefix = [NSString stringWithFormat:
+		NSLocalizedString(@"The value for column '%@' could not be converted.", @"Failure reason naming the column whose group-key value could not be represented."),
+		columnIdentifier ?: @"?"];
+	if (reason.length > 0 && ![reason isEqualToString: prefix]) {
+		info[NSLocalizedFailureReasonErrorKey] = [NSString stringWithFormat:@"%@ %@", prefix, reason];
+	} else if (reason.length > 0) {
+		info[NSLocalizedFailureReasonErrorKey] = reason;
+	} else {
+		info[NSLocalizedFailureReasonErrorKey] = prefix;
+	}
+	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+							   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+						   userInfo:info];
 }
 
 @implementation MADDataTableFast {
@@ -574,6 +605,13 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 	}
 	if (!loadSuperResult) {
 		os_log_error(mlog, "Super loadWithPlist failed.");
+		if (outError != NULL) {
+			*outError = plistError ?: [NSError errorWithDomain:MADDataTableErrorDomain
+													 code:-4
+												 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The cached column map could not be read.", @"Error when a data-table property list is invalid.") }];
+		}
+		return NO;
 	}
 
 	dispatch_queue_t queue = dispatch_queue_create(MADQueueBulkAdd, DISPATCH_QUEUE_SERIAL);
@@ -619,41 +657,118 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 	}
 
 	self.readOnlyCache = YES;
-	self.allowEmptyZeroRowRowFile = (self.rowCounter == 0 && resolvedStoredCache);
+	NSUInteger recordedRowCount = self.rowCounter;
+	self.allowEmptyZeroRowRowFile = (recordedRowCount == 0 && resolvedStoredCache);
 	NSError *openError = nil;
 	BOOL reopened = [self reopenDbConnectionWithError: &openError];
+	BOOL emptyZeroRowRowFile = (self.allowEmptyZeroRowRowFile && self.databaseForSelects == nil);
 	self.allowEmptyZeroRowRowFile = NO;
 	if (!reopened) {
 		if (outError != NULL) *outError = openError;
 		return NO;
 	}
-	// The plist carries the row counter but not the rows -- those live in the cache
-	// file.  Ask the file, so a counter that drifted from it cannot survive a reload.
-	self.rowCounter = [self recountRows];
+	if (emptyZeroRowRowFile) {
+		// A supported historical zero-row cache: an empty row file and a zero
+		// recorded count.  There is nothing to query; a successful zero count.
+		self.rowCounter = 0;
+		return YES;
+	}
+	// The plist carries the recorded row counter but not the rows -- those live in
+	// the cache file.  Observe the actual count, keep the recorded count until it
+	// has been verified, and refuse a disagreement instead of silently repairing it.
+	NSError *recountError = nil;
+	NSUInteger observedRowCount = 0;
+	if (![self recountRowsWithError: &recountError observedCount: &observedRowCount]) {
+		[self closeConnections];
+		if (outError != NULL) {
+			*outError = recountError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."), nil);
+		}
+		return NO;
+	}
+	if (observedRowCount != recordedRowCount) {
+		[self closeConnections];
+		if (outError != NULL) {
+			*outError = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowCountMismatch,
+				NSLocalizedString(@"The saved result does not match its recorded row count. Refresh the report to rebuild it.", @"Error when the observed SQLite row count disagrees with the recorded count."),
+				[NSString stringWithFormat:
+					NSLocalizedString(@"The result records %1$lu rows but the row database contains %2$lu.", @"Failure reason giving the recorded and observed row counts."),
+					(unsigned long)recordedRowCount, (unsigned long)observedRowCount]);
+		}
+		return NO;
+	}
+	self.rowCounter = observedRowCount;
 	return YES;
 }
 
-- (NSUInteger)recountRows {
+- (BOOL)recountRowsWithError:(NSError * __autoreleasing *)error observedCount:(NSUInteger *)outCount {
+	if (outCount != NULL) *outCount = 0;
 	MADDatabaseSqlite3 *database = self.databaseForSelects;
 	sqlite3 *handle = (database != nil) ? (sqlite3 *)database->_database : NULL;
 	if (handle == NULL) {
-		return self.rowCounter;
+		if (error != NULL) {
+			*error = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
+				NSLocalizedString(@"The result table has no database connection.", @"Failure reason when the result table's SQLite connection is absent."));
+		}
+		return NO;
 	}
-
+	NSError *integrityError = nil;
+	if (![MADDatabaseSqlite3 verifyRowDatabaseFileIntegrity: handle url: self.urlFastCache error: &integrityError]) {
+		if (error != NULL) {
+			*error = integrityError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+				NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."), nil);
+		}
+		return NO;
+	}
 	NSString *sql = [[NSString alloc] initWithFormat:@"SELECT COUNT(*) FROM %@;", [self tableName]];
 	sqlite3_stmt *statement = NULL;
-	if (sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK || statement == NULL) {
-		// No table yet -- a table that has never been populated.  The plist's value
-		// is all there is to go on.
-		return self.rowCounter;
+	int prepareResult = sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL);
+	if (prepareResult != SQLITE_OK || statement == NULL) {
+		const char *message = sqlite3_errmsg(handle);
+		NSString *reason = message != NULL ? [NSString stringWithUTF8String: message] : @"";
+		if (statement != NULL) sqlite3_finalize(statement);
+		if (error != NULL) {
+			*error = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
+				reason);
+		}
+		return NO;
 	}
-
-	NSUInteger rows = self.rowCounter;
-	if (sqlite3_step(statement) == SQLITE_ROW) {
-		rows = (NSUInteger)sqlite3_column_int64(statement, 0);
+	int stepResult = sqlite3_step(statement);
+	BOOL ok = NO;
+	unsigned long long rows = 0;
+	NSString *failureReason = nil;
+	if (stepResult == SQLITE_ROW && sqlite3_column_type(statement, 0) == SQLITE_INTEGER) {
+		sqlite3_int64 value = sqlite3_column_int64(statement, 0);
+		if (value >= 0) {
+			rows = (unsigned long long)value;
+			ok = YES;
+		} else {
+			failureReason = NSLocalizedString(@"SQLite returned a negative row count.", @"Failure reason when the count query returns a negative value.");
+		}
+	} else if (stepResult != SQLITE_ROW) {
+		const char *message = sqlite3_errmsg(handle);
+		failureReason = message != NULL ? [NSString stringWithUTF8String: message] : @"";
+	} else {
+		failureReason = NSLocalizedString(@"The row count query did not return an integer.", @"Failure reason when the count query returns a non-integer value.");
 	}
-	sqlite3_finalize(statement);
-	return rows;
+	int finalizeResult = sqlite3_finalize(statement);
+	if (ok && finalizeResult != SQLITE_OK) {
+		const char *message = sqlite3_errmsg(handle);
+		failureReason = message != NULL ? [NSString stringWithUTF8String: message] : @"";
+		ok = NO;
+	}
+	if (!ok || rows > (unsigned long long)NSUIntegerMax) {
+		if (error != NULL) {
+			*error = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
+				failureReason);
+		}
+		return NO;
+	}
+	if (outCount != NULL) *outCount = (NSUInteger)rows;
+	return YES;
 }
 
 - (void)setCacheFileIdentifier:(NSString *)cacheFileIdentifier {
@@ -1730,9 +1845,19 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 	int columnCounter = 0;
 	for (NSString *key in self.columnKeys) {
 		MADDataColumn *dataColumn = self.columns[key];
+		if (dataColumn == nil) {
+			if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"missing column metadata");
+			return nil;
+		}
+		NSError *valueError = nil;
 		MADResult *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
 															columnNumber: columnCounter
-																dataType: dataColumn.type];
+																dataType: dataColumn.type
+																   error: &valueError];
+		if (valueError != nil) {
+			if (error != NULL) *error = MADDataTableFastColumnReadError(valueError, dataColumn.identifier ?: key);
+			return nil;
+		}
 		if (MADDataTableFastValueIsUnrepresentable(columnValue, dataColumn.type)) {
 			if (error != NULL) {
 				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
@@ -1912,29 +2037,59 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 																	   dropRowID: NO
 																		 columns: self.columns];
 	NSMutableArray *results = [[NSMutableArray alloc] initWithCapacity:limit];
-	
+
 	if (row != NSNotFound && limit > 0) {
-		sqlite3_stmt *statement = NULL;
-		
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		sqlite3 *handle = (databaseForSelects != nil) ? (sqlite3 *)databaseForSelects->_database : NULL;
+		if (handle == NULL) {
+			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] no result database",
+						 self, (unsigned long)row, (unsigned long)limit);
+			return results;
+		}
 		NSError *error = nil;
 		NSString *sql = [[query getSql:&error] copy];
-		const char *sqlc = sql.UTF8String;
-		char *queryString = sqlite3_mprintf("%s", sqlc);
-		
-		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-		
-		int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
-
-		NSAssert(prepareResult == SQLITE_OK, @"%s", sqlite3_errmsg(databaseForSelects->_database));
-		if (prepareResult == SQLITE_OK) {
-
-			while (sqlite3_step(statement) == SQLITE_ROW) {
-				NSDictionary *currentObject = [self newCurrentObject:statement];
-				[results addObject:currentObject];
-			}
+		if (sql.length == 0) {
+			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] no SQL: %@",
+						 self, (unsigned long)row, (unsigned long)limit, error);
+			return results;
 		}
-		
-		sqlite3_finalize(statement);
+		char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+		if (queryString == NULL) {
+			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] could not allocate SQL",
+						 self, (unsigned long)row, (unsigned long)limit);
+			return results;
+		}
+		sqlite3_stmt *statement = NULL;
+		int prepareResult = sqlite3_prepare_v2(handle, queryString, -1, &statement, NULL);
+		if (prepareResult != SQLITE_OK || statement == NULL) {
+			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] prepare failed: %s",
+						 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
+			if (statement != NULL) sqlite3_finalize(statement);
+			sqlite3_free(queryString);
+			return results;
+		}
+		int stepResult = SQLITE_ROW;
+		BOOL conversionFailed = NO;
+		while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+			NSError *rowError = nil;
+			NSDictionary *currentObject = [self newCurrentObject:statement error:&rowError];
+			if (currentObject == nil) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] row read failed: %@",
+							 self, (unsigned long)row, (unsigned long)limit, rowError);
+				conversionFailed = YES;
+				break;
+			}
+			[results addObject:currentObject];
+		}
+		if (!conversionFailed && stepResult != SQLITE_DONE) {
+			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] step failed: %s",
+						 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
+		}
+		int finalizeResult = sqlite3_finalize(statement);
+		if (finalizeResult != SQLITE_OK && !conversionFailed && stepResult == SQLITE_DONE) {
+			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] finalize failed: %s",
+						 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
+		}
 		sqlite3_free(queryString);
 	}
 	return results;
@@ -2191,10 +2346,15 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 		if ([query conformsToProtocol: @protocol(MADQueryResultDataTypeProtocol)]) {
 			resultDataType = ((id <MADQueryResultDataTypeProtocol>)query).resultDataType;
 		}
+		NSError *valueError = nil;
 		result = [MADDatabaseSqlite3 databaseResultValue: statement
 											columnNumber: 0
-												dataType: resultDataType];
-		if (result == nil) {
+												dataType: resultDataType
+												   error: &valueError];
+		if (valueError != nil) {
+			result = nil;
+			resultError = valueError;
+		} else if (result == nil) {
 			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
 											   code:MADDatabaseSqlite3ErrorValueUnrepresentable
 										   userInfo:@{
@@ -2276,46 +2436,21 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 		return nil;
 	}
 	[currentObject setValue:rowid forKey:MADIdentifierROWID];
+	NSError *valueError = nil;
 	NSObject <NSCopying, NSSecureCoding> *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
 																				   columnNumber: 0
-																					   dataType: dataColumn.type];
-	if (columnValue != nil) {
-		[currentObject setValue: columnValue
-						 forKey: dataColumn.identifier];
+																					   dataType: dataColumn.type
+																						  error: &valueError];
+	if (valueError != nil) {
+		if (error != NULL) *error = MADDataTableFastColumnReadError(valueError, dataColumn.identifier ?: fieldKey);
+		return nil;
 	}
-	return currentObject;
-}
-
-- (NSDictionary <NSString *, MADResult *> *)newCurrentObject:(sqlite3_stmt *)statement {
-	NSMutableDictionary *currentObject = [[NSMutableDictionary alloc] initWithCapacity:self.columns.count + 1];
-	// The select projects the columns in self.columnKeys order followed by rowid
-	// as the final explicit column; validate that position before reading it.
-	// Write the rowid first so a conflicting column identifier keeps its own value.
-	int rowidColumn = (int)self.columnKeys.count;
-	int columnCount = sqlite3_column_count(statement);
-	if (columnCount == rowidColumn + 1) {
-		NSNumber *rowid = MADDataTableFastRowIDValue(statement, rowidColumn);
-		if (rowid != nil) {
-			[currentObject setValue:rowid forKey:MADIdentifierROWID];
-		}
-	} else {
-		os_log_error(mlog, "[MADDataTableFast %p] row select returned %d columns for %lu keys; rowid omitted",
-					 self, columnCount, (unsigned long)self.columnKeys.count);
+	if (MADDataTableFastValueIsUnrepresentable(columnValue, dataColumn.type)) {
+		if (error != NULL) *error = MADDataTableFastColumnRepresentationError(dataColumn.identifier ?: fieldKey);
+		return nil;
 	}
-	int columnCounter = 0;
-	for (NSString *key in self.columnKeys) {
-		//@autoreleasepool {
-		MADDataColumn *dataColumn = self.columns[key];
-		MADResult *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
-															columnNumber: columnCounter
-																dataType: dataColumn.type];
-		if (columnValue != nil) {
-			[currentObject setValue: columnValue
-							 forKey: dataColumn.identifier];
-		}
-		columnCounter++;
-		//}
-	}
+	[currentObject setValue: columnValue
+					 forKey: dataColumn.identifier];
 	return currentObject;
 }
 
@@ -2340,9 +2475,19 @@ static NSError *MADDataTableFastUnexpectedColumnLayoutError(NSString *detail) {
 	int columnCounter = 0;
 	for (NSString *key in self.columnKeys) {
 		MADDataColumn *dataColumn = self.columns[key];
+		if (dataColumn == nil) {
+			if (error != NULL) *error = MADDataTableFastUnexpectedColumnLayoutError(@"missing column metadata");
+			return nil;
+		}
+		NSError *valueError = nil;
 		MADResult *columnValue = [MADDatabaseSqlite3 databaseResultValue: statement
 															columnNumber: columnCounter
-																dataType: dataColumn.type];
+																dataType: dataColumn.type
+																   error: &valueError];
+		if (valueError != nil) {
+			if (error != NULL) *error = MADDataTableFastColumnReadError(valueError, dataColumn.identifier ?: key);
+			return nil;
+		}
 		if (MADDataTableFastValueIsUnrepresentable(columnValue, dataColumn.type)) {
 			if (error != NULL) *error = MADDataTableFastColumnRepresentationError(dataColumn.identifier ?: key);
 			return nil;

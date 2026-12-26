@@ -1162,7 +1162,7 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	sqlite3 *handle = NULL;
 	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
-	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
 	sqlite3_close(handle);
 
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
@@ -1235,7 +1235,7 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	NSURL *live = [self.tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
 	sqlite3 *handle = NULL;
 	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
-	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
 	sqlite3_close(handle);
 
 	MADArrayCachingDirectoryDouble *reading = [[MADArrayCachingDirectoryDouble alloc] init];

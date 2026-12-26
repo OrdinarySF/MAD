@@ -587,6 +587,27 @@ static void MADTestCloseDescriptor(int descriptor) {
 
 static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString **outError);
 
+// A formatter row enumerator that yields its good rows and then stops with a read
+// failure, so tests can exercise the shared formatter error path instead of an
+// element's per-row data read.
+@interface MADEnumerationErrorEnumerator : NSEnumerator
+@property (nonatomic, strong) NSArray *rows;
+@property (nonatomic, assign) NSUInteger index;
+@property (nonatomic, strong) NSError *failure;
+@property (nonatomic, assign) BOOL failed;
+@end
+
+@implementation MADEnumerationErrorEnumerator
+- (id)nextObject {
+	if (self.index < self.rows.count) return self.rows[self.index++];
+	self.failed = YES;
+	return nil;
+}
+- (NSError *)error {
+	return self.failed ? self.failure : nil;
+}
+@end
+
 @interface MADElementErrorInjectingDocument : MADHeadlessDocument
 @property (nonatomic, assign) NSUInteger injectAfterReads;
 @property (nonatomic, assign) NSUInteger selectedReads;
@@ -595,9 +616,19 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 @property (nonatomic, assign) BOOL injectOnRowRead;
 @property (nonatomic, assign) NSUInteger totalColumnReads;
 @property (nonatomic, assign) NSUInteger totalRowReads;
+@property (nonatomic, assign) BOOL injectEnumerationError;
 @end
 
 @implementation MADElementErrorInjectingDocument
+
+- (NSEnumerator *)enumeratorForReportData {
+	if (!self.injectEnumerationError) return [super enumeratorForReportData];
+	MADEnumerationErrorEnumerator *enumerator = [[MADEnumerationErrorEnumerator alloc] init];
+	enumerator.rows = @[ @{ MADIdentifierROWID: @1, @"name": @"one" } ];
+	enumerator.failure = [NSError errorWithDomain: @"MADTest" code: 12
+										userInfo: @{ NSLocalizedDescriptionKey: @"forced enumeration failure" }];
+	return enumerator;
+}
 
 - (BOOL)injectErrorAtCount:(NSUInteger)count {
 	if (self.injectAfterReads == 0 || count <= self.injectAfterReads) return NO;
@@ -8126,6 +8157,51 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 			XCTAssertFalse([name hasPrefix:@".mad-export-"] || [name hasPrefix:@".mad-pdf-"],
 						   @"%@ left no staging file %@", format, name);
 		}
+	}
+}
+
+
+- (void)testFormatterEnumerationErrorAfterGoodRowsPreservesDestination {
+	NSArray<NSString *> *formats = @[ @"json-report", @"html", @"html-flow", @"pdf" ];
+	NSData *sentinel = [@"existing destination" dataUsingEncoding:NSUTF8StringEncoding];
+	for (NSString *format in formats) {
+		NSString *errorDescription = nil;
+		MADElementErrorInjectingDocument *document =
+			(MADElementErrorInjectingDocument *)AppleElementFailureDocument(NO, &errorDescription);
+		XCTAssertNotNil(document, @"%@", errorDescription);
+		if (document == nil) return;
+		document.injectEnumerationError = YES;
+		NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent: [[NSUUID UUID] UUIDString]];
+		[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
+		NSURL *url = [NSURL fileURLWithPath: [directory stringByAppendingPathComponent:
+			[NSString stringWithFormat: @"existing.%@", format]]];
+		XCTAssertTrue([sentinel writeToURL:url atomically:YES]);
+		Class <MADReportExporting> exporterClass = [MADReportExporterRegistry exporterClassForFormat: format];
+		XCTAssertNotNil(exporterClass);
+		if (exporterClass == Nil) continue;
+		id <MADReportExporting> exporter = [[(Class)exporterClass alloc] init];
+		NSError *renderError = nil;
+		BOOL exported = [exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError];
+		XCTAssertFalse(exported, @"%@ rejects a failed row enumeration", format);
+		XCTAssertNotNil(renderError, @"%@ reports the enumeration failure", format);
+		XCTAssertEqualObjects(renderError.domain, MADReportRenderErrorDomain, @"%@", format);
+		XCTAssertEqual(renderError.code, MADReportRenderErrorRowReadFailed, @"%@", format);
+		NSError *underlying = renderError.userInfo[NSUnderlyingErrorKey];
+		XCTAssertEqualObjects(underlying.domain, @"MADTest", @"%@", format);
+		XCTAssertEqual(underlying.code, (NSInteger)12, @"%@", format);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL: url], sentinel,
+							  @"%@ leaves the existing destination byte-for-byte unchanged", format);
+		NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath: directory error: NULL];
+		for (NSString *name in files) {
+			XCTAssertFalse([name hasPrefix:@".mad-export-"] || [name hasPrefix:@".mad-pdf-"],
+						   @"%@ left no staging file %@", format, name);
+		}
+		document.injectEnumerationError = NO;
+		renderError = nil;
+		XCTAssertTrue([exporter exportDocument: document toURL: url options: MADReportExportOptionsNone error: &renderError],
+					  @"%@ export succeeds after the failure is cleared: %@", format, renderError);
+		XCTAssertNotEqualObjects([NSData dataWithContentsOfURL: url], sentinel,
+								 @"%@ replaces the destination after a healthy retry", format);
 	}
 }
 

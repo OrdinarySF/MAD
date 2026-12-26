@@ -1702,6 +1702,18 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 	[self formatDocumentAddReportHeader];
 	[self formatDocumentAddPageHeader];
 	[self formatDocumentAddDetail];
+	if (self.renderError != nil) {
+		// The row walk failed partway: roll back the derived layout build so no
+		// partial page set can be published or rendered as a complete report.
+		[self.reportIndexes abortBulkInserts];
+		[self.reportLayout abortBulkInserts];
+		[self.reportIndexes endBulkInserts];
+		[self.reportLayout endBulkInserts];
+		[self cleanupTemporaryIndexes];
+		os_log_error(GetMadLog(), "%s: layout build stopped: %@", __PRETTY_FUNCTION__,
+					 self.renderError.localizedDescription);
+		return;
+	}
 	[self formatDocumentAddReportFooter];
 	
 	NSArray <MADSectionRepresentation *> *tlfp = [[NSMutableArray alloc] initWithArray:self.pageLayoutTemporary];
@@ -1848,6 +1860,25 @@ static BOOL MADLayoutSectionsMatchRowIDs(NSArray *sections, NSArray *rowIDs) {
 		lastResultRow = resultRow;
 	}
 	MAD_AGGREGATE_DIAG_ADD(MADDiag_formatter_rows_scanned, _machineState.rowCounter);
+	if ([enumeratorForReportData respondsToSelector: @selector(error)]) {
+		id value = [enumeratorForReportData valueForKey: @"error"];
+		if ([value isKindOfClass: [NSError class]]) {
+			NSError *readError = (NSError *)value;
+			NSMutableDictionary *info = [NSMutableDictionary dictionary];
+			info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The report rows could not be read completely. Refresh the report to rebuild it.",
+				@"Error when row enumeration fails while formatting a report.");
+			if (readError.localizedDescription.length > 0) {
+				info[NSLocalizedFailureReasonErrorKey] = readError.localizedDescription;
+			}
+			info[NSUnderlyingErrorKey] = readError;
+			self.renderError = [NSError errorWithDomain: MADReportRenderErrorDomain
+													code: MADReportRenderErrorRowReadFailed
+												userInfo: info];
+			os_log_error(GetMadLog(), "%s: row enumeration failed after %lu row(s): %@",
+						 __PRETTY_FUNCTION__, (unsigned long)self.machineState.rowCounter, readError.localizedDescription);
+			return;
+		}
+	}
 	//Need to account for the last set of group footers.
 	if (!lastResultRow) return;
 	

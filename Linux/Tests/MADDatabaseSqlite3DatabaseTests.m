@@ -482,7 +482,7 @@ static void testLoadWithPlistKeepsACacheUrlWhoseDirectoryIsPresent(void) {
 	sqlite3 *handle = NULL;
 	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
 	if (handle != NULL) {
-		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
 		sqlite3_close(handle);
 	}
 
@@ -563,7 +563,7 @@ static void testLoadWithPlistResolvesAStoredFileNameInTheDirectoryInUseNow(void)
 	sqlite3 *handle = NULL;
 	MAD_PASS(sqlite3_open(live.path.UTF8String, &handle) == SQLITE_OK, "the fixture row database opens");
 	if (handle != NULL) {
-		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
+		MAD_PASS(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL) == SQLITE_OK, "the fixture row table is created");
 		sqlite3_close(handle);
 	}
 

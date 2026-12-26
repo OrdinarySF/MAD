@@ -23,6 +23,7 @@
 #import <MADAPI/MADDatabaseDataBinding.h>
 #import <Foundation/NSDecimalNumber.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADDataTableObjectEnumerator.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffset.h>
 #import "sqlite3.h"
@@ -108,6 +109,144 @@ static BOOL MADSelectRawSetTextValue(MADDataTableFast *table, const char *bytes,
 	return self.sql;
 }
 @end
+
+
+// Raw mutation helpers for the result-read integrity cases below.  They run on
+// disposable tables in the per-test directory, never on user caches.
+static BOOL MADIntegrityRawExec(MADDataTableFast *table, NSString *sql) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *database = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	char *message = NULL;
+	int result = sqlite3_exec(database, sql.UTF8String, NULL, NULL, &message);
+	if (message != NULL) sqlite3_free(message);
+	sqlite3_close(database);
+	return result == SQLITE_OK;
+}
+
+static BOOL MADIntegritySetRawText(MADDataTableFast *table, sqlite3_int64 rowid, const char *bytes, int length) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	sqlite3 *database = NULL;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	NSString *column = table.columnKeys.count > 0 ? table.columnKeys[0] : nil;
+	BOOL updated = NO;
+	if (column != nil) {
+		NSString *sql = [NSString stringWithFormat:@"UPDATE \"%@\" SET \"%@\" = ? WHERE rowid = ?;",
+			table.tableName, column];
+		sqlite3_stmt *statement = NULL;
+		if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
+			if (sqlite3_bind_text(statement, 1, bytes, length, SQLITE_TRANSIENT) == SQLITE_OK &&
+				sqlite3_bind_int64(statement, 2, rowid) == SQLITE_OK &&
+				sqlite3_step(statement) == SQLITE_DONE) {
+				updated = YES;
+			}
+		}
+		if (statement != NULL) sqlite3_finalize(statement);
+	}
+	sqlite3_close(database);
+	return updated;
+}
+
+static MADDataTableFast *MADIntegrityCachedTextTable(NSURL *directory, NSUInteger tag,
+													 NSArray<NSString *> *values, NSError **error) {
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:tag cacheDirectory:directory];
+	MADDataColumn *column = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	column.fieldName = column.identifier;
+	column.type = MADDataTypeString;
+	column.primaryKey = NO;
+	column.notNull = NO;
+	[table addColumn:column];
+	for (NSString *value in values) {
+		if (![table addRowWithDataForFieldKeys:@{ @"value": value } error:error]) return nil;
+	}
+	NSURL *mapURL = [directory URLByAppendingPathComponent:[table newFilenameMDCache]];
+	if (![table cacheWithUrl:mapURL error:error]) return nil;
+	return table;
+}
+
+static BOOL MADIntegrityCorruptRootPage(MADDataTableFast *table) {
+	if (table.rowDatabaseURL.path.UTF8String == NULL) return NO;
+	NSData *immutable = [NSData dataWithContentsOfURL:table.rowDatabaseURL options:0 error:NULL];
+	if (immutable.length < 100) return NO;
+	NSMutableData *data = [immutable mutableCopy];
+	const unsigned char *bytes = data.bytes;
+	NSUInteger pageSize = ((NSUInteger)bytes[16] << 8) | (NSUInteger)bytes[17];
+	if (pageSize == 1) pageSize = 65536;
+	sqlite3 *database = NULL;
+	int64_t rootPage = 0;
+	if (sqlite3_open(table.rowDatabaseURL.path.UTF8String, &database) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(database, "SELECT rootpage FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1;", -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		rootPage = sqlite3_column_int64(statement, 0);
+	}
+	if (statement != NULL) sqlite3_finalize(statement);
+	sqlite3_close(database);
+	if (rootPage <= 0 || pageSize < 512) return NO;
+	NSUInteger offset = (NSUInteger)(rootPage - 1) * pageSize;
+	if (offset + 5 > data.length) return NO;
+	unsigned char *mutableBytes = data.mutableBytes;
+	mutableBytes[offset + 3] = 0x7F;
+	mutableBytes[offset + 4] = 0xFF;
+	return [data writeToURL:table.rowDatabaseURL atomically:YES];
+}
+
+static BOOL MADIntegrityReplaceWithIncompleteDatabase(MADDataTableFast *table, NSUInteger keepRows) {
+	NSURL *rowURL = table.rowDatabaseURL;
+	NSURL *newURL = [[rowURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"incomplete.maddb"];
+	[[NSFileManager defaultManager] removeItemAtURL:newURL error:NULL];
+	sqlite3 *source = NULL;
+	sqlite3 *target = NULL;
+	if (sqlite3_open(rowURL.path.UTF8String, &source) != SQLITE_OK) {
+		if (source != NULL) sqlite3_close(source);
+		return NO;
+	}
+	if (sqlite3_open(newURL.path.UTF8String, &target) != SQLITE_OK) {
+		if (target != NULL) sqlite3_close(target);
+		sqlite3_close(source);
+		return NO;
+	}
+	sqlite3_stmt *stmt = NULL;
+	char *schema = NULL;
+	if (sqlite3_prepare_v2(source, "SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1;", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW) {
+		const unsigned char *text = sqlite3_column_text(stmt, 0);
+		if (text != NULL) schema = sqlite3_mprintf("%s", (const char *)text);
+	}
+	if (stmt != NULL) sqlite3_finalize(stmt);
+	BOOL ok = NO;
+	if (schema != NULL && sqlite3_exec(target, schema, NULL, NULL, NULL) == SQLITE_OK) {
+		NSString *column = table.columnKeys.count > 0 ? table.columnKeys[0] : @"value";
+		NSString *insert = [NSString stringWithFormat:@"INSERT INTO \"%@\" (\"%@\") VALUES (?);", table.tableName, column];
+		for (NSUInteger index = 0; index < keepRows; index++) {
+			sqlite3_stmt *ins = NULL;
+			if (sqlite3_prepare_v2(target, insert.UTF8String, -1, &ins, NULL) != SQLITE_OK) break;
+			NSString *value = [NSString stringWithFormat:@"row-%lu", (unsigned long)index];
+			if (sqlite3_bind_text(ins, 1, value.UTF8String, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+				sqlite3_step(ins) != SQLITE_DONE) {
+				sqlite3_finalize(ins);
+				break;
+			}
+			sqlite3_finalize(ins);
+			if (index + 1 == keepRows) ok = YES;
+		}
+	}
+	if (schema != NULL) sqlite3_free(schema);
+	sqlite3_close(target);
+	sqlite3_close(source);
+	if (!ok) return NO;
+	[[NSFileManager defaultManager] removeItemAtURL:rowURL error:NULL];
+	return [[NSFileManager defaultManager] moveItemAtURL:newURL toURL:rowURL error:NULL];
+}
 
 #pragma mark - Fixture
 
@@ -1515,6 +1654,223 @@ static void testDecimalAggregateContractBoundaries(void) {
 	MADSelectRemoveTempDirectory(directory);
 }
 
+
+// ---- Result-read integrity (BUG-074, BUG-075) ----
+
+static void testReadOnlyCacheLoadRefusesTruncatedRowDatabase(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(directory, 771, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(source != nil, "the source table is cached: %s", [[error description] UTF8String]);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	NSData *data = [NSData dataWithContentsOfURL:source.rowDatabaseURL options:0 error:NULL];
+	MAD_PASS(data.length > 0, "the row database has bytes");
+	NSData *truncated = [data subdataWithRange:NSMakeRange(0, (NSUInteger)(data.length * 0.6))];
+	MAD_PASS([truncated writeToURL:source.rowDatabaseURL atomically:YES], "the row database is truncated");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:771 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![reloaded loadWithPlist:plist error:&error], "a truncated row database is refused");
+	MAD_PASS(error != nil, "the refusal reports an error");
+	MAD_PASS_EQUAL(error.domain, MADDatabaseSqlite3ErrorDomain, "the refusal uses the SQLite domain");
+	MAD_PASS(error.code == MADDatabaseSqlite3ErrorRowDatabaseInvalid, "the refusal reports the row-database integrity code");
+	MAD_PASS(reloaded.rowCounter == (NSUInteger)4, "the recorded count is retained");
+	NSURL *mapURL = [directory URLByAppendingPathComponent:@"771.mdcache"];
+	MAD_PASS([source cacheWithUrl:mapURL error:NULL], "the fixture map is written");
+	MADDataTableFast *fromMap = [[MADDataTableFast alloc] initWithId:771 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![fromMap loadFromCacheWithUrl:mapURL error:&error], "loading through the column map URL follows the strict path");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorRowDatabaseInvalid, "the map load reports the integrity failure");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testReadOnlyCacheLoadRefusesRowCountDisagreement(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+
+	MADDataTableFast *deleted = MADIntegrityCachedTextTable(directory, 772, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(deleted != nil, "the delete-case source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *deletedPlist = [deleted copyPlist];
+	[deleted closeConnections];
+	MAD_PASS(MADIntegrityRawExec(deleted, @"DELETE FROM t772 WHERE rowid = 4;"), "one published row is deleted");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:772 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![reloaded loadWithPlist:deletedPlist error:&error], "a deleted row is refused");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorRowCountMismatch, "the refusal reports the count mismatch");
+	MAD_PASS(reloaded.rowCounter == (NSUInteger)4, "the recorded count is retained after a deleted row");
+
+	MADDataTableFast *inserted = MADIntegrityCachedTextTable(directory, 773, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(inserted != nil, "the insert-case source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *insertedPlist = [inserted copyPlist];
+	[inserted closeConnections];
+	MAD_PASS(MADIntegrityRawExec(inserted, [NSString stringWithFormat:@"INSERT INTO t773 (\"%@\") VALUES ('extra');", inserted.columnKeys[0]]), "one extra row is inserted");
+	reloaded = [[MADDataTableFast alloc] initWithId:773 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![reloaded loadWithPlist:insertedPlist error:&error], "an inserted row is refused");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorRowCountMismatch, "the refusal reports the count mismatch");
+	MAD_PASS(reloaded.rowCounter == (NSUInteger)4, "the recorded count is retained after an inserted row");
+
+	MADDataTableFast *incomplete = MADIntegrityCachedTextTable(directory, 774, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(incomplete != nil, "the incomplete-case source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *incompletePlist = [incomplete copyPlist];
+	[incomplete closeConnections];
+	MAD_PASS(MADIntegrityReplaceWithIncompleteDatabase(incomplete, 2), "the incomplete database replaces the row file");
+	reloaded = [[MADDataTableFast alloc] initWithId:774 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![reloaded loadWithPlist:incompletePlist error:&error], "a valid but incomplete database is refused");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorRowCountMismatch, "the refusal reports the count mismatch");
+	MAD_PASS(reloaded.rowCounter == (NSUInteger)4, "the recorded count is retained after an incomplete database");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testReadOnlyCacheLoadRefusesMissingTableAndMalformedCount(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *dropped = MADIntegrityCachedTextTable(directory, 775, @[@"a", @"b"], &error);
+	MAD_PASS(dropped != nil, "the missing-table source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *droppedPlist = [dropped copyPlist];
+	[dropped closeConnections];
+	MAD_PASS(MADIntegrityRawExec(dropped, @"DROP TABLE t775;"), "the expected result table is dropped");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:775 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![reloaded loadWithPlist:droppedPlist error:&error], "a missing result table is refused");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorExecuteFailed, "the refusal reports the failed count query");
+	MAD_PASS(reloaded.rowCounter == (NSUInteger)2, "the recorded count is retained when the table is missing");
+
+	MADDataTableFast *malformed = MADIntegrityCachedTextTable(directory, 776, @[@"a", @"b"], &error);
+	MAD_PASS(malformed != nil, "the malformed-count source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *malformedPlist = [malformed copyPlist];
+	[malformed closeConnections];
+	MAD_PASS(MADIntegrityCorruptRootPage(malformed), "the result table root page is malformed");
+	reloaded = [[MADDataTableFast alloc] initWithId:776 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS(![reloaded loadWithPlist:malformedPlist error:&error], "a malformed count query fails closed");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorExecuteFailed, "the refusal reports the failed count query");
+	MAD_PASS(reloaded.rowCounter == (NSUInteger)2, "the recorded count is retained when the count fails");
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testReadOnlyCacheLoadPreservesSqlNullEmptyZeroAndZeroRows(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:777 cacheDirectory:directory];
+	MADDataColumn *idColumn = [MADDataColumn newDataColumnWithIdentifier:@"id"];
+	idColumn.fieldName = idColumn.identifier; idColumn.type = MADDataTypeInteger;
+	MADDataColumn *labelColumn = [MADDataColumn newDataColumnWithIdentifier:@"label"];
+	labelColumn.fieldName = labelColumn.identifier; labelColumn.type = MADDataTypeString;
+	MADDataColumn *amountColumn = [MADDataColumn newDataColumnWithIdentifier:@"amount"];
+	amountColumn.fieldName = amountColumn.identifier; amountColumn.type = MADDataTypeDecimal;
+	[table addColumn:idColumn]; [table addColumn:labelColumn]; [table addColumn:amountColumn];
+	NSError *error = nil;
+	NSDictionary *row1Values = @{@"id": @1, @"label": [NSNull null], @"amount": @"0"};
+	NSDictionary *row2Values = @{@"id": @2, @"label": @"", @"amount": @"1.50"};
+	NSDictionary *row3Values = @{@"id": @3, @"label": @"x", @"amount": [NSNull null]};
+	MAD_PASS([table addRowWithDataForFieldKeys:row1Values error:&error], "row 1 materializes: %s", [[error description] UTF8String]);
+	MAD_PASS([table addRowWithDataForFieldKeys:row2Values error:&error], "row 2 materializes: %s", [[error description] UTF8String]);
+	MAD_PASS([table addRowWithDataForFieldKeys:row3Values error:&error], "row 3 materializes: %s", [[error description] UTF8String]);
+	NSDictionary *plist = [table copyPlist];
+	NSURL *mapURL = [directory URLByAppendingPathComponent:[table newFilenameMDCache]];
+	MAD_PASS([table cacheWithUrl:mapURL error:&error], "the map writes: %s", [[error description] UTF8String]);
+	[table closeConnections];
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:777 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([reloaded loadWithPlist:plist error:&error], "the healthy cache loads: %s", [[error description] UTF8String]);
+	MAD_PASS(reloaded.numberOfRows == (NSUInteger)3, "the healthy three rows load");
+	NSDictionary *row1 = [reloaded dataForRow:1 error:&error];
+	MAD_PASS(error == nil, "row 1 reads without error");
+	MAD_PASS_EQUAL(row1[@"label"], [NSNull null], "SQL NULL stays distinct from empty text");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)row1[@"amount"] stringValue]), @"0", "zero decimal stays zero");
+	NSDictionary *row2 = [reloaded dataForRow:2 error:&error];
+	MAD_PASS(error == nil, "row 2 reads without error");
+	MAD_PASS_EQUAL(row2[@"label"], @"", "empty text stays empty text");
+	MAD_PASS_EQUAL(MADDecimalCanonicalString([(NSDecimalNumber *)row2[@"amount"] stringValue]), @"1.5", "decimal value stays exact");
+	NSDictionary *row3 = [reloaded dataForRow:3 error:&error];
+	MAD_PASS(error == nil, "row 3 reads without error");
+	MAD_PASS_EQUAL(row3[@"amount"], [NSNull null], "NULL decimal stays NULL");
+	[reloaded closeConnections];
+
+	MADDataTableFast *empty = [[MADDataTableFast alloc] initWithId:778 cacheDirectory:directory];
+	MADDataColumn *only = [MADDataColumn newDataColumnWithIdentifier:@"value"];
+	only.fieldName = only.identifier; only.type = MADDataTypeString;
+	[empty addColumn:only];
+	NSDictionary *emptyPlist = [empty copyPlist];
+	NSURL *emptyMap = [directory URLByAppendingPathComponent:[empty newFilenameMDCache]];
+	MAD_PASS([empty cacheWithUrl:emptyMap error:&error], "the zero-row map writes: %s", [[error description] UTF8String]);
+	[empty closeConnections];
+	MADDataTableFast *reloadedEmpty = [[MADDataTableFast alloc] initWithId:778 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([reloadedEmpty loadWithPlist:emptyPlist error:&error], "a healthy zero-row publication loads: %s", [[error description] UTF8String]);
+	MAD_PASS(reloadedEmpty.numberOfRows == (NSUInteger)0, "the observed zero count is accepted");
+	[reloadedEmpty closeConnections];
+	MADSelectRemoveTempDirectory(directory);
+}
+
+static void testReadOnlyCacheRowReadFailuresCannotBecomeNullRows(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *source = MADIntegrityCachedTextTable(directory, 779, @[@"a", @"b", @"c", @"d"], &error);
+	MAD_PASS(source != nil, "the read-failure source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *plist = [source copyPlist];
+	[source closeConnections];
+	const char invalid[] = { (char)0xFF };
+	MAD_PASS(MADIntegritySetRawText(source, 4, invalid, 1), "the last row's text is made invalid UTF-8");
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:779 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([reloaded loadWithPlist:plist error:&error], "row data is read lazily; the header and count still match: %s", [[error description] UTF8String]);
+
+	MADDataTableObjectEnumerator *enumerator = [reloaded objectEnumeratorFromRow:0 limit:NSNotFound error:&error];
+	MAD_PASS(enumerator != nil && error == nil, "the full reader opens");
+	NSMutableArray *prefix = [NSMutableArray array];
+	NSDictionary *row = nil;
+	while ((row = (NSDictionary *)[enumerator nextObject]) != nil) [prefix addObject: row[@"value"]];
+	MAD_PASS_EQUAL(prefix, (@[@"a", @"b", @"c"]), "earlier rows are still delivered");
+	MAD_PASS(enumerator.error != nil, "the failed last row is reported, not the normal end");
+	MAD_PASS_EQUAL(enumerator.error.domain, MADDatabaseSqlite3ErrorDomain, "the read error uses the SQLite domain");
+	MAD_PASS(enumerator.error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "the read error reports the failed conversion");
+	[enumerator close];
+
+	error = nil;
+	MADDataTableObjectEnumerator *early = [reloaded objectEnumeratorFromRow:0 limit:2 error:&error];
+	MAD_PASS(early != nil && error == nil, "the early slice reader opens");
+	NSMutableArray *firstTwo = [NSMutableArray array];
+	while ((row = (NSDictionary *)[early nextObject]) != nil) [firstTwo addObject: row[@"value"]];
+	MAD_PASS_EQUAL(firstTwo, (@[@"a", @"b"]), "a slice ending before the bad row succeeds");
+	MAD_PASS(early.error == nil, "the early slice ends normally");
+	[early close];
+
+	error = nil;
+	MADDataTableObjectEnumerator *late = [reloaded objectEnumeratorFromRow:2 limit:2 error:&error];
+	MAD_PASS(late != nil && error == nil, "the late slice reader opens");
+	row = (NSDictionary *)[late nextObject];
+	MAD_PASS_EQUAL(row[@"value"], @"c", "the late slice reads its good row first");
+	MAD_PASS([late nextObject] == nil, "the late slice stops at the bad row");
+	MAD_PASS(late.error != nil, "the late slice reports the bad row instead of a NULL");
+	[late close];
+
+	error = nil;
+	MAD_PASS([reloaded dataForRow:4 error:&error] == nil, "a direct row read refuses the bad row");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorValueUnrepresentable, "the direct read reports the failed conversion");
+	NSArray *prefixThroughAPI = [reloaded objectAtRow:0 limit:4];
+	MAD_PASS(prefixThroughAPI.count == (NSUInteger)3, "the error-less row array stops at the failed row");
+	[reloaded closeConnections];
+
+	MADDataTableFast *truncatedSource = MADIntegrityCachedTextTable(directory, 780, @[@"x", @"y"], &error);
+	MAD_PASS(truncatedSource != nil, "the read-time truncation source is cached: %s", [[error description] UTF8String]);
+	NSDictionary *truncatedPlist = [truncatedSource copyPlist];
+	[truncatedSource closeConnections];
+	MADDataTableFast *loaded = [[MADDataTableFast alloc] initWithId:780 cacheDirectory:directory];
+	error = nil;
+	MAD_PASS([loaded loadWithPlist:truncatedPlist error:&error], "the healthy table loads before truncation: %s", [[error description] UTF8String]);
+	[loaded closeConnections];
+	NSData *data = [NSData dataWithContentsOfURL:loaded.rowDatabaseURL options:0 error:NULL];
+	MAD_PASS([[data subdataWithRange:NSMakeRange(0, (NSUInteger)(data.length * 0.6))] writeToURL:loaded.rowDatabaseURL atomically:YES], "the loaded row file is truncated");
+	error = nil;
+	MAD_PASS([loaded objectEnumeratorFromRow:0 limit:NSNotFound error:&error] == nil, "the read-time integrity check refuses the truncated file");
+	MAD_PASS(error != nil && error.code == MADDatabaseSqlite3ErrorRowDatabaseInvalid, "the read-time refusal reports the integrity code");
+	[loaded closeConnections];
+	MADSelectRemoveTempDirectory(directory);
+}
+
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -1548,4 +1904,9 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testRowIDReadsReturnExactSigned64BitValues),
 	MAD_TEST(testRowIDReadsPreserveSignedBoundariesAndNegativeIDs),
 	MAD_TEST(testRowIDReadsPreserveNullErrorAndRepeatedReadSemantics),
-	MAD_TEST(testRowIDReadsDoNotConfuseRowidLikeColumnNames));
+	MAD_TEST(testRowIDReadsDoNotConfuseRowidLikeColumnNames),
+	MAD_TEST(testReadOnlyCacheLoadRefusesTruncatedRowDatabase),
+	MAD_TEST(testReadOnlyCacheLoadRefusesRowCountDisagreement),
+	MAD_TEST(testReadOnlyCacheLoadRefusesMissingTableAndMalformedCount),
+	MAD_TEST(testReadOnlyCacheLoadPreservesSqlNullEmptyZeroAndZeroRows),
+	MAD_TEST(testReadOnlyCacheRowReadFailuresCannotBecomeNullRows));

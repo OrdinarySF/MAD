@@ -56302,6 +56302,1014 @@
           }
         }
       }
+    },
+    "SQLite reported page size %1$lld and %2$lld pages.": {
+      "comment": "Integrity check failure detail with the reported page size and page count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite meldete eine Seitengröße von %1$lld und %2$lld Seiten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite informó un tamaño de página de %1$lld y %2$lld páginas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite はページサイズ %1$lld、%2$lld ページを報告しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O SQLite informou tamanho de página %1$lld e %2$lld páginas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite 报告页大小为 %1$lld，共 %2$lld 页。"
+          }
+        }
+      }
+    },
+    "SQLite returned a negative row count.": {
+      "comment": "Failure reason when the count query returns a negative value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite gab eine negative Zeilenanzahl zurück."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite devolvió un recuento de filas negativo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite が負の行数を返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O SQLite retornou uma contagem de linhas negativa."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SQLite 返回了负数行数。"
+          }
+        }
+      }
+    },
+    "The cached column map could not be read.": {
+      "comment": "Error when a data-table property list is invalid.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zwischengespeicherte Spaltenzuordnung konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el mapa de columnas en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた列マップを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o mapa de colunas em cache."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取缓存的列映射。"
+          }
+        }
+      }
+    },
+    "The cached row column metadata is missing.": {
+      "comment": "Error when a cached row column has no metadata.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenmetadaten der zwischengespeicherten Zeile fehlen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Faltan los metadatos de columna de la fila en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた行の列メタデータがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os metadados de coluna da linha em cache estão ausentes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少缓存行的列元数据。"
+          }
+        }
+      }
+    },
+    "The cached row could not be read.": {
+      "comment": "Error when a cached row cannot be converted.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zwischengespeicherte Zeile konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer la fila en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた行を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler a linha em cache."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取缓存的行。"
+          }
+        }
+      }
+    },
+    "The cached row database is damaged or incomplete.": {
+      "comment": "Error when the cached row database file is inconsistent.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zwischengespeicherte Zeilendatenbank ist beschädigt oder unvollständig."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La base de datos de filas en caché está dañada o incompleta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた行データベースが破損または不完全です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O banco de dados de linhas em cache está danificado ou incompleto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存的行数据库已损坏或不完整。"
+          }
+        }
+      }
+    },
+    "The cached row query could not be prepared.": {
+      "comment": "Error when the cached row query cannot be allocated.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die zwischengespeicherte Zeilenabfrage konnte nicht vorbereitet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar la consulta de filas en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた行クエリを準備できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível preparar a consulta de linhas em cache."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法准备缓存的行查询。"
+          }
+        }
+      }
+    },
+    "The cached row value could not be converted.": {
+      "comment": "Error when a cached result row value cannot be converted.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der zwischengespeicherte Zeilenwert konnte nicht konvertiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo convertir el valor de la fila en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた行の値を変換できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível converter o valor da linha em cache."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法转换缓存的行值。"
+          }
+        }
+      }
+    },
+    "The query result could not be read.": {
+      "comment": "Error when a result statement is missing.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Abfrageergebnis konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el resultado de la consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クエリ結果を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o resultado da consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取查询结果。"
+          }
+        }
+      }
+    },
+    "The report rows could not be read completely. Refresh the report to rebuild it.": {
+      "comment": "Error when row enumeration fails while formatting a report.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Berichtszeilen konnten nicht vollständig gelesen werden. Aktualisieren Sie den Bericht, um ihn neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron leer completamente las filas del informe. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レポートの行を完全に読み取れませんでした。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler todas as linhas do relatório. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完整读取报表行。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The result column %1$d is outside the %2$d returned columns.": {
+      "comment": "Failure reason when a result column index is out of range.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnisspalte %1$d liegt außerhalb der %2$d zurückgegebenen Spalten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna de resultado %1$d está fuera de las %2$d columnas devueltas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果列 %1$d は返された %2$d 列の範囲外です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna de resultado %1$d está fora das %2$d colunas retornadas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果列 %1$d 超出了返回的 %2$d 列范围。"
+          }
+        }
+      }
+    },
+    "The result records %1$lu rows but the row database contains %2$lu.": {
+      "comment": "Failure reason giving the recorded and observed row counts.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnis verzeichnet %1$lu Zeilen, die Zeilendatenbank enthält jedoch %2$lu."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado registra %1$lu filas, pero la base de datos de filas contiene %2$lu."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果には %1$lu 行が記録されていますが、行データベースには %2$lu 行が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado registra %1$lu linhas, mas o banco de dados de linhas contém %2$lu."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果记录了 %1$lu 行，但行数据库包含 %2$lu 行。"
+          }
+        }
+      }
+    },
+    "The result table has no database connection.": {
+      "comment": "Failure reason when the result table's SQLite connection is absent.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle hat keine Datenbankverbindung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultados no tiene conexión de base de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルにデータベース接続がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultados não tem conexão com o banco de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表没有数据库连接。"
+          }
+        }
+      }
+    },
+    "The result value could not be converted.": {
+      "comment": "Error when a stored result cell cannot be converted to a value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Ergebniswert konnte nicht konvertiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo convertir el valor del resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果の値を変換できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível converter o valor do resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法转换结果值。"
+          }
+        }
+      }
+    },
+    "The row count query did not return an integer.": {
+      "comment": "Failure reason when the count query returns a non-integer value.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilenanzahlabfrage gab keine Ganzzahl zurück."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La consulta de recuento de filas no devolvió un entero."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行数クエリが整数を返しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A consulta de contagem de linhas não retornou um inteiro."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行数查询未返回整数。"
+          }
+        }
+      }
+    },
+    "The row database file has no path.": {
+      "comment": "Integrity check failure when the database URL has no path.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilendatenbankdatei hat keinen Pfad."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de base de datos de filas no tiene ruta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行データベースファイルにパスがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo do banco de dados de linhas não tem caminho."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行数据库文件没有路径。"
+          }
+        }
+      }
+    },
+    "The row database file is %1$llu bytes but SQLite reports %2$llu pages of %3$llu bytes.": {
+      "comment": "Integrity check failure detail when the file size disagrees with the SQLite page count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilendatenbankdatei ist %1$llu Bytes groß, aber SQLite meldet %2$llu Seiten zu je %3$llu Bytes."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo de base de datos de filas tiene %1$llu bytes, pero SQLite informa %2$llu páginas de %3$llu bytes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行データベースファイルは %1$llu バイトですが、SQLite は %3$llu バイトのページを %2$llu ページ報告しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo do banco de dados de linhas tem %1$llu bytes, mas o SQLite informa %2$llu páginas de %3$llu bytes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行数据库文件为 %1$llu 字节，但 SQLite 报告的页大小为 %3$llu 字节，共 %2$llu 页。"
+          }
+        }
+      }
+    },
+    "The row database file is missing.": {
+      "comment": "Integrity check failure when the row file does not exist.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilendatenbankdatei fehlt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta el archivo de base de datos de filas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行データベースファイルがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo do banco de dados de linhas está ausente."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少行数据库文件。"
+          }
+        }
+      }
+    },
+    "The row database header could not be read (%@).": {
+      "comment": "Integrity check failure with the SQLite header read error.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Header der Zeilendatenbank konnte nicht gelesen werden (%@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el encabezado de la base de datos de filas (%@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行データベースのヘッダーを読み取れませんでした (%@)。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o cabeçalho do banco de dados de linhas (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取行数据库标头（%@）。"
+          }
+        }
+      }
+    },
+    "The row database is not a regular file.": {
+      "comment": "Integrity check failure when the row path is not a regular file.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilendatenbank ist keine reguläre Datei."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La base de datos de filas no es un archivo normal."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行データベースは通常のファイルではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O banco de dados de linhas não é um arquivo comum."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行数据库不是常规文件。"
+          }
+        }
+      }
+    },
+    "The row database is not open.": {
+      "comment": "Integrity check failure when the database handle is null.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilendatenbank ist nicht geöffnet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La base de datos de filas no está abierta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行データベースが開かれていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O banco de dados de linhas não está aberto."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行数据库未打开。"
+          }
+        }
+      }
+    },
+    "The saved result could not be read.": {
+      "comment": "Error when the result row database cannot be checked.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Ergebnis konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el resultado guardado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o resultado salvo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取已保存的结果。"
+          }
+        }
+      }
+    },
+    "The saved result does not match its recorded row count. Refresh the report to rebuild it.": {
+      "comment": "Error when the observed SQLite row count disagrees with the recorded count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Ergebnis stimmt nicht mit seiner aufgezeichneten Zeilenanzahl überein. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado guardado no coincide con su recuento de filas registrado. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果は記録された行数と一致しません。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado salvo não corresponde à sua contagem de linhas registrada. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的结果与其记录的行数不匹配。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The saved result row count could not be verified. Refresh the report to rebuild it.": {
+      "comment": "Error when the result row count cannot be read from SQLite.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilenanzahl des gespeicherten Ergebnisses konnte nicht überprüft werden. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar el recuento de filas del resultado guardado. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果の行数を検証できませんでした。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar a contagem de linhas do resultado salvo. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证已保存结果的行数。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The saved result row database is damaged or incomplete. Refresh the report to rebuild it.": {
+      "comment": "Error when the row database header or file size is inconsistent.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Zeilendatenbank des gespeicherten Ergebnisses ist beschädigt oder unvollständig. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La base de datos de filas del resultado guardado está dañada o incompleta. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果の行データベースが破損または不完全です。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O banco de dados de linhas do resultado salvo está danificado ou incompleto. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存结果的行数据库已损坏或不完整。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The stored binary value could not be read.": {
+      "comment": "Failure reason when a stored result blob cannot be read.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der gespeicherte Binärwert konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el valor binario almacenado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたバイナリ値を読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o valor binário armazenado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取存储的二进制值。"
+          }
+        }
+      }
+    },
+    "The stored text value is not valid UTF-8.": {
+      "comment": "Failure reason when stored result text cannot be decoded.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der gespeicherte Textwert ist kein gültiges UTF-8."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor de texto almacenado no es UTF-8 válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存されたテキスト値は有効な UTF-8 ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor de texto armazenado não é UTF-8 válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储的文本值不是有效的 UTF-8。"
+          }
+        }
+      }
+    },
+    "The stored value has an unsupported storage class.": {
+      "comment": "Failure reason when a SQLite result cell has an unknown storage type.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der gespeicherte Wert hat eine nicht unterstützte Speicherklasse."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El valor almacenado tiene una clase de almacenamiento no compatible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された値はサポートされていないストレージクラスです。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O valor armazenado tem uma classe de armazenamento não suportada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储的值具有不受支持的存储类。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -128,6 +128,10 @@ static inline  NSString * _Nonnull NSStringFromMADArrayCachingState(MADArrayCach
 
 	- (void)beginBulkInserts;
 	- (void)endBulkInserts;
+	/// Marks an in-progress bulk build as failed so the matching -endBulkInserts
+	/// rolls back and leaves the previous complete layout publication intact.
+	/// Used when the source rows cannot be enumerated completely.
+	- (void)abortBulkInserts;
 
 	- (id _Nullable)objectAtIndexedSubscript:(NSUInteger)idx;
 

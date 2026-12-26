@@ -135,11 +135,63 @@ static NSData *MADSQLiteResultData(sqlite3_stmt *statement, int column) {
 	return [[NSData alloc] initWithBytes: bytes length: (NSUInteger)length];
 }
 
+// Strict UTF-8 validation so an invalid stored byte sequence is a read failure on
+// every platform instead of a platform-dependent replacement character.  Embedded
+// U+0000 is valid UTF-8 and stays part of the value.
+static BOOL MADSQLiteBytesAreValidUTF8(const unsigned char *bytes, NSUInteger length) {
+	NSUInteger index = 0;
+	while (index < length) {
+		unsigned char first = bytes[index];
+		if (first < 0x80) { index++; continue; }
+		if (first >= 0xC2 && first <= 0xDF) {
+			if (index + 1 >= length) return NO;
+			unsigned char second = bytes[index + 1];
+			if (second < 0x80 || second > 0xBF) return NO;
+			index += 2;
+			continue;
+		}
+		if (first >= 0xE0 && first <= 0xEF) {
+			if (index + 2 >= length) return NO;
+			unsigned char second = bytes[index + 1];
+			unsigned char third = bytes[index + 2];
+			if (third < 0x80 || third > 0xBF) return NO;
+			if (first == 0xE0) {
+				if (second < 0xA0 || second > 0xBF) return NO;
+			} else if (first == 0xED) {
+				if (second < 0x80 || second > 0x9F) return NO;
+			} else if (second < 0x80 || second > 0xBF) {
+				return NO;
+			}
+			index += 3;
+			continue;
+		}
+		if (first >= 0xF0 && first <= 0xF4) {
+			if (index + 3 >= length) return NO;
+			unsigned char second = bytes[index + 1];
+			unsigned char third = bytes[index + 2];
+			unsigned char fourth = bytes[index + 3];
+			if (third < 0x80 || third > 0xBF || fourth < 0x80 || fourth > 0xBF) return NO;
+			if (first == 0xF0) {
+				if (second < 0x90 || second > 0xBF) return NO;
+			} else if (first == 0xF4) {
+				if (second < 0x80 || second > 0x8F) return NO;
+			} else if (second < 0x80 || second > 0xBF) {
+				return NO;
+			}
+			index += 4;
+			continue;
+		}
+		return NO;
+	}
+	return YES;
+}
+
 static NSString *MADSQLiteResultText(sqlite3_stmt *statement, int column) {
 	const unsigned char *bytes = sqlite3_column_text(statement, column);
 	int length = sqlite3_column_bytes(statement, column);
 	if (length <= 0) return @"";
 	if (bytes == NULL) return nil;
+	if (!MADSQLiteBytesAreValidUTF8(bytes, (NSUInteger)length)) return nil;
 	return [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding];
 }
 
@@ -2812,6 +2864,136 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 	
 }
 
+static NSError *MADSQLiteValueConversionError(NSString *reason) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The result value could not be converted.", @"Error when a stored result cell cannot be converted to a value.");
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+							   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+						   userInfo:info];
+}
+
+static NSError *MADSQLiteRowDatabaseIntegrityError(NSInteger code, NSString *description, NSString *reason) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = description;
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain code:code userInfo:info];
+}
+
+static BOOL MADSQLitePragmaInteger(sqlite3 *database, const char *sql, sqlite3_int64 *outValue, NSString **outReason) {
+	if (outValue != NULL) *outValue = 0;
+	if (database == NULL) {
+		if (outReason != NULL) *outReason = NSLocalizedString(@"The row database is not open.", @"Integrity check failure when the database handle is null.");
+		return NO;
+	}
+	sqlite3_stmt *statement = NULL;
+	int prepareResult = sqlite3_prepare_v2(database, sql, -1, &statement, NULL);
+	if (prepareResult != SQLITE_OK || statement == NULL) {
+		if (outReason != NULL) *outReason = [NSString stringWithUTF8String: sqlite3_errmsg(database)] ?: @"";
+		if (statement != NULL) sqlite3_finalize(statement);
+		return NO;
+	}
+	int stepResult = sqlite3_step(statement);
+	BOOL ok = NO;
+	if (stepResult == SQLITE_ROW && sqlite3_column_type(statement, 0) == SQLITE_INTEGER) {
+		if (outValue != NULL) *outValue = sqlite3_column_int64(statement, 0);
+		ok = YES;
+	} else if (outReason != NULL) {
+		const char *message = sqlite3_errmsg(database);
+		*outReason = (message != NULL) ? [NSString stringWithUTF8String: message] : @"";
+	}
+	int finalizeResult = sqlite3_finalize(statement);
+	if (ok && finalizeResult != SQLITE_OK) {
+		if (outReason != NULL) {
+			const char *message = sqlite3_errmsg(database);
+			*outReason = (message != NULL) ? [NSString stringWithUTF8String: message] : @"";
+		}
+		ok = NO;
+	}
+	return ok;
+}
+
++ (BOOL)verifyRowDatabaseFileIntegrity:(void *)databaseHandle
+								   url:(NSURL *)fileURL
+								 error:(NSError * __autoreleasing *)error {
+	sqlite3 *database = (sqlite3 *)databaseHandle;
+	NSString *path = fileURL.path;
+	if (database == NULL) {
+		if (error != NULL) {
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+				NSLocalizedString(@"The saved result could not be read.", @"Error when the result row database cannot be checked."),
+				NSLocalizedString(@"The row database is not open.", @"Integrity check failure when the database handle is null."));
+		}
+		return NO;
+	}
+	if (path.length == 0) {
+		if (error != NULL) {
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorFileNotFound,
+				NSLocalizedString(@"The saved result could not be read.", @"Error when the result row database cannot be checked."),
+				NSLocalizedString(@"The row database file has no path.", @"Integrity check failure when the database URL has no path."));
+		}
+		return NO;
+	}
+	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path error: NULL];
+	if (attributes == nil) {
+		if (error != NULL) {
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorFileNotFound,
+				NSLocalizedString(@"The saved result could not be read.", @"Error when the result row database cannot be checked."),
+				NSLocalizedString(@"The row database file is missing.", @"Integrity check failure when the row file does not exist."));
+		}
+		return NO;
+	}
+	if (![attributes[NSFileType] isEqualToString: NSFileTypeRegular]) {
+		if (error != NULL) {
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+				NSLocalizedString(@"The saved result could not be read.", @"Error when the result row database cannot be checked."),
+				NSLocalizedString(@"The row database is not a regular file.", @"Integrity check failure when the row path is not a regular file."));
+		}
+		return NO;
+	}
+	unsigned long long fileSize = [attributes[NSFileSize] unsignedLongLongValue];
+	sqlite3_int64 pageSizeValue = 0;
+	sqlite3_int64 pageCountValue = 0;
+	NSString *reason = nil;
+	if (!MADSQLitePragmaInteger(database, "PRAGMA page_size;", &pageSizeValue, &reason) ||
+		!MADSQLitePragmaInteger(database, "PRAGMA page_count;", &pageCountValue, &reason)) {
+		if (error != NULL) {
+			NSString *detail = [NSString stringWithFormat:
+				NSLocalizedString(@"The row database header could not be read (%@).", @"Integrity check failure with the SQLite header read error."),
+				reason.length > 0 ? reason : @"unknown error"];
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+				NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."),
+				detail);
+		}
+		return NO;
+	}
+	if (pageSizeValue < 512 || pageSizeValue > 65536 || (pageSizeValue & (pageSizeValue - 1)) != 0 || pageCountValue <= 0) {
+		if (error != NULL) {
+			NSString *detail = [NSString stringWithFormat:
+				NSLocalizedString(@"SQLite reported page size %1$lld and %2$lld pages.", @"Integrity check failure detail with the reported page size and page count."),
+				(long long)pageSizeValue, (long long)pageCountValue];
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+				NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."),
+				detail);
+		}
+		return NO;
+	}
+	unsigned long long pageSize = (unsigned long long)pageSizeValue;
+	unsigned long long pageCount = (unsigned long long)pageCountValue;
+	if (fileSize == 0 || fileSize % pageSize != 0 || fileSize / pageSize != pageCount) {
+		if (error != NULL) {
+			NSString *detail = [NSString stringWithFormat:
+				NSLocalizedString(@"The row database file is %1$llu bytes but SQLite reports %2$llu pages of %3$llu bytes.", @"Integrity check failure detail when the file size disagrees with the SQLite page count."),
+				fileSize, pageCount, pageSize];
+			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+				NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."),
+				detail);
+		}
+		return NO;
+	}
+	return YES;
+}
+
 //  One column of the current row.  The returned class is the value's only type
 //  tag downstream, and it is SQLite's storage class, not the schema's:
 //  INTEGER/FLOAT -> NSNumber, TEXT -> NSString, BLOB -> NSData, NULL -> NSNull.
@@ -2820,34 +3002,72 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 //  contract (docs/project/registers/BUGS.md) is that the bind path stores one canonical class per
 //  declared MADDataType; MADReportFormatter
 //  +compareValue:withValue:forDataType: is the consumer that relies on it.
-+ (__kindof NSObject <NSCopying, NSSecureCoding> *)databaseResultValue:(void *)statement columnNumber:(int)columnNumber {
-	switch (sqlite3_column_type(statement, columnNumber)) { //http://www.sqlite.org/c3ref/c_blob.html
-		case SQLITE_INTEGER: {
-			return [[NSNumber alloc] initWithLongLong: sqlite3_column_int64(statement, columnNumber)];
+//  The error variant distinguishes a real SQL NULL (NSNull) from a value that
+//  could not be decoded; callers that read published result rows use it so a
+//  failed conversion is never presented as NULL.
++ (__kindof NSObject <NSCopying, NSSecureCoding> *)databaseResultValue:(void *)statement
+														 columnNumber:(int)columnNumber
+															 dataType:(MADDataType)dataType
+																error:(NSError * __autoreleasing *)error {
+	sqlite3_stmt *sqliteStatement = (sqlite3_stmt *)statement;
+	if (sqliteStatement == NULL) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query result could not be read.", @"Error when a result statement is missing.") }];
 		}
-		case SQLITE_FLOAT: {
-			return [[NSNumber alloc] initWithDouble: sqlite3_column_double(statement, columnNumber)];
+		return nil;
+	}
+	int columnCount = sqlite3_column_count(sqliteStatement);
+	if (columnNumber < 0 || columnNumber >= columnCount) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorExecuteFailed
+									 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The query result could not be read.", @"Error when a result statement is missing."),
+				NSLocalizedFailureReasonErrorKey: [NSString stringWithFormat:
+					NSLocalizedString(@"The result column %1$d is outside the %2$d returned columns.", @"Failure reason when a result column index is out of range."),
+					columnNumber, columnCount] }];
 		}
+		return nil;
+	}
+	__kindof NSObject <NSCopying, NSSecureCoding> *raw = nil;
+	switch (sqlite3_column_type(sqliteStatement, columnNumber)) { //http://www.sqlite.org/c3ref/c_blob.html
+		case SQLITE_INTEGER:
+			raw = [[NSNumber alloc] initWithLongLong: sqlite3_column_int64(sqliteStatement, columnNumber)];
+			break;
+		case SQLITE_FLOAT:
+			raw = [[NSNumber alloc] initWithDouble: sqlite3_column_double(sqliteStatement, columnNumber)];
+			break;
 		case SQLITE_BLOB: {
-			return MADSQLiteResultData(statement, columnNumber) ?: [NSNull null];
+			NSData *data = MADSQLiteResultData(sqliteStatement, columnNumber);
+			if (data == nil) {
+				if (error != NULL) *error = MADSQLiteValueConversionError(
+					NSLocalizedString(@"The stored binary value could not be read.", @"Failure reason when a stored result blob cannot be read."));
+				return nil;
+			}
+			raw = data;
+			break;
 		}
-		case SQLITE_NULL: {
-			return [NSNull null];
-		}
+		case SQLITE_NULL:
+			raw = [NSNull null];
+			break;
 		case SQLITE3_TEXT: {
-			return MADSQLiteResultText(statement, columnNumber) ?: [NSNull null];
+			NSString *text = MADSQLiteResultText(sqliteStatement, columnNumber);
+			if (text == nil) {
+				if (error != NULL) *error = MADSQLiteValueConversionError(
+					NSLocalizedString(@"The stored text value is not valid UTF-8.", @"Failure reason when stored result text cannot be decoded."));
+				return nil;
+			}
+			raw = text;
+			break;
 		}
 		default:
-			NSAssert(NO, @"Unhandled case");
-			break;
+			if (error != NULL) *error = MADSQLiteValueConversionError(
+				NSLocalizedString(@"The stored value has an unsupported storage class.", @"Failure reason when a SQLite result cell has an unknown storage type."));
+			return nil;
 	}
-	return [NSNull null];
-}
-
-+ (__kindof NSObject <NSCopying, NSSecureCoding> *)databaseResultValue:(void *)statement
-									  columnNumber:(int)columnNumber
-										  dataType:(MADDataType)dataType {
-	__kindof NSObject <NSCopying, NSSecureCoding> *raw = [self databaseResultValue:statement columnNumber:columnNumber];
 	if (dataType == MADDataTypeDecimal &&
 		[raw isKindOfClass:[NSString class]]) {
 		NSString *text = (NSString *)raw;
@@ -2857,6 +3077,14 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg) {
 		}
 	}
 	return raw;
+}
+
++ (__kindof NSObject <NSCopying, NSSecureCoding> *)databaseResultValue:(void *)statement columnNumber:(int)columnNumber dataType:(MADDataType)dataType {
+	return [self databaseResultValue:statement columnNumber:columnNumber dataType:dataType error:NULL];
+}
+
++ (__kindof NSObject <NSCopying, NSSecureCoding> *)databaseResultValue:(void *)statement columnNumber:(int)columnNumber {
+	return [self databaseResultValue:statement columnNumber:columnNumber dataType:MADDataTypeUnknown error:NULL];
 }
 
 + (NSObject <NSCopying, NSSecureCoding> *)databaseResultValueCast: (void * /* sqlite3_stmt * */)statement

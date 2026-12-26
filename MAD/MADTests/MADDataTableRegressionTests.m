@@ -41,6 +41,7 @@
 
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDataTableObjectEnumerator.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
 
 // MADDataTableObjectEnumerator.h and MADDataTableSingleColumnEnumerator.h are
 // private headers of the MADSqlite3 framework, so the tests reach them through
@@ -790,9 +791,10 @@ static NSString * const MADDataTableSingleColumnEnumeratorClassName = @"MADDataT
 	XCTAssertEqual([table rowCounter], (NSUInteger)3);
 }
 
-/// The plist carries the row counter but not the rows -- those are in the cache
-/// file.  A counter that disagrees with the file must not survive a reload.
-- (void)testFastTableReloadRecountsRowsFromCacheFile {
+/// The plist carries the recorded row counter but not the rows -- those are in
+/// the cache file.  A counter that disagrees with the observed SQLite count is
+/// refused rather than silently repaired, and the recorded count is retained.
+- (void)testFastTableReloadRefusesMismatchedRowCounter {
 	MADDataTableFast *source = [self newFastTableWithTag:1001];
 	[self bulkInsertRows:@[@[@"alice", @30], @[@"bob", @20], @[@"carol", @40]] intoTable:source];
 
@@ -806,11 +808,19 @@ static NSString * const MADDataTableSingleColumnEnumeratorClassName = @"MADDataT
 	// disk would be.
 	MADDataTableFast *restored = [[MADDataTableFast alloc] initWithId:1001 cacheDirectory:self.cacheDirectory];
 	NSError *loadError = nil;
-	XCTAssertTrue([restored loadWithPlist:plist error:&loadError], @"loadWithPlist failed: %@", loadError);
+	XCTAssertFalse([restored loadWithPlist:plist error:&loadError], @"a recorded/observed count disagreement must be refused");
+	XCTAssertNotNil(loadError);
+	XCTAssertEqualObjects(loadError.domain, MADDatabaseSqlite3ErrorDomain);
+	XCTAssertEqual(loadError.code, MADDatabaseSqlite3ErrorRowCountMismatch);
+	XCTAssertEqual([restored rowCounter], (NSUInteger)99, @"the recorded count is retained, not overwritten");
 
-	XCTAssertEqual([restored numberOfRows], (NSUInteger)3);
-	XCTAssertEqual([restored count], (NSUInteger)3);
-	XCTAssertEqual([restored rowCounter], (NSUInteger)3);
+	// The same rows with the truthful recorded count load normally.
+	plist[@"rowCounter"] = @3;
+	MADDataTableFast *matching = [[MADDataTableFast alloc] initWithId:1001 cacheDirectory:self.cacheDirectory];
+	NSError *matchingError = nil;
+	XCTAssertTrue([matching loadWithPlist:plist error:&matchingError], @"matching load failed: %@", matchingError);
+	XCTAssertEqual([matching numberOfRows], (NSUInteger)3);
+	XCTAssertEqual([matching count], (NSUInteger)3);
 }
 
 - (void)testFastTableDropTableZeroesRowCount {
