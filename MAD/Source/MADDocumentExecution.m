@@ -247,6 +247,77 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 						   userInfo:info];
 }
 
+/// Compatibility between a document schema field's declared type and the
+/// published column's logical type.  SQLite drivers infer temporal, bit and
+/// other driver-specific types as their storage families (for example a
+/// Date-typed schema field over a TEXT column publishes a String column), so
+/// canonical representation families are compatible while Integer vs
+/// Decimal/Number/String classification remains distinct.
+static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredType, MADDataType columnType) {
+	if (declaredType == MADDataTypeUnknown || declaredType == MADDataTypeNull) return YES;
+	if (declaredType == columnType) return YES;
+	switch (declaredType) {
+		case MADDataTypeDate:
+		case MADDataTypeDateTime:
+		case MADDataTypeTime:
+		case MADDataTypeTimeStamp:
+			return columnType == MADDataTypeString ||
+				columnType == MADDataTypeDate || columnType == MADDataTypeDateTime ||
+				columnType == MADDataTypeTime || columnType == MADDataTypeTimeStamp;
+		case MADDataTypeYear:
+			return columnType == MADDataTypeString || columnType == MADDataTypeYear ||
+				columnType == MADDataTypeBit || columnType == MADDataTypeShort ||
+				columnType == MADDataTypeInt24 || columnType == MADDataTypeInteger ||
+				columnType == MADDataTypeLong || columnType == MADDataTypeLongLong ||
+				columnType == MADDataTypeEnum;
+		case MADDataTypeBit:
+			return columnType == MADDataTypeBit || columnType == MADDataTypeNumber ||
+				columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
+				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
+				columnType == MADDataTypeLongLong || columnType == MADDataTypeEnum;
+		case MADDataTypeShort:
+		case MADDataTypeInt24:
+		case MADDataTypeInteger:
+		case MADDataTypeLong:
+		case MADDataTypeLongLong:
+			return columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
+				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
+				columnType == MADDataTypeLongLong;
+		case MADDataTypeFloat:
+		case MADDataTypeDouble:
+			return columnType == MADDataTypeFloat || columnType == MADDataTypeDouble ||
+				columnType == MADDataTypeNumber;
+		case MADDataTypeNumber:
+			// Revision-5 documents can record a TEXT MAD_DECIMAL source field as
+			// schema Number while their published column is Decimal.
+			return columnType == MADDataTypeNumber || columnType == MADDataTypeFloat ||
+				columnType == MADDataTypeDouble || columnType == MADDataTypeDecimal;
+		case MADDataTypeDecimal:
+			return columnType == MADDataTypeDecimal;
+		case MADDataTypeString:
+		case MADDataTypeVarChar:
+		case MADDataTypeSet:
+			return columnType == MADDataTypeString || columnType == MADDataTypeVarChar ||
+				columnType == MADDataTypeSet;
+		case MADDataTypeEnum:
+			return columnType == MADDataTypeEnum || columnType == MADDataTypeString ||
+				columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
+				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
+				columnType == MADDataTypeLongLong;
+		case MADDataTypeGeometry:
+			return columnType == MADDataTypeGeometry || columnType == MADDataTypeString ||
+				columnType == MADDataTypeBlob || columnType == MADDataTypeImage;
+		case MADDataTypeImage:
+		case MADDataTypeBlob:
+			return columnType == MADDataTypeBlob || columnType == MADDataTypeImage ||
+				columnType == MADDataTypeGeometry;
+		case MADDataTypeUnknown:
+		case MADDataTypeNull:
+			return YES;
+	}
+	return NO;
+}
+
 /// Cross-checks loaded result column metadata against the document definition.
 /// The publication receipt records each column's logical type but no scale; a
 /// result whose column scale contradicts an unambiguous declared schema field
@@ -268,11 +339,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		MADDataType declaredType = (MADDataType)field.dataType;
 		MADDataType columnType = column.type;
 		if (declaredType != MADDataTypeUnknown && declaredType != MADDataTypeNull) {
-			// Revision-5 documents can record a TEXT MAD_DECIMAL source field as
-			// schema Number while their published column is Decimal; the exact
-			// column type is authoritative for that documented legacy mapping.
-			BOOL legacyDecimal = (columnType == MADDataTypeDecimal && declaredType == MADDataTypeNumber);
-			if (columnType != declaredType && !legacyDecimal) {
+			if (!MADDocumentSchemaTypeCompatibleWithColumnType(declaredType, columnType)) {
 				if (error != NULL) {
 					*error = [self columnMetadataMismatchErrorWithReason: [NSString stringWithFormat:
 						NSLocalizedString(@"Column '%1$@' records logical type %2$@ but the document declares %3$@.",

@@ -390,9 +390,14 @@ storage details:
 - **Document cross-check (`MADDocumentExecution.m`,
   `MADReportExportSource.m`):** loaded result metadata is compared with
   unambiguous schema fields from the document's active model (including
-  composition outputs). A known schema logical type must equal the result
-  column's logical type, except the documented revision-5 legacy mapping
-  (exact Decimal result column with schema field `Number`). For Decimal and
+  composition outputs). A known schema logical type must be compatible with the
+  result column's logical type. Canonical driver/representation families are
+  accepted (temporal schema types with String/temporal columns; Bit with
+  Bit/integer/Number; integer width families; Float/Double/Number approximate
+  families; Decimal under legacy schema Number; text families String/VarChar/
+  Set; Enum with text/integer; Geometry with String/binary; Blob/Image with
+  binary), while Integer vs Decimal/Number/String, Decimal vs approximate/
+  String and unrelated families are refused. For Decimal and
   Number columns whose schema field declares a positive `decimals` scale, the
   map's `dataPercision` must equal it. Ambiguous output keys or undeclared
   scale (`0`/unknown) are left to DESIGN-014/DESIGN-008 rather than guessed.
@@ -411,7 +416,7 @@ storage details:
 | Expected result table identity | Map `urlFastCache` + `tag`; receipt `rowFile`/`columnMapFile`; SQLite `sqlite_master` | Map encodes a string row name and unsigned integer tag; receipt names/map locator must agree; the mapped table must exist as an ordinary table, not a view; row database path resolved read-only | Receipt v1/v2 does not bind the table `tag` independently; a tampered `tag` pointing to another same-schema table in the same file is not distinguishable without a receipt field (DESIGN-014) |
 | Column identity and order | Ordered `columnKeys` and per-column metadata; receipt column order; SQLite `PRAGMA table_info` | Non-empty unique keys; metadata count/key set equality; unique identifiers; physical names and order must match map exactly | Duplicate logical identifiers in a legacy cache are refused rather than repaired; no schema migration is attempted |
 | Names/identifiers and display metadata | Map `identifier`, `fieldName`, `caption`; document query outputs | Non-empty string identifier; optional string display names; unknown extra metadata keys refused; document output keys resolve unambiguous fields | Map `name` field and document display captions are informational; not compared for equality |
-| Logical types | Map `type`; receipt `type`/`encoding`; document schema field type | Known `MADDataType`; receipt↔map type/encoding agreement; physical declared type compatibility; document schema type cross-check (Decimal under Number allowed as revision-5 legacy) | When a document output key cannot be resolved unambiguously to one schema field, logical type cannot be independently confirmed (DESIGN-014) |
+| Logical types | Map `type`; receipt `type`/`encoding`; document schema field type | Known `MADDataType`; receipt↔map type/encoding agreement; physical declared type compatibility; document schema type-family cross-check (temporal/Bit/widths/approximate/text/enum/geometry/binary compatibility; Decimal under legacy Number allowed) | When a document output key cannot be resolved unambiguously to one schema field, logical type cannot be independently confirmed (DESIGN-014) |
 | Physical SQLite storage/affinity | Writer `sqlite3NativeType` mapping; historical canonical types | Declared types accepted: Integer family `INTEGER`; String/temporal/Geometry/Unknown/Null `TEXT`; Blob/Image `NONE`, `BLOB` or empty; Float/Double `REAL`; Decimal `TEXT MAD_DECIMAL`, historical `TEXT` or `NUMERIC`; Number `NUMERIC`. Cell storage classes checked at decode (SQL NULL always valid; Integer→INTEGER; String→TEXT; binary→BLOB; Float/Double→REAL/INTEGER; Number→INTEGER/REAL; Decimal→TEXT/INTEGER/REAL; temporal→TEXT/REAL/INTEGER; Geometry→TEXT/BLOB) | SQLite dynamic typing permits text/real in Integer-affinity columns; cell checks are authoritative at read time and are not a byte-level scan. Zero-row legacy empty row files have no physical table to inspect |
 | Nullability | Map `isNotNull`/document schema (metadata only) | SQL NULL accepted for every logical type; no row-content nullability validation is claimed | Map nullability constraints are not enforced against stored rows; not a structural schema failure |
 | Numeric precision/scale and logical classification | Map `dataPercision`; document schema field `decimals`; logical type | Scale must be non-negative integer (≤38 for Decimal/Number); map scale must equal an unambiguous positive document scale; Integer vs Decimal/Number/String type changes refused even when map/receipt/table agree | Receipt v1/v2 contains no scale or precision field; a document scale of `0`/undeclared or ambiguous output cannot distinguish an alternative scale; NUMBER vs DECIMAL schema mapping for historical documents is limited to the documented revision-5 legacy allowance |
