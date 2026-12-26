@@ -61,16 +61,18 @@ and `TODO.md` is never edited by agents.
   `BUG-080` (confirmed R1.0 findings), `DEBT-016`/`DEBT-017`, `DESIGN-014`–
   `DESIGN-016`, and updated `AGENTS.md`/skills for UI coverage and evidence
   standards. No production code changed.
-- R1.0A result-read integrity is review-ready, not merged: branch
-  `fix/r10a-sqlite-result-read-integrity` at implementation commits `e1e231e`
-  and `83e382a` (test-only follow-up `16ca598`) corrects `BUG-074` and
-  `BUG-075` and the shared load-time/rendering portions of `BUG-076`/`BUG-077`
-  (row-database physical consistency, recorded-versus-observed count refusal,
-  error-aware SQLite row reads, formatter refusal with layout rollback, and
-  CLI/`serve` destination preservation). Apple, Linux and Windows verification
-  is recorded in the PR evidence; `BUGS_FIXED.md`, `DEBT-017`,
-  `UI_COVERAGE.md` and `MAD_RESULT_INTEGRITY.md` record the remaining R1.0B–
-  R1.0E scope. Independent review and merge remain pending.
+- R1.0A result-read integrity has independent-review corrections applied and is
+  not merged: branch `fix/r10a-sqlite-result-read-integrity` at implementation
+  commits `e1e231e`, `83e382a` and correction `28428bc7b` (test-only follow-up
+  `16ca598`) corrects `BUG-074` and `BUG-075` and the shared load-time/rendering
+  portions of `BUG-076`/`BUG-077` (row-database physical consistency,
+  recorded-versus-observed count refusal, strict recorded-count representation
+  validation, error-aware SQLite source acquisition/row reads and enumerator
+  error retention, formatter refusal with layout rollback, and CLI/`serve`
+  destination preservation). Apple, Linux and Windows verification is recorded
+  in the PR evidence; `BUGS_FIXED.md`, `DEBT-017`, `UI_COVERAGE.md` and
+  `MAD_RESULT_INTEGRITY.md` record the remaining R1.0B–R1.0E scope. Merge
+  approval and merge remain pending.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.

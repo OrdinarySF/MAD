@@ -290,13 +290,14 @@ Additional debt records:
 This sequence is an intended direction recorded by the owner; each stage requires
 its own assignment and approvals.
 
-### R1.0A implementation status (2026-12-26, pending independent review)
+### R1.0A implementation and review-correction status (2026-12-26, not merged)
 
-Implementation commits `e1e231e37597f53ac5591054db62f62dea875bda` and
-`83e382a2921fbb4f8d30da7d5eab34a175bb8a42` (test-only follow-up
+Implementation commits `e1e231e37597f53ac5591054db62f62dea875bda`,
+`83e382a2921fbb4f8d30da7d5eab34a175bb8a42` and independent-review correction
+`28428bc7b602253f9540553e670714d654712ed0` (test-only follow-up
 `16ca5985619c1aafe3dae5cd9e00d5269e5d4d21`) on branch
-`fix/r10a-sqlite-result-read-integrity` implements the approved R1.0A scope and
-is pending PR review, not merged. It corrects **BUG-074** and **BUG-075** by
+`fix/r10a-sqlite-result-read-integrity` implement the approved R1.0A scope and
+are not merged. It corrects **BUG-074** and **BUG-075** by
 enforcing the recorded row count against an observed SQLite `COUNT(*)`,
 refusing physically inconsistent/truncated row files through the O(1)
 page-size/page-count/file-size check, and propagating SQLite open, integrity,
@@ -317,6 +318,22 @@ row-conversion failures and schema damage where `SELECT COUNT(*)` succeeds;
 labelling, **BUG-080** derived-layout content identity, DESIGN-014 pending
 decisions, and R1.0B–R1.0E remain separate approved-stage work. Permanent
 R1.0A tests are recorded in `DEBT-017`.
+
+The independent-review correction `28428bc7b` additionally: uses the shared
+error-aware SQLite cell decoder in both source-acquisition row paths so a
+failed conversion aborts acquisition instead of substituting NULL or omitting a
+field, with a failed refresh preserving the previous healthy generation and
+document; validates recorded row counts from their original integer
+representation before lossy conversion in the receipt map, base/fast plist
+loader and legacy stable map; consults `sqlite3_errcode` immediately after
+`sqlite3_column_text`/`blob` extraction so zero-length values stay distinct
+from OOM extraction failures (the OOM branch is source-reviewed, not
+deterministically fault-injected under this build's SQLite configuration);
+and makes both result enumerators retain the first reported error across later
+reads, fast enumeration and close without restarting, duplicate finalization
+errors or treating normal exhaustion/early termination as failure. These
+corrections do not change the remaining R1.0B–R1.0E scope, persistent formats,
+field types or content-integrity claims.
 
 ## 7. Non-authorization
 

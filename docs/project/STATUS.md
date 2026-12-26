@@ -88,14 +88,17 @@ synchronization merged).
   native apps; `mad-ui-coverage`, `mad-engineering-review`, `mad-continuity`,
   `mad-docs`, `mad-pr-workflow` and `mad-verify` carry the maintenance and
   evidence rules. No production code changed in R1.0G.
-- **R1.0A result-read integrity (review-ready, not merged).** Implementation
-  commits `e1e231e` and `83e382a` (test-only follow-up `16ca598`) on branch
+- **R1.0A result-read integrity (review corrections applied, not merged).**
+  Implementation commits `e1e231e`, `83e382a` and independent-review correction
+  `28428bc7b` (test-only follow-up `16ca598`) on branch
   `fix/r10a-sqlite-result-read-integrity` correct `BUG-074` and `BUG-075` and
   the shared load-time/rendering portions of `BUG-076`/`BUG-077`: load-time
   physical row-database consistency, observed `COUNT(*)` enforcement against
-  the recorded receipt/map count, error-aware SQLite cell/enumerator reads,
-  shared formatter refusal with layout rollback, and CLI/`serve` refusal with
-  preserved destinations. `BUG-074`/`BUG-075` are archived in `BUGS_FIXED.md`;
+  the recorded receipt/map count, strict validation of the original recorded
+  row-count representation, error-aware source acquisition and SQLite
+  cell/enumerator reads with retained enumerator errors, shared formatter
+  refusal with layout rollback, and CLI/`serve` refusal with preserved
+  destinations. `BUG-074`/`BUG-075` are archived in `BUGS_FIXED.md`;
   `BUG-076`/`BUG-077` remain open for R1.0B schema/lazy-conversion and renderer
   completeness; `DEBT-017` records the new permanent tests. Apple, Linux and
   Windows verification is recorded in the PR evidence; same-count content
