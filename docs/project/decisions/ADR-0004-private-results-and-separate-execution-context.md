@@ -64,7 +64,8 @@ distribution design is not authorized here.
 
 - Owner-private managed result storage (BUG-083, authorized implementation
   branch `fix/bug083-private-result-storage`, implementation/tests commit
-  `54537b0f6`, in review until merged):
+  `54537b0f6` and independent-review correction commit `daf936e4b` on the
+  same branch, in review until merged):
   `MADFoundation/Source/MADPrivateStorage.{h,m}` establishes and validates the
   filesystem privacy boundary for MAD-managed cache namespaces and artifacts
   (row databases, maps, receipts, markers, keys, telemetry, locks, pins/stage
@@ -77,8 +78,15 @@ distribution design is not authorized here.
   or unrelated-file changes (Windows repair avoids tree-wide inheritance
   propagation so unrelated child ACLs stay untouched, while new children
   inherit the protected DACL). Explicit exports, report definitions, recovery
-  and credential stores are unchanged. See `MAD_RESULT_INTEGRITY.md` and the
-  private BUG-083 review for contract details and platform limits.
+  and credential stores are unchanged. The independent-review correction adds
+  active-SQLite-lifetime coordination (metadata-only validation and
+  DatabaseInUse repair refusal for registered connections, never opening or
+  closing active database/sidecar descriptors independently), separation of
+  validation from provenance-gated repair, the owner-policy refusal of
+  untrusted parameter keys without automatic tightening, and child-first
+  partial-repair sequencing with retry rescanning. See
+  `MAD_RESULT_INTEGRITY.md` and the private BUG-083 review for correction
+  details and platform limits.
 - Existing cache roots remain per OS user and namespaces still hash the
   canonical document path; v2 receipts record parameter declaration digest,
   keyed value fingerprint and source endpoint metadata, but no authorization

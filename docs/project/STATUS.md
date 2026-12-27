@@ -170,18 +170,24 @@ cooperative cancellation/test synchronization).
 ## Candidates for upcoming work
 
 - **BUG-083 owner-private managed result storage (in review on branch
-  `fix/bug083-private-result-storage`, implementation/tests commit `54537b0f6`,
-  not merged).** Implements the approved
-  filesystem privacy portion of ADR-0004/DESIGN-017 without receipt v3 or
-  execution-context binding: a shared `MADPrivateStorage` boundary enforces
-  owner-only modes/Apple ACL checks and Windows protected per-user DACLs for
-  managed cache namespaces, row databases, maps, receipts, keys, markers,
-  locks, pins/stage and scratch/session workspaces; recognizable existing MAD
-  namespaces are safely tightened without recursive migration or unrelated-file
-  changes; protected containers, links/reparse points, ownership mismatches
-  and network/roamed cache locations are refused with structured errors,
+  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`
+  and `daf936e4b` for the independent-review correction, not merged).**
+  Implements the approved filesystem privacy portion of ADR-0004/DESIGN-017
+  without receipt v3 or execution-context binding: a shared
+  `MADPrivateStorage` boundary enforces owner-only modes/Apple ACL checks and
+  Windows protected per-user DACLs for managed cache namespaces, row
+  databases, maps, receipts, keys, markers, locks, pins/stage and
+  scratch/session workspaces; recognizable existing MAD namespaces are safely
+  tightened without recursive migration or unrelated-file changes; protected
+  containers, links/reparse points, ownership mismatches and
+  network/roamed cache locations are refused with structured errors,
   preserving definitions, explicit export destinations and previous healthy
-  publications. Report definitions remain shareable. Platform verification,
+  publications. The correction pass adds active-SQLite-lifetime coordination
+  (metadata-only validation, DatabaseInUse repair refusal, SQLite backup copy),
+  failed-reopen/ArrayCaching failure propagation, validation-vs-provenance
+  boundaries, the owner-policy untrusted parameter-key refusal with deliberate
+  recovery, and child-first partial-repair sequencing/retry. Report
+  definitions remain shareable. Platform verification, live-provider matrix,
   performance evidence, limits and the fixed-bug record are retained in the
   PR/review record; execution-context binding and explicit sharing remain
   pending `DESIGN-017`.
