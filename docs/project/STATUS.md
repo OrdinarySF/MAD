@@ -5,9 +5,11 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-27. **Integrated master at this date:** `bef96a590`
-(PR #141 merged R1.0B result-schema integrity, tested production commit
-`6194f8655`; PR #140 merged R1.0A result-read integrity at base `e850da2ce`;
+**Snapshot date:** 2026-12-27. **Integrated master at this date:** `f5aebeb0b`
+(PR #142 merged the R1.0C receipt-v3/verified-consumption architecture design;
+PR #141 merged R1.0B result-schema integrity at `bef96a590`, tested production
+commit `6194f8655`; PR #140 merged R1.0A result-read integrity at base
+`e850da2ce`;
 earlier merged facts include Stage 3E.3B.1 exact aggregate corrections,
 Stage 3E.3B.2 measured rendering improvements, continuity orientation, PR #132
 row-id/type/rendering corrections, PR #134 cleanup reliability, PR #133 derived
@@ -141,9 +143,8 @@ cooperative cancellation/test synchronization).
 
 ## Candidates for upcoming work
 
-- **R1.0C receipt v3 and verified-consumption architecture (design branch
-  `design/r10c-result-publication-integrity`, not merged; proposals not
-  approved).** The R1.0C design specification
+- **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
+  at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
   `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` documents the
   current lifecycle/finalization invariants, proposes a strict receipt v3 with
   whole-file SHA-256 binding of finalized row databases and retained column
@@ -179,9 +180,12 @@ cooperative cancellation/test synchronization).
   read failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR
   #140; R1.0B schema validation and complete error propagation (`BUG-076`,
   `BUG-077`, `BUG-078`) merged in PR #141 at `bef96a590`; R1.0C receipt v3
-  architecture and compatibility specification (`DESIGN-014`, `DESIGN-015`) is
-  delivered as a design branch awaiting owner approval; R1.0D publication
-  content integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E
+  architecture and compatibility specification (`DESIGN-014`, `DESIGN-015`)
+  merged in PR #142 at `f5aebeb0b` (proposals await owner approval); R1.0D1
+  shared streaming SHA-256 component and revision-3 design clarifications are
+  in review on branch `feat/r10d1-streaming-sha256` (not merged); R1.0D
+  publication content integrity implementation (`BUG-073`, `BUG-079`,
+  `BUG-080`); R1.0E
   pinned verification and durability/performance acceptance (`DEBT-016`,
   `DEBT-017`); then R1.1 independent numerical verification, R1.2 relational and
   reporting correctness, R1.3 expanded fault injection and recovery, and 3E.3C
@@ -221,8 +225,10 @@ These are evidenced candidates, not authorization to start them:
 ## Owner decisions needed
 
 - **Result integrity and verification (DESIGN-014/017, `MAD_RESULT_INTEGRITY.md`,
-  R1.0C design revision 2 §11):** decide receipt v3 revision-2 schema (identity/
-  execution/context/metadata/associations) and whole-file SHA-256 binding,
+  R1.0C design revision 3 §11):** decide receipt v3 revision-3 schema (identity/
+  execution/context/metadata/associations, canonical JSON/`metadataSha256`,
+  opaque `MAD-SOURCE-IDENTITY-V1` sources with no raw endpoints) and whole-file
+  SHA-256 binding,
   accelerated SHA-256 backend/linkage stance (`MADSHA256` fallback),
   verified-result ownership/platform adapters and private snapshot policy,
   receipt commit authority/lock discipline/failure reporting, verification

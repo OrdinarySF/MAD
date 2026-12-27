@@ -1,23 +1,27 @@
 # Receipt v3, verified result ownership and private execution — proposed architecture
 
 **Status:** proposed architecture and specification, **independent-review
-reconciliation revision 2**. **Not approved; not implemented.** Nothing in this
-document authorizes production source, test, persistent-format, UI, CI or
-dependency changes, R1.0D/R1.0E implementation, or merge. The owner-approved
-directions are only those recorded in
-[`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) §1–§4 (D1–D4) and the
-owner/Engineering Director directions summarized in §0.1 below. No final
-persistent specification or compatibility baseline is adopted here, and no
-implementation approval is claimed.
+reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**.
+**Not approved; not implemented.** Nothing in this document authorizes
+production source, test, persistent-format, UI, CI or dependency changes,
+R1.0D/R1.0E implementation, or merge. The owner-approved directions are only
+those recorded in [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) §1–§4
+(D1–D4) and the owner/Engineering Director directions summarized in §0.1
+below. No final persistent specification or compatibility baseline is adopted
+here, and no implementation approval is claimed. Revision 3 records approved
+Engineering Director clarifications only: canonical receipt serialization
+(§5.2), privacy-consistent opaque source identities (§2.3, §5.3, schema and
+examples), commit-attempt `publishedAt` finalization and maintenance
+revalidation (§4.2–§4.5), verified-result adapter proof/fallback requirements
+(§3.3–§3.6), and activation prerequisites (§10.1). The R1.0D1 streaming
+SHA-256 component is implemented separately as shared infrastructure; no
+receipt format, SQLite row handling or publication behavior was implemented.
 
-**Base revision:** `bef96a590` (merge of PR #141; R1.0B). The production and
-test source tree at `bef96a590` equals the R1.0B tested revision `6194f8655`;
-only `docs/project/registers/BUGS_FIXED.md` differs (unrelated history
-restoration in `24f1b06`).
-
-**Design branch:** `design/r10c-result-publication-integrity` (documentation
-and bounded private experiments only; not merged). This revision reconciles the
-independent architecture review of the first design commit
+**Base revision:** `f5aebeb0b` (merge of PR #142, R1.0C revision 2; R1.0B
+originated at `bef96a590`). The R1.0D1 implementation branch is
+`feat/r10d1-streaming-sha256` (based on `f5aebeb0b`); this revision 3 applies
+the Engineering Director clarifications requested with that assignment and
+reconciles the independent architecture review of commit
 `d1e107469aa7d9325e382be17a794b7caab3f17d`.
 
 **Related records:** [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md),
@@ -160,6 +164,7 @@ No register entry records a preference as approved.
 | Derived layouts and field-type evolution | §9.1–§9.3 | Per-consumed-entry content binding including nodes, layout verification class, five separate version boundaries, capability-gated field contract |
 | Runtime parameter UX | §9.4 | Interactive refresh-time parameter entry recorded for native apps; shared declarations; context display; no silent relabelling |
 | Schema examples and implementation sequence | §5.7, §10 | Four complete validated examples; schema + semantic negative/boundary cases; writer activation gated after required readers and consumption; digest component independent; no permanent dual-write |
+| R1.0D1 Engineering Director clarifications | §2.3, §3.3–§3.6, §4.2–§4.5, §5.2–§5.3, §5.7, §8.1, §10.1–§10.2 | Canonical receipt JSON and `metadataSha256` rules; opaque source identities with no raw endpoint persistence; commit-attempt `publishedAt` finalization under lock and maintenance identity revalidation; per-adapter new-connection proof/fallback; D4 activation prerequisites (safe rendering/layout bypass, native withdrawal/refusal, BUG-083/084) |
 
 ---
 
@@ -175,7 +180,7 @@ No register entry records a preference as approved.
 | **Execution context** | The environment/principal whose access and source resolution govern an execution: OS user/session profile, application/installation trust context, effective non-secret source endpoints and resolved relative paths, authorization/account/profile identity where determinable, credential-context binding and runtime overrides. Receipt stores an opaque local binding, never credentials or raw sensitive values. | Not the report document; not parameter values; not content verification; not a guarantee that offline reads detect later permission changes |
 | **Execution / run** | One actual attempt to execute a definition with specific parameter values in a specific context. Identified by `execution.id` and materialized at `executedAt`; a retry is a new execution even with identical inputs; failure/cancellation may produce no generation. | Not the report; not a generation; not a publication event; not equal to its parameters |
 | **Execution parameter values** | Typed runtime inputs selecting/filtering data for one execution; receipt carries declaration digest and keyed value fingerprint, never plaintext sensitive values. | Not authorization; not execution identity by itself; changing them never relabels old rows |
-| **Publication / commit** | The atomic durable act that makes a set of finalized result entries current under one receipt and a unique `publicationId`; has `publishedAt` commit time. Promotion of an earlier execution creates a new publication while preserving original execution provenance. | Not the execution itself; not necessarily when rows were produced; not reversible after confirmed commit |
+| **Publication / commit** | The atomic durable act that makes a set of finalized result entries current under one receipt and a unique `publicationId`; has a commit-attempt `publishedAt` timestamp (§4.2). Promotion of an earlier execution creates a new publication while preserving original execution provenance. | Not the execution itself; not necessarily when rows were produced; not reversible after confirmed commit |
 | **Result generation** | One immutable materialized result entry (root or node): UUID generation token, physical row database and retained column map, ordered columns, row count and integrity object. | Not a promise of authenticity; not a reusable byte identity across re-executions |
 | **Publication unit** | The root result entry plus all required node entries belonging to one execution/publication receipt. | Not arbitrary files found in a cache directory |
 | **Content identity** | SHA-256 digests and exact byte lengths of finalized row-file and retained-map bytes for a generation (plus storage/capability/column contract tokens). Answers "are these exact bytes those published?" | Not execution time, not who produced them, not authorization, not semantic correctness of values |
@@ -245,9 +250,9 @@ No register entry records a preference as approved.
    definition; creating a snapshot does not make its rows a current verified
    result under another context.
 7. **Freshness ≠ save time.** `executedAt` records when data was produced;
-   `publishedAt` records when a publication committed; document saves,
-   presentation edits and promotion must not rewrite `executedAt` or make old
-   rows appear newly refreshed.
+   `publishedAt` is the commit-attempt timestamp of the successfully published
+   receipt (§4.2); document saves, presentation edits and promotion must not
+   rewrite `executedAt` or make old rows appear newly refreshed.
 
 ---
 
@@ -315,10 +320,15 @@ proposed privacy/context guarantees below are **not implemented**.
      identity available at execution time;
    - execution environment scope (local interactive vs local automation vs
      future managed service; distinct scheme/capability for non-local).
-   Raw account names/endpoints/parameter values never enter receipts,
-   filenames, diagnostics or logs; the binding is opaque and scoped to the
-   local store. The exact descriptor fields, key derivation/rotation and
-   whether a non-secret display label is retained are owner decisions (§11).
+   The descriptor is consumed locally to compute the keyed bindings and is
+   never persisted in receipts, filenames, diagnostics or logs: raw hostnames,
+   ports, database paths/names, instance names, account names, credentials and
+   parameter values never enter v3 receipts. §5.3 `sources` retains only
+   non-sensitive source classification (`driver`) plus opaque local keyed
+   source identities (`MAD-SOURCE-IDENTITY-V1`) bound to this context key;
+   `executionContext.binding` carries the effective authorization/resolution
+   context. The exact descriptor fields, key derivation/rotation and whether a
+   non-secret display label is retained are owner decisions (§11).
 3. **Reuse rule.** A managed publication is automatically consumable only if
    current definition execution compatibility (§7), parameter binding and
    execution-context compatibility match the receipt. If context compatibility
@@ -487,6 +497,18 @@ macOS and Linux and recorded platform details:
   prevent same-file in-place modification, and closing the handle before
   reopening reintroduces the gap.
 
+**Limit of the already-open-connection experiment.** The POSIX result above
+shows that an *already-open* SQLite connection continues reading the original
+inode after pathname replacement. It does not prove that a **new** connection
+can be safely acquired for the verified result: a new pathname open/connection
+still reads replacement B on POSIX, and Windows sharing only blocks rename
+replacement while handles stay open. Every platform adapter must therefore
+demonstrate with deterministic tests that new connections and enumerators
+consume the verified file (descriptor/snapshot-bound) or refuse in a
+controlled way. Experiments that only reuse an already-open connection are
+insufficient evidence, and identity checks alone are not equivalent to
+guaranteed descriptor-bound consumption (§3.4–§3.5).
+
 Source inspection shows `MADDataTableFast` creates additional read-only SQLite
 connections through path/URL in enumerator paths (`objectEnumeratorFromRow:`,
 `enumeratorForAllObjectsSortedRowIdOnly`, `enumeratorForKeyObjectsSorted`,
@@ -553,12 +575,18 @@ Transitions:
   handle keeps its verified descriptors open and, where supported, binds the
   connection to those descriptors (`/dev/fd`, `/proc/self/fd`, future
   descriptor-based VFS adapter) or to a verified private snapshot. Where a
-  platform adapter must open by pathname (Windows without a snapshot), the
-  handle holds open handles (blocking rename replacement in observed Windows
-  behavior), performs identity validation before/after acquisition, uses
-  SQLite read-only/immutable options as appropriate, and documents that
-  in-place modifications after the last verification boundary are detected
-  only at revalidation/operation boundaries (see guarantees table).
+  platform adapter cannot bind a new connection to the verified descriptor or
+  snapshot, it must use the verified private snapshot fallback or refuse in a
+  controlled way; pathname identity checks alone are defense-in-depth and are
+  not presented as equivalent to guaranteed descriptor-bound consumption. Any
+  pathname-opening adapter must hold open handles (blocking rename replacement
+  in observed Windows behavior), validate identity before/after acquisition,
+  use SQLite read-only/immutable options as appropriate, and document/test the
+  controlled-refusal or snapshot fallback and that in-place modifications after
+  the last verification boundary are detected only at revalidation/operation
+  boundaries (see guarantees table). Every platform adapter's tests must cover
+  **new connection acquisition** after verification, not only an existing open
+  connection.
 - Revalidation triggers: new operation boundary (first page/next export/
   reviewed export/print/serve row request), identity metadata change, receipt/
   selection change, epoch reset, process restart, explicit re-verify. Fresh
@@ -594,13 +622,20 @@ marker/publicationId/generation/queryIdentifier to the entry (§5.4, §8.1).
 **Recommendation (Engineering Director recommendation / proposal):** make **B
 (engine-owned verified-result and connection factory) mandatory**, use **A**
 where POSIX descriptor paths can be verified for the platform SQLite build
-(with read-only/immutable/no-sidecar rules and fallback to identity-checked
-acquisition), use **C** as defense-in-depth and for all platforms/operation
-boundaries, and offer **D** as the stronger isolation mode where the
+(with read-only/immutable/no-sidecar rules; if descriptor binding is
+unavailable or fails validation, use the verified private snapshot D or refuse
+in a controlled way — identity-checked pathname acquisition alone is not an
+acceptable substitute), use **C** as defense-in-depth and for all platforms/
+operation boundaries, and offer **D** as the stronger isolation mode where the
 remaining TOCTOU/cross-platform guarantee requires it. Do not require a full
-VFS (E). The eventual choice of default POSIX adapter behavior, whether Windows
-uses identity+handle checks or private snapshot by policy, and acceptable copy
-costs are owner decisions (§11).
+VFS (E). Every platform adapter must demonstrate consumption of the verified
+file by new connections/enumerators or controlled refusal; identity checks
+alone must not be presented as equivalent to guaranteed descriptor-bound
+consumption, and any adapter fallback (snapshot or refusal) must be documented
+and tested. The eventual choice of default POSIX adapter behavior, whether
+Windows uses a descriptor-bound adapter (if available), identity+handle checks
+plus verified private snapshot, or controlled refusal by policy, and
+acceptable copy costs are owner decisions (§11).
 
 **Guaranteed, detected and outside scope (for the recommended combination):**
 
@@ -632,10 +667,15 @@ costs are owner decisions (§11).
 Implementation must include deterministic fault-injection hooks (test-only,
 no production side effects) covering at minimum:
 
-1. **After digest completion, before SQLite open:** replace pathname with
-   same-size valid database B (POSIX) or attempt replace (Windows blocked);
-   using descriptor-bound connection/verified map requires A rows; identity-
-   validated path open refuses; no B rows escape; destination untouched.
+1. **After digest completion, before SQLite open (mandatory D2 acceptance
+   test):** deterministically replace the pathname with same-size valid
+   database B (POSIX) or attempt replacement (Windows blocked) after digest
+   completion and before SQLite open. Any **new** connection or enumerator
+   acquired through the verified-result factory must consume verified A bytes
+   (descriptor/snapshot-bound) or refuse in a controlled way; opening a new
+   connection by pathname and reading B is a failure. No B rows escape;
+   destination untouched. An already-open-connection experiment does not
+   satisfy this test.
 2. **Between SQLite open and enumerator creation:** replace pathname; creating
    enumerators through verified handle uses original verified connection/fd or
    refuses; no enumerator opens pathname and returns B rows; existing cursor
@@ -748,7 +788,13 @@ production repository; raw logs under private `logs/`):**
 5. **No new writer/lock/import performance measurement was performed:** the
    assignment forbids production implementation; lock-duration claims are
    design reasoning from existing digest measurements and default 30 s timeout,
-   not an integrated new-writer benchmark.
+   not an integrated new-writer benchmark. Revision 3 clarifications were
+   independently revalidated in the R1.0D1 private evidence: 65/65 schema/
+   semantic cases (4 schema positives, 17 schema negatives including raw
+   source endpoint fields, 44 semantic cases), custom Python and Node
+   canonical-serializer checks recomputing all four example `metadataSha256`
+   values, plus the R1.0D1 streaming SHA-256 component benchmarks; no receipt
+   format/source implementation was added.
 
 ---
 
@@ -803,13 +849,13 @@ v3 sequence (proposal):
 2. **Prepare and digest outside publication lock.** Compute exact streaming
    SHA-256/lengths for every row file and retained map with bounded buffer and
    cancellation polling, over open read-only descriptors, while retaining those
-   descriptors and file identity snapshots. Also prepare the candidate receipt
-   JSON (including `metadataSha256`) in a private staging temp file, and fsync
-   it if written, outside the shared lock. Definition-sensitive inputs
-   (document revision/execution-definition/parameter/context snapshot) are
-   captured from the execution snapshot; any definition-file read/hash needed
-   for revalidation is done here or bounded by definition size, not result
-   size.
+   descriptors and file identity snapshots. Prepare the candidate receipt
+   content (all fields except the final `publishedAt` and `metadataSha256`) in
+   a private staging location/file outside the shared lock; do not finalize
+   `publishedAt` in advance. Definition-sensitive inputs (document revision/
+   execution-definition/parameter/context snapshot) are captured from the
+   execution snapshot; any definition-file read/hash needed for revalidation is
+   done here or bounded by definition size, not result size.
 3. **Acquire publication lock and revalidate preconditions (short critical
    section).** Under the shared lock verify (all metadata/identity operations,
    no full-result content scan):
@@ -830,31 +876,51 @@ v3 sequence (proposal):
      refusal before commit rather than lost update; no conflicting candidate
      with same publicationId/generation;
    - candidate receipt validation succeeds against verified staged files.
-4. **Commit.** Atomically rename the prepared receipt temp over
-   `generation.json`; fsync receipt and parent directory. This atomic durable
-   operation is the v3 commit point.
+4. **Finalize receipt metadata and commit.** After acquiring the lock and
+   successfully revalidating all preconditions above, finalize `publishedAt`
+   and the small receipt metadata checksum (`metadataSha256`) immediately
+   before committing the prepared receipt. `publishedAt` is defined as the
+   commit-attempt timestamp of the successfully published receipt, captured
+   after precondition revalidation for this commit attempt; it is not data
+   execution time and does not imply that the completion of a future durability
+   operation (fsync/durability confirmation) can be timestamped in advance.
+   Writing/finalizing this constant-size metadata and its fsync (when written
+   to the prepared temp file) stay in the short critical section and are
+   independent of result-file size. Then atomically rename the prepared receipt
+   temp over `generation.json`; fsync receipt and parent directory. This atomic
+   durable operation is the v3 commit point.
 5. **Confirmed commit.** On successful rename+fsync, new receipt/publicationId/
    generation is authoritative. Install in memory; report success subject to
    any maintenance warnings.
 6. **Post-commit maintenance (same lock or subsequent short maintenance
-   critical section; failures non-fatal/no rollback).** Atomically update
-   stable compatibility map and marker; reconcile `publication-format.json`
-   marker; remove obsolete telemetry; prune unreferenced generations honoring
-   pins/leases/current/previous retention; end staging lease; run commit
-   observer. Any failure records a maintenance-pending warning/diagnostic and
-   is retried/reconciled on next operation/startup; committed receipt and
-   generation files remain untouched and usable.
+   critical section; failures non-fatal/no rollback).** Every maintenance
+   action, immediate or deferred/retried, must after acquiring its critical
+   section re-read the current committed receipt and revalidate publication
+   identity (`publicationId`) against the publication it was prepared for
+   before modifying any auxiliary artifact. If a newer publication B has
+   committed, maintenance prepared for publication A must be abandoned/skipped
+   without overwriting B's stable compatibility map, marker, telemetry or
+   pruned-generation state; B's own maintenance or startup reconciliation
+   updates auxiliary state from B's receipt. Then atomically update stable
+   compatibility map and marker; reconcile `publication-format.json` marker;
+   remove obsolete telemetry; prune unreferenced generations honoring pins/
+   leases/current/previous retention; end staging lease; run commit observer.
+   Any failure records a maintenance-pending warning/diagnostic and is retried/
+   reconciled on next operation/startup; committed receipt and generation files
+   remain untouched and usable.
 
-**Why lock duration is bounded:** all hashing, JSON/temp receipt preparation,
-row insertion and large I/O happen before the lock. The commit lock performs
+**Why lock duration is bounded:** all hashing, bulk receipt preparation, row
+insertion and large I/O happen before the lock. The commit lock performs
 metadata/lease/identity checks, reads current receipt state/preconditions,
-renames/fsyncs small receipt and auxiliary files, and prune directory scans
-(which can be moved to a maintenance lock/section if needed). Lock hold time is
-independent of result file size except that revalidation must not read full row
-data. Definition validation that might require reading a large document must use
-a captured immutable snapshot/bounded check; if a required precondition cannot
-be established without long I/O, abort the candidate (before commit) and retry
-rather than holding the lock. Prune should be kept metadata-bounded and
+finalizes the constant-size receipt metadata (`publishedAt` + `metadataSha256`)
+and writes/fsyncs the small prepared receipt, renames/fsyncs small receipt and
+auxiliary files, and prune directory scans (which can be moved to a maintenance
+lock/section if needed). Lock hold time is independent of result file size
+except that revalidation must not read full row data. Definition validation
+that might require reading a large document must use a captured immutable
+snapshot/bounded check; if a required precondition cannot be established
+without long I/O, abort the candidate (before commit) and retry rather than
+holding the lock. Prune should be kept metadata-bounded and
 cancellable/deferred if the file count is large; correctness never depends on
 shortening required atomic/precondition operations.
 
@@ -888,6 +954,19 @@ shortening required atomic/precondition operations.
   cleanup. Operations that deliberately publish an independent replacement
   (promotion/explicit replace) declare that intent and still validate
   generation/publicationId uniqueness/file ownership.
+- **Published timestamp:** `publishedAt` is finalized under the lock after
+  successful precondition revalidation and immediately before the commit
+  rename. It timestamps the commit attempt of the successfully published
+  receipt; it is not data freshness (`execution.executedAt`) and does not
+  claim when a subsequent durability operation completed. A failed attempt
+  before rename publishes no timestamp; a visible receipt after a rename whose
+  durability confirmation failed retains its commit-attempt timestamp and the
+  indeterminate/possibly-committed outcome of §4.4 applies.
+- **Delayed maintenance identity:** deferred or retried maintenance has no
+  privilege over newer publications. Each auxiliary write revalidates the
+  current committed receipt's `publicationId` against the publication the
+  maintenance was prepared for; a mismatch abandons the old maintenance so
+  delayed maintenance for A cannot overwrite auxiliary state belonging to B.
 - **Cancellation:** cancellation before receipt rename leaves previous
   publication authoritative; candidate staging is abandoned/cleaned (lease
   release/prune) without touching shared files. Cancellation after rename/while
@@ -915,10 +994,13 @@ shortening required atomic/precondition operations.
    parent directory error after rename, or process killed before confirmation):**
    outcome **indeterminate / possibly committed**. The new receipt may be
    visible and may survive crash; old receipt may not be restored reliably.
-   **Do not automatically roll back/delete new generation.** Report an explicit
-   unconfirmed/possibly-committed status to the caller and diagnostics; retain
-   both candidate and prior generation files/evidence; on retry or restart
-   re-read `generation.json`:
+   **Do not automatically roll back/delete new generation.** The visible
+   receipt retains the commit-attempt `publishedAt` finalized after
+   precondition revalidation; if durability confirmation takes longer, that
+   timestamp is not the time when the durability operation completed. Report
+   an explicit unconfirmed/possibly-committed status to the caller and
+   diagnostics; retain both candidate and prior generation files/evidence; on
+   retry or restart re-read `generation.json`:
    - if it contains candidate `publicationId`/valid committed receipt → treat
      commit as visible/committed; complete maintenance/report durable
      confirmation status conservatively (caller learns it may already be
@@ -933,14 +1015,19 @@ shortening required atomic/precondition operations.
 4. **Confirmed commit:** rename plus receipt/parent fsync returned success
    (subject to DEBT-016 unmeasured power-loss limitations). Caller success;
    independent of later maintenance failures. In-memory result may be installed.
+   `publishedAt` remains the commit-attempt timestamp finalized after
+   precondition revalidation immediately before the commit rename (§4.2), not a
+   timestamp asserting when that durability confirmation completed.
 5. **Post-commit maintenance failed** (stable map write, marker update,
    telemetry removal, prune): commit remains confirmed; report success with
    maintenance-pending diagnostics/warnings; v3 readers operate from receipt;
    auxiliary artifacts are stale but safe/reconciled on next operation/startup;
-   do not delete committed files or retry commit as if failed. Caller/machine
-   contract should expose a non-fatal maintenance warning where appropriate
-   (proposed additive detail; existing CLI exit codes preserved unless owner
-   changes).
+   do not delete committed files or retry commit as if failed. Deferred/
+   retried maintenance must revalidate the current `publicationId` before
+   touching auxiliary state and must not overwrite a newer publication B's
+   auxiliary files (§4.2/§4.3). Caller/machine contract should expose a
+   non-fatal maintenance warning where appropriate (proposed additive detail;
+   existing CLI exit codes preserved unless owner changes).
 
 **Restart/recovery:** read valid current v3 receipt as authority; best-effort
 reconcile auxiliary stable map/marker from receipt; prune only files not
@@ -957,7 +1044,7 @@ stale auxiliary map is never used to override the receipt.
 | Stage rows/maps, write markers | Candidate UUID files/lease only; old receipt/stable/marker untouched | No | Failed/cancelled; release lease/cleanup candidate; retry/new execution | Sees previous publication unchanged; ignores unreferenced candidates |
 | Close writers/fsync row/maps | Candidate finalized partially; old receipt untouched | No | Failed; preserve/cleanup per policy; retry | Previous publication |
 | Digest/length computation | Candidate files unchanged; no shared state | No | Failed/cancelled; cleanup candidate; retry | Previous publication |
-| Receipt temp prep/validate | Private temp candidate; old receipt untouched | No | Failed; remove temp/candidate or keep for retry if valid | Previous publication |
+| Receipt template prep/validate (final `publishedAt`/`metadataSha256` finalized under lock) | Private temp candidate; old receipt untouched | No | Failed; remove temp/candidate or keep for retry if valid | Previous publication |
 | Lock acquisition timeout/unavailable | Candidate staged; old receipt untouched | No | Failed (lock unavailable) not committed; cleanup/retry per lease; lock-holder operation unaffected | Previous publication |
 | Preconditions revalidation fail (lease/identity/definition/param/context/supersession/capabilities) | Candidate files unchanged; old receipt untouched | No | Failed before commit; cleanup; report reason; no silent relabel/overwrite | Previous publication; newer publication preserved |
 | Atomic receipt rename fails | Old receipt intact (normal semantics); candidate files unreferenced | No (or ambiguous → treat as unconfirmed) | Failed/not committed; inspect receipt if ambiguous; retry or cleanup candidate | Previous publication |
@@ -971,13 +1058,21 @@ stale auxiliary map is never used to override the receipt.
 | Crash before receipt rename | Old receipt authoritative; candidate orphan with lease expiry | No | Startup cleanup via leases; no auto retry required | Previous publication |
 | Crash after receipt rename before aux/maintenance | New receipt authoritative; aux possibly stale | Yes | Startup reconcile aux/prune; report maintenance pending if observed | New publication from receipt |
 
+All maintenance operations in the table (immediate or deferred) revalidate the
+current committed receipt's publication identity before changing auxiliary
+state; delayed maintenance for publication A that observes newer publication B
+abandons its auxiliary writes so B's auxiliary state is never overwritten
+(§4.2/§4.3). `publishedAt` in a visible receipt is its commit-attempt timestamp
+finalized under the lock immediately before the commit rename; it does not
+timestamp a later durability completion.
+
 **DEBT-016 note:** these semantics define observed atomic-replace/fsync success
 and failure handling; they do not claim measured storage-device power-loss
 guarantees. Power-loss durability investigation remains deferred.
 
 ---
 
-## 5. Receipt v3 specification (revision 2 proposal awaiting approval)
+## 5. Receipt v3 specification (revision 3 proposal awaiting approval)
 
 ### 5.1 Version boundary and compatibility
 
@@ -1020,33 +1115,61 @@ expressible in JSON Schema remain normative here and in semantic validation.
 
 ### 5.2 Canonical serialization, `metadataSha256` and strict parsing
 
-- **Canonical JSON writer:** UTF-8, no BOM, object keys sorted by Unicode code
-  point/UTF-8 byte order, no insignificant whitespace, integral JSON number
-  tokens only (no exponent/fraction/leading zeros; receipts contain only
-  integers within JSON safe range and no floats), strings JSON-escaped
-  consistently, one trailing newline. v3 writers emit canonical JSON.
+- **Canonical JSON (used for `metadataSha256` and canonical receipt file
+  bytes):**
+  - **Encoding / Unicode:** UTF-8 without BOM; valid Unicode scalar values only
+    (unpaired surrogates and invalid UTF-8 are rejected). No Unicode
+    normalization (NFC/NFD/NFKC/NFKD) is applied; distinct code-point spellings
+    remain distinct strings and keys.
+  - **Objects/arrays:** object keys are unique; duplicate keys in any object
+    are invalid and rejected by readers (the canonical writer never emits
+    them). Keys are sorted in ascending order of their Unicode code-point
+    sequence (equivalently UTF-8 byte order for valid scalar values; not
+    locale collation and not UTF-16 code-unit order). Arrays preserve their
+    order. No insignificant whitespace appears outside strings.
+  - **Strings:** escape only `"` (`\"`), `\` (`\\`), U+0008 (`\b`),
+    U+0009 (`\t`), U+000A (`\n`), U+000C (`\f`), U+000D (`\r`), and every
+    other U+0000–U+001F control character as `\u00xx` with lowercase hex
+    digits. Emit every other character (including `/`, U+007F and non-ASCII
+    scalar values) literally as UTF-8; never emit non-ASCII `\uXXXX` escapes
+    or uppercase hex escapes.
+  - **Numbers:** integral JSON number tokens only, in the IEEE-754 exact
+    JSON-safe integer range `[-(2^53 - 1), 2^53 - 1]`; canonical form is `0`
+    or an optional `-` followed by `[1-9][0-9]*` (no leading zeros, plus sign,
+    fraction, exponent or negative zero). v3 receipts contain no floats,
+    booleans or nulls.
+  - **`metadataSha256`:** the lowercase 64-hex SHA-256 of the UTF-8 bytes of
+    `MAD-RECEIPT-METADATA-V3`, followed by exactly one byte `0x0A`, followed by
+    the canonical JSON of the complete receipt object with only the top-level
+    `metadataSha256` field omitted (the payload object includes all other
+    top-level and nested fields). The canonical JSON used for this digest has
+    **no trailing newline**. Canonicalization operates on the parsed JSON
+    value: key order/whitespace in a file does not change the digest, but
+    duplicate keys, non-canonical/out-of-range numbers, invalid Unicode/UTF-8
+    and unknown/schema-invalid fields are rejected. Thus:
+    - no self-reference; the digest field is omitted from its own input;
+    - it covers all metadata including `publishedAt`, `executedAt`,
+      execution/document IDs/digests, parameter/context objects, sources,
+      rowStorage, capabilities, columns, root/node entries, content integrity
+      objects and publication state;
+    - accidental single-field changes (valid timestamp swap, source label,
+      caps/order, entry swap, generation/file/digest change without
+      recomputation) fail validation;
+    - it is **not authenticity**: an accidental change cannot recompute it,
+      but a coherent rewrite can; semantic cross-checks with document/context/
+      maps/files still apply and are not replaced by `metadataSha256`.
+  - **Receipt file bytes:** a v3 writer emits the canonical JSON of the
+    complete receipt (including `metadataSha256`), UTF-8 without BOM, followed
+    by **exactly one trailing LF** (`0x0A`) and no other trailing whitespace or
+    newlines. The pretty-printed examples in §5.7 are for readability; their
+    checksums use the canonical compact form.
 - **Readers** validate semantics independently of harmless key order/whitespace
-  where feasible, but reject duplicate keys, non-integer numbers, invalid
-  UTF-8, trailing garbage, wrong value types and unknown/missing fields (except
-  the documented optional fields `parameter` present iff parameterized and
-  per-column `scale` present iff authoritative). A reader may additionally
-  require canonical bytes if policy chooses; the prototype treats benign key
-  reordering as semantically equivalent (§8.1).
-- **`metadataSha256`** is SHA-256 over the domain prefix
-  `MAD-RECEIPT-METADATA-V3\n` (UTF-8 bytes) concatenated with the canonical JSON
-  serialization of the entire parsed receipt object **excluding the
-  `metadataSha256` key**. Thus:
-  - no self-reference; the digest field is omitted from its own input;
-  - it covers all metadata including `publishedAt`, `executedAt`, execution/
-    document IDs/digests, parameter/context objects, sources, rowStorage,
-    capabilities, columns, root/node entries, content integrity objects and
-    publication state;
-  - accidental single-field changes (valid timestamp swap, source label,
-    caps/order, entry swap, generation/file/digest change without recomputation)
-    fail validation;
-  - it is **not authenticity**: an accidental change cannot recompute it, but
-    a coherent rewrite can; semantic cross-checks with document/context/maps/
-    files still apply and are not replaced by `metadataSha256`.
+  where feasible, but reject duplicate keys, non-integer/out-of-range numbers,
+  invalid UTF-8/Unicode, trailing garbage, wrong value types and unknown/
+  missing fields (except the documented optional fields `parameter` present
+  iff parameterized and per-column `scale` present iff authoritative). A
+  reader may additionally require canonical bytes if policy chooses; the
+  prototype treats benign key reordering as semantically equivalent (§8.1).
 - **Unexpected fields/values:** malformed → `malformed_receipt`/
   `inconsistent_metadata`; unsupported known-future versions/capabilities/
   storage/algorithm/column type → `unsupported_publication`; never legacy
@@ -1055,7 +1178,8 @@ expressible in JSON Schema remain normative here and in semantic validation.
   checked semantically; `executedAt <= publishedAt` required (future/anomalous
   clock differences fail metadata validation or explicit policy, not silently
   clamped). Both are integrity-protected; `executedAt` is data freshness time,
-  `publishedAt` is publication commit time (§8.1).
+  `publishedAt` is the commit-attempt timestamp of the successfully published
+  receipt (§4.2, §5.3, §8.1).
 
 ### 5.3 Top-level and entry fields (revised schema)
 
@@ -1066,7 +1190,7 @@ expressible in JSON Schema remain normative here and in semantic validation.
 | `publicationId` | lowercase canonical UUID string | Yes | Unique identifier for this commit/publication event; distinct from generation/execution IDs; binds map markers and supersession; new ID per commit (including promotion/republication). |
 | `generation` | lowercase canonical UUID string | Yes | Root generation token; names root row/map files; unique across root and node entries. |
 | `queryIdentifier` | string `"0"` | Yes | Root entry query identifier (explicit association; map root marker matches `"0"`). |
-| `publishedAt` | UTC timestamp | Yes | Commit time; operational timestamp used for publication age/audit; integrity-protected; immutable; not data execution time. Freshness checks for v3 data use `executedAt` (see §8.1). |
+| `publishedAt` | UTC timestamp | Yes | Commit-attempt timestamp of the successfully published receipt: finalized under the publication lock after successful precondition revalidation, immediately before the commit rename of the prepared receipt (§4.2); operational timestamp used for publication age/audit; integrity-protected; immutable; not data execution time (freshness checks for v3 data use `executedAt`, §8.1) and not a timestamp of a future durability operation's completion. |
 | `execution` | object `{id, executedAt}` | Yes | `id`: lowercase UUID of the execution/run that produced the data; `executedAt`: UTC completion time of that execution. Preserved on promotion/publication; never set to save/promotion time unless that is genuinely when execution occurred. Retries/new runs get new IDs. |
 | `documentRevisionSha256` | SHA-256 hex | Yes | Exact `.mad` bytes revision captured for the execution/producing document snapshot (provenance). A later presentation-only save may differ; compatibility is governed by `executionDefinition`; do not restamp. |
 | `executionDefinition` | `{scheme:"MAD-EXECUTION-DEFINITION-V1", digest:<sha256>}` | Yes | Conservative execution-affecting definition projection (§1, §7). Must equal the current document's canonical execution-definition digest under the approved contract; if equivalence cannot be proven the digest changes. Presentation edits that do not alter this digest remain compatible with original data provenance. |
@@ -1076,7 +1200,7 @@ expressible in JSON Schema remain normative here and in semantic validation.
 | `requiredCapabilities` | sorted unique non-empty strings | Yes | Must contain every baseline token; unknown token unsupported before file reads. Ordering/duplication checked semantically (JSON Schema cannot enforce sorted order). |
 | `integrityAlgorithm` | `"sha-256"` | Yes | Algorithm for all per-entry file digests; must match capability/storage consistency tokens; others unsupported. |
 | `metadataSha256` | SHA-256 hex | Yes | Canonical metadata digest defined in §5.2; verified before other semantic use; mismatch → `inconsistent_metadata` (or dedicated metadata-digest category if approved). |
-| `sources` | array of endpoint objects | Yes (may be empty) | Strict existing schema (`driver`, optional `host`/`port`/`database`/`instance`); non-secret execution source metadata validated against execution definition's declared sources; no credentials/parameter values. Private metadata. |
+| `sources` | array of source classification objects | Yes (may be empty) | Ordered as declared by the execution definition. Each entry has exactly `driver` (classification token from the closed set) and `identity` = `{scheme:"MAD-SOURCE-IDENTITY-V1", algorithm:"hmac-sha256", keyId:<sha256>, digest:<sha256>}`. `identity.keyId` must equal `executionContext.keyId`; `identity.digest` is the HMAC-SHA256 under the private local execution-context key over the UTF-8 domain prefix `MAD-SOURCE-IDENTITY-V1\n` followed by the canonical JSON of the resolved local source descriptor (driver plus endpoint/resolution facts used locally; no account names, credentials or parameter values). Raw hostnames, ports, database paths/names, instance names, account names, credentials and parameter values are never persisted in v3 receipts. Validated against the execution definition's declared sources through these opaque identities (§2.3); source mismatch → `inconsistent_metadata`; missing/mismatched context key/keyId → `context_incompatible`/`inconsistent_metadata`. |
 | `nodes` | object mapping canonical positive decimal query-identifier keys → node entries | Yes (`{}` allowed) | Each node entry includes `queryIdentifier` equal to its key; generations/files unique; exact node set must match the execution definition's required node plan (completeness); extra/missing nodes fail closed. Root is always required. |
 | Root result-entry fields | `generation`, `queryIdentifier:"0"`, `rowFile`, `columnMapFile`, `rowCount`, `columns`, `integrity` | Yes | `rowFile` = `<generation>.maddb`; `columnMapFile` = `<generation>.mdcache`; safe plain filenames; regular non-symlink files in the cache directory; no journal/WAL/SHM sidecars; `rowFileBytes > 0` and `columnMapBytes > 0`; rowCount non-negative equals map rowCounter and observed count; zero-row file remains valid SQLite database (observed 16,384 bytes); columns non-empty for non-zero rows (and validated against SQLite/map). |
 
@@ -1095,7 +1219,10 @@ Result-entry fields (root inline and each `nodes` value):
 `metadataSha256` covers root fields, `nodes` object and all entry fields,
 including integrity objects and column declarations. The parsed map's marker
 and columns are cross-checked against these fields after map digest verification
-(§5.4).
+(§5.4). `sources` retains only non-sensitive source classification (`driver`)
+and opaque keyed source identities; the `executionContext` binding carries the
+effective authorization/resolution context, and the raw local descriptor is
+never persisted in the receipt (§2.3).
 
 ### 5.4 Publication associations and map marker
 
@@ -1160,8 +1287,9 @@ A v3 reader validates in order, failing closed at the first blocking category:
    constructs → `unsupported_publication`; malformed → `malformed_receipt`.
 2. **Metadata digest and semantics:** canonical `metadataSha256`; schema exact
    fields; capability sort/baseline; valid timestamps and `executedAt <=
-   publishedAt`; parameter presence/declaration/value binding; source metadata;
-   document `executionDefinition` compatibility; `executionContext`
+   publishedAt`; parameter presence/declaration/value binding; source
+   classification/opaque identity binding and keyId equality; document
+   `executionDefinition` compatibility; `executionContext`
    compatibility; node completeness/plan; unique IDs/generations/files;
    `queryIdentifier`/name relationships. Presentation-only document revision
    difference is a provenance warning, not failure.
@@ -1194,23 +1322,31 @@ content-verified (or explicit unverified-historical recovery policy).
 
 ### 5.7 Complete synthetic receipt examples and validation
 
-Four complete, independently parseable synthetic receipts follow. They were
-generated with the private script `scripts/build_receipt_examples.py` together
-with synthetic SQLite row files and binary-plist maps (private fixtures; not
-committed), using real SHA-256/byte lengths and real map markers, and validated
-with the established `jsonschema` 4.26.0 `Draft202012Validator` against
+Four complete, independently parseable synthetic receipts follow. They are
+pretty-printed for readability; `metadataSha256` uses the canonical compact
+serialization and single-LF file form defined in §5.2. They were generated
+with the private script `scripts/build_receipt_examples.py` (revision-3 source
+privacy update in `scripts/update_receipt_rev3.py`) together with synthetic
+SQLite row files and binary-plist maps (private fixtures; not committed),
+using real SHA-256/byte lengths and real map markers, and validated with the
+established `jsonschema` 4.26.0 `Draft202012Validator` against
 [`MAD_RECEIPT_V3_SCHEMA.json`](MAD_RECEIPT_V3_SCHEMA.json): 4/4 schema-valid.
 Negative schema cases (missing `metadataSha256`, extra root field, uppercase
 digest/UUID, malformed timestamp, pending publication state, zero length,
 negative row count, bad encoding, missing node `queryIdentifier`, unknown root
-query ID, missing execution, wrong storage version, missing baseline capability)
-were all rejected (14/14). Semantic constraints not expressible in JSON Schema
-were exercised separately with the private prototype (60/60 cases covering 4
-schema positives, 14 schema negatives and 42 semantic cases; see §3.7/§8.1 and raw
-`logs/receipt-validation-results.json`). JSON Schema alone does not validate
-file existence/hashes, metadata digest, binding to document/context, node plan
-completeness, markers, duplicates, timestamps or SQLite structure; semantic
-validation is required.
+query ID, missing execution, wrong storage version, missing baseline capability,
+raw source endpoint fields) were all rejected (17/17).
+Semantic constraints not expressible in JSON Schema were exercised separately
+with the private prototype (65/65 cases covering 4 schema
+positives, 17 schema negatives and 44 semantic cases; see
+§3.7/§8.1 and raw `logs/receipt-validation-results.json`). Composed and
+zero-row examples keep their original checksums because their logical content
+did not change; ordinary and parameterized examples replace raw source
+database names with opaque `MAD-SOURCE-IDENTITY-V1` identities and carry
+recomputed checksums. JSON Schema alone does not validate file existence/
+hashes, metadata digest, binding to document/context, source identity HMAC,
+node plan completeness, markers, duplicates, timestamps or SQLite structure;
+semantic validation is required.
 
 **A. Ordinary unparameterized report (12 rows, Decimal amount with authoritative scale 2).**
 
@@ -1263,7 +1399,7 @@ validation is required.
     "rowFileSha256": "cf6673f753443683d78df285af0e08423929067f8ef33d027ad5b2eb01d384fa"
   },
   "integrityAlgorithm": "sha-256",
-  "metadataSha256": "e4b9198c258ec8a1bde8d0a37458363c0e28677476bcdd0921e6cd5118e04ee6",
+  "metadataSha256": "d698f0ec847d9b3b08b3f18146c2b08e796f93b88464353ddf892e01ec813ad1",
   "nodes": {},
   "publication": {
     "state": "committed"
@@ -1287,8 +1423,13 @@ validation is required.
   },
   "sources": [
     {
-      "database": "ledger.sqlite3",
-      "driver": "sqlite3"
+      "driver": "sqlite3",
+      "identity": {
+        "algorithm": "hmac-sha256",
+        "digest": "5e3e367ce35c42db6f7c358ac5698ca3885eb43c9ce3b90d665d1d5b1fbfdac4",
+        "keyId": "c9d5443161f6a9e5dbc8e646df8d0a1d26feef58da4b252fae889b7096ab2aca",
+        "scheme": "MAD-SOURCE-IDENTITY-V1"
+      }
     }
   ],
   "version": 3
@@ -1336,7 +1477,7 @@ validation is required.
     "rowFileSha256": "e68f447eefcc15ef99f0ab81dd3dcfbfc6dbde7dd5e40087e76c78c42b16da73"
   },
   "integrityAlgorithm": "sha-256",
-  "metadataSha256": "63e1ab47e61d9a52dac3c189574be38fedcb6c2fd4c1c9ba1c98b68050fafc21",
+  "metadataSha256": "de37f5b2c9c0ce5046cb7188d7cbaa9a3dd2cf88d4a335a3302a669a44af2aaa",
   "nodes": {},
   "parameter": {
     "declarationDigest": "d5b4cf7fe93b4e30f53f35788819c717f688e0f8a5dae48461dede5cb5393f09",
@@ -1369,8 +1510,13 @@ validation is required.
   },
   "sources": [
     {
-      "database": "ledger.sqlite3",
-      "driver": "sqlite3"
+      "driver": "sqlite3",
+      "identity": {
+        "algorithm": "hmac-sha256",
+        "digest": "b192b720de9ae69ae95c5921cecce5a269ace45d4910f76f27bdd434a31ce7c1",
+        "keyId": "d653473f4d472de634c335f9a7c607d2c12808133f6198e1483627d827b98fb2",
+        "scheme": "MAD-SOURCE-IDENTITY-V1"
+      }
     }
   ],
   "version": 3
@@ -1868,7 +2014,7 @@ SQL equivalence prover is in scope.
    refreshes or an approved explicit share/import path is added. Same-path save
    preserves receipt and provenance; opening/saving never refreshes.
 6. **Preview promotion.** Promoting a working/session preview to a managed v3
-   publication creates a new publication ID and `publishedAt` commit time; it
+   publication creates a new publication ID and commit-attempt `publishedAt` timestamp; it
    preserves the recorded `execution.id`, `executedAt`, execution-definition/
    parameter/context provenance from when the preview executed. Execution
    provenance must be captured when the session result is produced. If a
@@ -1919,11 +2065,14 @@ and reports stale/future-clock errors; serve also tracks publication times for
 reviewed state. Corruption or manipulation of the timestamp can change
 freshness/staleness decisions and audit displays. In v3:
 
-- `publishedAt` (commit time) and `execution.executedAt` (data produced time)
-  are both integrity-protected by `metadataSha256` and strict semantic
+- `publishedAt` (commit-attempt timestamp of the successfully published
+  receipt, finalized under the lock after precondition revalidation immediately
+  before the commit rename, §4.2) and `execution.executedAt` (data produced
+  time) are both integrity-protected by `metadataSha256` and strict semantic
   validation (UTC validity, `executedAt <= publishedAt`).
 - **Freshness semantics proposal:** v3-capable result-age checks use
-  `executedAt` as the age of the data; `publishedAt` remains commit/audit time.
+  `executedAt` as the age of the data; `publishedAt` remains commit/audit time
+  and never claims when a later durability operation completed.
   Promotion of an old preview then has a new `publishedAt` but correctly old
   `executedAt`, so it cannot appear newly refreshed. Existing v1/v2 behavior
   remains `publishedAt`-based (`content: not-checked`); the owner should approve
@@ -1955,8 +2104,9 @@ freshness/staleness decisions and audit displays. In v3:
   consistently is outside D3/authenticity; no signing/keys project is
   proposed.
 
-**Prototype cases (private semantic validation experiment; 60/60 passed; see
-§3.7):** the following table maps review-requested cases to prototype results:
+**Prototype cases (private semantic validation experiment; 60/60 passed in
+R1.0C revision 2, revalidated 65/65 in R1.0D1 revision 3; see §3.7 and §5.7):**
+the following table maps review-requested cases to prototype results:
 
 | Case | Expected / observed outcome | Mechanism |
 |---|---|---|
@@ -1975,13 +2125,15 @@ freshness/staleness decisions and audit displays. In v3:
 | `executionDefinition` digest changed (recomputed metadata) | Rejected `definition_incompatible` | Document/plan binding |
 | Parameter value fingerprint/declaration mismatch | Rejected `inconsistent_metadata` | Declared parameter/effective value binding |
 | `executionContext.binding` mismatch | Rejected `context_incompatible` | Current context binding |
-| Source metadata endpoint mismatch | Rejected `inconsistent_metadata` | Execution definition sources |
+| Source classification/opaque identity mismatch (`driver`/`MAD-SOURCE-IDENTITY-V1`/`keyId` or HMAC digest) | Rejected `inconsistent_metadata`; context-key mismatch `context_incompatible` | Execution definition declared sources and `executionContext` key binding |
+| Raw source endpoint field (host/port/database/instance) persisted in `sources` | Rejected `malformed_receipt` | Schema allows only `driver` + opaque `identity`; privacy contract §2.3/§5.3 |
 | Capability unknown / unsorted | `unsupported_publication` / `inconsistent_metadata` | Capability contract |
 | Retained map marker missing/wrong publicationId/rowCounter/column order/name | Rejected `inconsistent_metadata` | Map marker/map-receipt cross-check |
 | Row/map byte length/append/same-size mutation (including zero-row file) | Rejected `content_digest_mismatch` | Whole-file SHA-256/length |
 | WAL sidecar / missing file / symlink | Rejected `structural_damage` | Structure rules |
 | Observed SQLite count differs from receipt/map | Rejected `inconsistent_metadata` | Structure/count check |
 | Stale auxiliary stable map (other publicationId) | Accepted with warning | Post-commit maintenance failure must not roll back committed receipt |
+| Delayed maintenance for publication A after newer B committed | Abandons A auxiliary writes; B's auxiliary state preserved | Current publicationId revalidation before every auxiliary maintenance write (§4.2/§4.3) |
 | Current stable map marker disagrees with root receipt entry | Rejected `inconsistent_metadata` | Association check |
 | Duplicate JSON key | Rejected `malformed_receipt` | Strict parser |
 | Newer receipt version / unknown column type | Rejected `unsupported_publication` | Version/capability/type refusal |
@@ -1989,8 +2141,9 @@ freshness/staleness decisions and audit displays. In v3:
 
 JSON Schema alone accepted document-dependent cases such as `parameter`
 presence mismatch or node completeness; the semantic validator rejects them
-(60-case schema/semantic check suite recorded in private raw results). No production
-validator was implemented.
+(60-case R1.0C schema/semantic suite; revision 3 revalidation 65/65 recorded in
+R1.0D1 private raw results, including opaque source identity/keyId checks and
+raw source-field rejection). No production validator was implemented.
 
 ### 8.2 Three result categories
 
@@ -2057,8 +2210,10 @@ defaults. Requirements to capture in `DESIGN-016`/related UI coverage:
    without the original file; stable revision identifier; layout/engine version
    requirements; no dependency on current working edits or mutable cache.
 2. **Execution provenance:** execution ID, original `executedAt`, original
-   `publicationId`/`publishedAt` if published, source endpoint metadata
-   (non-secret), effective parameter declaration digest/values policy, and
+   `publicationId`/`publishedAt` if published, source classification plus
+   opaque source-identity provenance (no raw hostnames, ports, database paths/
+   names, instance names or account names; v3 receipts never persist them),
+   effective parameter declaration digest/values policy, and
    `executionContext` provenance/confidentiality representation that does not
    require the original machine key for read-only historical viewing.
 3. **Result generations and content identity:** root and all contributing node
@@ -2072,13 +2227,16 @@ defaults. Requirements to capture in `DESIGN-016`/related UI coverage:
    so a future reader can determine support or refuse unsupported rather than
    reinterpret (ties to §9.3).
 5. **Confidentiality of parameter/source context:** snapshots contain business
-   data and possibly sensitive parameter/endpoint metadata; never include
-   credentials, `.publication-param.key`, context keys, session tokens or
-   raw secrets. Parameter values policy must be decided by DESIGN-016 (default
-   omit or store only user-approved non-sensitive display labels; if values are
-   needed to reproduce/filter, require explicit consent/protection; no key
-   management project here). Source endpoints may be redacted/aliased per user
-   choice while retaining provenance digest if needed.
+   data and possibly sensitive parameter context; never include credentials,
+   local parameter/context keys, `.publication-param.key`, session tokens or
+   raw secrets, and never persist raw hostnames, ports, database paths/names,
+   instance names or account names from execution sources. Parameter values
+   policy must be decided by DESIGN-016 (default omit or store only
+   user-approved non-sensitive display labels; if values are needed to
+   reproduce/filter, require explicit consent/protection; no key management
+   project here). Retain source classification and any user-approved
+   non-sensitive labels; opaque local keyed identities are not portable
+   provenance outside their machine/store.
 6. **Optional preserved rendered artifact:** user may include frozen PDF/HTML
    (and possibly source rendered layout) for exact historical appearance;
    clearly separate from rows; optional; not a substitute for definition if
@@ -2185,6 +2343,12 @@ complete per-node content dependency set.
    decoded-page LRU/resource bounds unchanged. Content changes occur only via
    explicit refresh or corruption; conservative invalidation on content identity
    changes is acceptable and correct.
+6. **Activation prerequisite (Engineering Director clarification):** D4
+   activation requires safe rendering of v3 results. If D5 is incomplete at
+   activation, incompatible derived layouts must be bypassed (not reused) and
+   rebuilt exclusively from verified authorized inputs, or activation must
+   wait until D5 safe rendering is available. A stale/legacy derived layout
+   never authorizes rendering at activation.
 
 ### 9.2 Separate version boundaries
 
@@ -2293,36 +2457,42 @@ and removes permanent dual-writing.
 | PR / stage | Scope | Must not do | Exit / activation gate |
 |---|---|---|---|
 | **D1 — Streaming SHA-256 component (independently reviewable)** | Shared streaming digest interface with bounded buffer, cancellation polling, platform backends (CommonCrypto; OpenSSL where already built/linked per approved dependency stance; Windows CNG BCrypt; portable `MADSHA256` fallback), test vectors, cross-platform backend equivalence on real fixtures, RSS/throughput benchmark record. No format/behavior change. | Must not touch publication receipts, SQLite row handling, cache layout or commit ordering; no new third-party dependency without approval | Identical digests across macOS/Linux/Windows; bounded RSS; cancellation; existing builds/tests green; component reviewable/mergeable alone; no production behavior change until consumed later |
-| **D2 — Receipt v3 read contract, identity model and verified-result ownership** | Proposed schema/parser/strict semantic validation (`metadataSha256`, timestamps, execution/document/definition/parameter/context/source binding, node completeness, map marker/association validation), execution-definition/context digest scheme definitions and tests, execution provenance capture hooks, verified-result handle/connection factory/map-from-verified-bytes, enumerator/export-source connection ownership refactor; readers understand/refuse v3 correctly; writer still emits **v1/v2 only** | Must not emit v3 yet; must not weaken R1.0A/R1.0B checks; must not mutate v1/v2 behavior beyond declared compatibility labels | v3 receipts validate/refuse correctly with deterministic fault injection; no uncontrolled pathname reopen inherits verified status; map from verified bytes; v1/v2 existing reads unaffected; schema/example/semantic tests (including §5.7/§8.1 cases) pass on macOS/Linux/Windows |
+| **D2 — Receipt v3 read contract, identity model and verified-result ownership** | Proposed schema/parser/strict semantic validation (`metadataSha256`, timestamps, execution/document/definition/parameter/context/source binding, node completeness, map marker/association validation), execution-definition/context digest scheme definitions and tests, execution provenance capture hooks, verified-result handle/connection factory/map-from-verified-bytes, enumerator/export-source connection ownership refactor; readers understand/refuse v3 correctly; writer still emits **v1/v2 only** | Must not emit v3 yet; must not weaken R1.0A/R1.0B checks; must not mutate v1/v2 behavior beyond declared compatibility labels | v3 receipts validate/refuse correctly with deterministic fault injection; **mandatory deterministic replacement-after-digest-before-SQLite-open test** and per-adapter demonstration that new connections/enumerators consume verified bytes or refuse (identity checks alone not equivalent; fallback documented/tested); no uncontrolled pathname reopen inherits verified status; map from verified bytes; v1/v2 existing reads unaffected; schema/example/semantic tests (including §5.7/§8.1 cases) pass on macOS/Linux/Windows |
 | **D3 — Verified consumption, delivery guarantees, save/edit semantics and private context** | Shared verified-reader consumption across engine/CLI/serve/native engine adapters; explicit verification states/availability/rowCount; operation timing/reuse; streaming destination semantics/atomic file output/staged mode if approved; context binding and owner-private cache permissions; save/edit compatibility (`executionDefinition`, no v3 restamp), provenance/promotion policy; legacy/unverified label/opt-in/refusal contracts per owner decision; error categories/verification object capability negotiation | Must not make v3 default or remove v1/v2 readers prematurely; must not claim streaming bytes retractable; must not silently accept legacy/context-incompatible data in unattended paths | All required reader surfaces (shared engine, CLI, serve, Windows/macOS/iOS engine paths that ship with the build) safely consume v3 (verify/refuse/label) without legacy fallback, refused invalid data, preserved destinations, correct states; context/permission tests; save/edit/promotion tests; v1/v2 labels correct |
-| **D4 — v3 writer, commit lifecycle, lock-free preparation and activation** | v3 writer/staging leases/markers; finalize/close writers; digest/preparation outside publication lock; short commit lock revalidation/preconditions/supersession; atomic durable receipt commit; non-rolling-back maintenance/reconciliation; unconfirmed-durability outcome reporting; promotion provenance; remove v1/v2 restamp path for v3 (disable legacy restamp for remaining v1/v2 or fix per BUG-084/owner decision); fault injection/commit recovery tests | Must not enable default v3 emission while any required production reader can still fail to consume v3 safely; must not keep user-visible/indefinite dual-writing; must not hash result files under the shared publication lock; must not roll back confirmed commit on maintenance failure | **Activation gate:** D1+D2+D3 merged and passing; all reader surfaces/targets in the release build pass v3 reader/ownership/consumption/delivery tests on macOS/Linux/Windows; no v3 receipt can fall back to legacy; v1/v2/v3 compatibility tests; schema/commit/lock/fault tests pass. In test builds v3 writer may be exercised behind a temporary test-only gate; **activation PR** makes v3 the only emitted receipt format and retires v1/v2 writer emission in the same change (no permanent dual-write). Until activation, production/default paths emit v1/v2 and cannot publish v3 |
-| **D5 — Derived-layout identity v2 and verified render reads (BUG-080)** | `MAD-LAYOUT-DEPENDENCY-V2`: consumed root/node entry content identities, verification class, definition/layout/render inputs; invalidation/rebuild/cancellation; renderer row source through verified reader/ownership; layout tests/BUG-080 regression | Must not let layouts authorize unverified rows or bind only root when nodes consumed; must not promote unverified layouts to verified | Healthy layout + damaged/unverified rows refuses; per-node change/damage invalidates corresponding layout reuse; rebuilds produce identical output; partial/cancel rolls back; session/historical layouts labelled/isolated |
-| **D6 — Native UI presentation, withdrawal/recovery and parameter workflows** | Per UI-104/UI-114/UI-027 proposed rows: verified/unverified/invalid/context labels, withdrawal/clear/disable export/print, recovery actions, progress/cancel, desktop/mobile parameter entry/context display; platform runtime tests | Must not claim source-audited paths are verified; no broad redesign beyond approved UI scope; no value persistence in documents/receipts/logs | Runtime tests on iOS Simulator/macOS/Windows for invalid withdrawal, preserved document/edits/destination, legacy opt-in labelling, offline zero-provider behavior, native parameter entry/validation/mismatch and context display; UI_COVERAGE updated |
+| **D4 — v3 writer, commit lifecycle, lock-free preparation and activation** | v3 writer/staging leases/markers; finalize/close writers; digest/preparation outside publication lock; short commit lock revalidation/preconditions/supersession; finalize `publishedAt` + small metadata checksum under lock immediately before commit; atomic durable receipt commit; non-rolling-back maintenance/reconciliation with identity revalidation before auxiliary writes; unconfirmed-durability outcome reporting; promotion provenance; remove v1/v2 restamp path for v3 (disable legacy restamp for remaining v1/v2 or fix per BUG-084/owner decision); fault injection/commit recovery tests | Must not enable default v3 emission while any required production reader can still fail to consume v3 safely; must not keep user-visible/indefinite dual-writing; must not hash result files under the shared publication lock; must not roll back confirmed commit on maintenance failure; must not allow delayed maintenance for A to overwrite auxiliary state of newer B; must not activate while safe rendering is missing or BUG-083 owner-private storage is unaddressed | **Activation gate:** D1+D2+D3 merged and passing; all reader surfaces/targets in the release build pass v3 reader/ownership/consumption/delivery tests on macOS/Linux/Windows; **safe rendering of v3 results is required**: if D5 is incomplete at activation, incompatible derived layouts are bypassed and rebuilt exclusively from verified authorized inputs, or activation waits for D5; essential invalid-result withdrawal and safe refusal are available on all shipping native surfaces **before activation on those platforms** (broader parameter UX may remain separate); **BUG-083 owner-private storage is addressed before production v3 activation**; **BUG-084 remains Investigate pending reproduction**; no v3 receipt can fall back to legacy; v1/v2/v3 compatibility tests; schema/commit/lock/fault tests pass. In test builds v3 writer may be exercised behind a temporary test-only gate; **activation PR** makes v3 the only emitted receipt format and retires v1/v2 writer emission in the same change (no permanent dual-write). Until activation, production/default paths emit v1/v2 and cannot publish v3 |
+| **D5 — Derived-layout identity v2 and verified render reads (BUG-080)** | `MAD-LAYOUT-DEPENDENCY-V2`: consumed root/node entry content identities, verification class, definition/layout/render inputs; invalidation/rebuild/cancellation; renderer row source through verified reader/ownership; layout tests/BUG-080 regression | Must not let layouts authorize unverified rows or bind only root when nodes consumed; must not promote unverified layouts to verified; must not let legacy/stale derived layouts authorize rendering during D4 activation | Healthy layout + damaged/unverified rows refuses; per-node change/damage invalidates corresponding layout reuse; rebuilds produce identical output; partial/cancel rolls back; session/historical layouts labelled/isolated; if incomplete at D4 activation, incompatible layouts bypassed and rebuilt only from verified authorized inputs (or activation waits) |
+| **D6 — Native UI presentation, withdrawal/recovery and parameter workflows** | Per UI-104/UI-114/UI-027 proposed rows: verified/unverified/invalid/context labels, withdrawal/clear/disable export/print, recovery actions, progress/cancel, desktop/mobile parameter entry/context display; platform runtime tests | Must not claim source-audited paths are verified; no broad redesign beyond approved UI scope; no value persistence in documents/receipts/logs; essential invalid-result withdrawal/safe refusal must not ship after v3 activation on any native surface | Essential invalid-result withdrawal and safe refusal available on every shipping native surface **before activation on that platform**; broader parameter authoring/entry UX may be separate; runtime tests on iOS Simulator/macOS/Windows for invalid withdrawal, preserved document/edits/destination, legacy opt-in labelling, offline zero-provider behavior, native parameter entry/validation/mismatch and context display; UI_COVERAGE updated |
 | **R1.0E — Pinned verification and bounded acceptance** | Deterministic fault injection at verification/identity/commit/delivery boundaries; C6-03b post-pin mutation; serve session reuse/export re-verification; native print/export; cross-platform parity matrix; memory/performance acceptance on small/331k/100 MiB/1 GiB fixtures; remaining DEBT-017 tests; legacy/unverified/context acceptance matrix | No expansion into formal verification, long-duration reliability campaign, authenticity/keying or new features | All §10.2 categories pass headless/compiled CLI across platforms and native runtime where applicable; performance baselines recorded and compared; residency/RSS bounded; limitations/DEBT-016 recorded |
 | **R1.1 / 3E.3C / DESIGN-016 (separate approvals)** | R1.1 independent numerical/calculation verification; 3E.3C field-type/storage contract design/versioning; future historical snapshot format/UI (DESIGN-016) | Not implied/authorized by R1.0D/E; no snapshot format/UI in R1.0D; no scheduler/central server | Separate owner-approved assignments/stages |
 
 **Dependency/sequence notes:** D1 is independent and can land first/reviewed
 alone. D2 and D3 are required before D4 activation; D2/D3 can proceed in
 parallel with D1 once interfaces are stable, but production v3 emission never
-precedes reader/consumption readiness. D5 depends on D2/D3 verified reader and
-can follow D4 activation; BUG-080 remains open until D5 accepted. D6 can be
-scoped with D3/D5 where required for safe UI withdrawal, but parameter authoring/
-entry UX can be its own approved PR; native apps must not ship a build that
-cannot safely consume v3 before D4 activation on that platform. Adaptive work
-under D4 may itself be split into reviewable PRs (writer core, commit/faults,
-activation) provided the test-only gate is unreachable in production/default
-paths and is removed at activation; no permanent dual writer.
+precedes reader/consumption readiness. **D4 activation requires safe rendering
+of v3 results:** D5 depends on D2/D3 verified reader and may follow D4
+activation only if incompatible derived layouts are bypassed and rebuilt
+exclusively from verified authorized inputs; otherwise activation waits for D5.
+BUG-080 remains open until D5 accepted. D6 essential invalid-result withdrawal
+and safe refusal must be available on all shipping native surfaces before
+activation on those platforms; broader parameter authoring/entry UX can be its
+own approved PR, and native apps must not ship a build that cannot safely
+consume v3 before D4 activation on that platform. **BUG-083 owner-private
+storage must be addressed before production v3 activation; BUG-084 remains
+Investigate pending reproduction.** Adaptive work under D4 may itself be split
+into reviewable PRs (writer core, commit/faults, activation) provided the
+test-only gate is unreachable in production/default paths and is removed at
+activation; no permanent dual writer.
 
 ### 10.2 Objective acceptance tests
 
 | Category | Required objective cases and assertions |
 |---|---|
-| Schema and semantic validation | Four complete synthetic examples validate against proposed schema; negative schema cases rejected; semantic prototype/implementation cases cover metadata digest/timestamps/capabilities/parameter/context/definition/source binding, node completeness/swaps/missing/substituted/coherent boundary, map markers/order/count/names/associations, duplicate IDs/keys, file presence/symlink/sidecar/length/digest, same-size and zero-row mutations, SQLite count/schema, stale/current auxiliary maps, presentation-only revision compatibility; JSON Schema is not treated as sufficient alone |
+| Schema and semantic validation | Four complete synthetic examples validate against proposed schema; negative schema cases rejected (including raw source endpoint fields and malformed source identity); canonical JSON/`metadataSha256` independently recomputed (key order, escaping, integer rules, duplicate-key rejection, single-LF file form); semantic prototype/implementation cases cover metadata digest/timestamps/capabilities/parameter/context/definition/source classification/opaque source identity/keyId binding, node completeness/swaps/missing/substituted/coherent boundary, map markers/order/count/names/associations, duplicate IDs/keys, file presence/symlink/sidecar/length/digest, same-size and zero-row mutations, SQLite count/schema, stale/current auxiliary maps, delayed-maintenance identity revalidation, presentation-only revision compatibility; JSON Schema is not treated as sufficient alone |
 | Same-count and offsetting mutations | Single-cell text/integer/decimal/NULL/Unicode changes (same/different length), late rows, group keys, offsetting +x/−x totals, row swaps/duplicates in disposable copies: v3 content verification detects digest mismatch; every data/export/print/preview consumer refuses with documented error; inspect/summary report content unchecked/invalid honestly, never verified/available content; file sentinel/staging unchanged; v1/v2 behavior documented `content: not-checked` |
 | Cross-generation/file substitution and map damage | Swap row/map files between valid generations, replace with same-size valid DB/map, replace retained map/columns/scale/caption/order, remove/alter markers, substitute existing generation into root/node, duplicate generation/file names: rejected via digest/association/marker/plan checks even when schemas identical or metadata digest recomputed for receipt-only edits; no fallback; healthy generation unaffected |
-| Metadata integrity and associations | Change publishedAt/executedAt/executionId/publicationId/source/columns/capabilities without recomputation → detected; valid timestamp with recomputed metadata → accepted coherent boundary disclosed; executedAt > publishedAt rejected; unknown/unsorted capabilities storage/algorithm/type rejected unsupported/inconsistent; map markers current/stale rules; missing required nodes/extra nodes/root query ID wrong rejected; documents explain accidental vs authenticity boundary |
-| Verified-result ownership/file identity | Deterministic hooks: replace pathname after digest before SQLite open, between open/enumerator creation, before/after map parse, during enumeration before destination commit, two connections, release/invalidation/cancel: no B rows through verified path; descriptor-bound/snapshot behavior verified per platform; unverified path cannot inherit verified status; map/columns from verified bytes; pins/lease ordering; destination preserved; residual same-inode post-boundary window characterized and disclosed |
-| Commit semantics and failure states | Fault injection at every §4.5 stage (staging/close/fsync/digest/temp receipt/lock timeout/preconditions/rename/fsync receipt+dir/stable map/marker/prune/telemetry/cancel/crash): before commit preserves previous publication; rename failure not committed; replacement succeeded with durability failure reports indeterminate/possibly committed, preserves both generations/evidence, retry inspects current receipt, never says nothing published; confirmed commit never rolled back or deleted by maintenance failures; stale aux reconciled; restart recovery; cancellation before/after commit accurate |
+| Metadata integrity and associations | Change publishedAt/executedAt/executionId/publicationId/source/columns/capabilities without recomputation → detected; valid timestamp with recomputed metadata → accepted coherent boundary disclosed; executedAt > publishedAt rejected; publishedAt is the commit-attempt timestamp finalized under lock after revalidation and never asserts future durability completion; unknown/unsorted capabilities storage/algorithm/type rejected unsupported/inconsistent; map markers current/stale rules; missing required nodes/extra nodes/root query ID wrong rejected; no raw hostnames/ports/database paths/names/instance/account names/credentials/parameter values persisted in receipt sources; documents explain accidental vs authenticity boundary |
+| Verified-result ownership/file identity | Mandatory deterministic replacement-after-digest-before-SQLite-open test; every platform adapter demonstrates **new** connection/enumerator consumption of verified bytes or controlled refusal (already-open-connection experiments are not sufficient evidence; identity checks alone are not equivalent to guaranteed descriptor-bound consumption; documented fallback is snapshot or controlled refusal); deterministic hooks: replace pathname after digest before SQLite open, between open/enumerator creation, before/after map parse, during enumeration before destination commit, two connections, release/invalidation/cancel: no B rows through verified path; descriptor-bound/snapshot behavior verified per platform; unverified path cannot inherit verified status; map/columns from verified bytes; pins/lease ordering; destination preserved; residual same-inode post-boundary window characterized and disclosed |
+| Commit semantics and failure states | Fault injection at every §4.5 stage (staging/close/fsync/digest/receipt template/lock timeout/preconditions/publishedAt+metadataSha256 finalization/rename/fsync receipt+dir/stable map/marker/prune/telemetry/cancel/crash): before commit preserves previous publication; rename failure not committed; replacement succeeded with durability failure reports indeterminate/possibly committed, preserves both generations/evidence, retry inspects current receipt, never says nothing published; confirmed commit never rolled back or deleted by maintenance failures; delayed maintenance for A revalidates current publicationId and cannot overwrite newer B auxiliary state; stale aux reconciled; restart recovery; cancellation before/after commit accurate |
 | Lock duration and scaling | Instrumented multi-GB digest/preparation proves publication lock is not held during hashing/prep; concurrent publication/selection progress while digest outside lock; commit critical section time independent of row-file size and below agreed budget; staging ownership/supersession/precondition revalidation tested; no correctness degradation; default 30s lock timeout unaffected by result size |
 | Verification states and metadata-only honesty | `discovered`, metadata-validated, structure-validated, content-unchecked, verifying, verified, invalid, unsupported, context-incompatible, unverified-historical, cancelled transitions tested on CLI/serve/native engine; metadata-only never claims content verified; `available`/declared-vs-observed rowCount/rows/content labels correct before/after content verification; unscanned same-count mutation only caught at content boundary and never falsely verified |
 | Streaming delivery and destinations | Initial verification failure/cancel produces zero data bytes on stdout/serve/file; file destinations for all formats staged/atomic with sentinel preserved on late failure/cancel; stdout JSON atomic helper preserved; stdout CSV/NDJSON/text/table streaming late failure gives nonzero exit/clear error and characterized partial output (bytes not retractable); optional staged stdout mode zero partial before final copy; serve complete response structured error; print partial-page limitation documented/tested where platform supports; exit codes preserved |
@@ -2333,7 +2503,7 @@ paths and is removed at activation; no permanent dual writer.
 | Field-type/version boundaries | v3 envelope/row storage/logical field contract/layout/snapshot version checks; unknown capability/storage/column contract refused before consumption; future capability fixtures refused by old readers/no reinterpretation; no speculative precision/nullability emitted; scale only authoritative; historical receipts verified under recorded supported versions |
 | Runtime parameter UX (future native) | Native typed parameter input/validation/context display/mismatch refusal/preservation/no persistence across Apple simulator and Windows; CLI/serve/shared declaration parity; changing values never silently relabels; scheduler/centralized future uses shared declarations (design/acceptance only, not implemented here) |
 | Offline and concurrency | Cached v3/v1/v2/legacy read/export with provider unavailable: zero provider/credential events; concurrent publication/selection/pin/prune races; same-size post-pin mutation detected at fresh boundaries; in-session reuse invalidated by identity change; cancellation cleanup/staging/leases; process crash/restart recovery |
-| Cross-platform/performance | Same fixtures/vectors produce identical SHA-256/rows/exports on macOS/Linux/Windows; zero-row/all-NULL/Unicode/exact decimal/negative/empty values; whole-file verification with accelerated backends/fallback meets approved latency/RSS budgets on small/331k/100 MiB/1 GiB; lock critical section independent of size; no new machine-contract regressions for existing consumers; limits disclosed honestly (Windows Broadwell 1 GiB ~3.7 s, no integrated new-writer benchmark yet) |
+| Cross-platform/performance | Same fixtures/vectors produce identical SHA-256/rows/exports on macOS/Linux/Windows; R1.0D1 shared streaming component bounded memory, checked byte counts/cancellation/backend equivalence; zero-row/all-NULL/Unicode/exact decimal/negative/empty values; whole-file verification with accelerated backends/fallback meets approved latency/RSS budgets on small/331k/100 MiB/1 GiB; lock critical section independent of size; no new machine-contract regressions for existing consumers; limits disclosed honestly (Windows Broadwell 1 GiB ~3.7 s, no integrated new-writer benchmark yet) |
 
 ### 10.3 Practical stopping point and deferred items
 
@@ -2370,14 +2540,14 @@ exist; documentation/coverage updated.
 
 | # | Decision | Recommendation | Evidence/impact |
 |---|---|---|---|
-| 1 | Approve receipt v3 revision-2 envelope (identity/provenance fields, `metadataSha256`, `publicationId`, `execution`, `executionDefinition`, `executionContext`, map markers, capabilities/version boundaries) and revised field/validation contract | Approve as proposed; v1/v2 remain read-optional with `content: not-checked`/unverified historical; v3 only emission after activation; no final baseline | §1, §5, §8, §9; schema+semantic validation experiment; simplest correct D3/ED direction |
+| 1 | Approve receipt v3 revision-3 envelope (identity/provenance fields, canonical JSON/`metadataSha256`, opaque `MAD-SOURCE-IDENTITY-V1` sources with no raw endpoints, `publicationId`, `execution`, `executionDefinition`, `executionContext`, map markers, capabilities/version boundaries) and revised field/validation contract | Approve as proposed; v1/v2 remain read-optional with `content: not-checked`/unverified historical; v3 only emission after activation; no final baseline | §1, §5, §8, §9; schema+semantic validation experiment; simplest correct D3/ED direction |
 | 2 | Approve streaming SHA-256 backend/linkage stance (CommonCrypto; existing OpenSSL on Linux/Windows if approved; Windows CNG; portable `MADSHA256` fallback) and build optimization expectation | Approve accelerated backends with fallback; no new third-party dependency; keep fallback; note Linux/Windows product `-O0` portable throughput is inadequate at GiB sizes | §3.7 original measurements; D1 independent component |
-| 3 | Approve verified-result ownership/connection contract and platform adapters: POSIX descriptor-bound connection where valid, mandatory connection factory/no pathname inheritance, identity validation, optional verified private snapshot, residual same-inode TOCTOU boundary | Approve mandatory engine ownership + A/C where valid + D where stronger isolation required; do not require full VFS; disclose residual; choose Windows default policy/copy cost budget | §3.3–§3.6; identity/Windows experiments; D2/D3 |
-| 4 | Approve commit semantics/lock discipline: receipt atomic durable commit authority, auxiliary maintenance non-rollback, indeterminate durability reporting/recovery, staging lease/outside-lock digest/preconditions, supersession policy | Approve §4 sequence/failure state table; no automatic rollback after confirmed/visible commit; maintain correctness critical section; no power-loss claim (DEBT-016 deferred) | §4; measurements indicate 3.7 s/GiB Windows digests cannot hold shared lock |
+| 3 | Approve verified-result ownership/connection contract and platform adapters: POSIX descriptor-bound connection where valid, mandatory connection factory/no pathname inheritance, per-adapter new-connection proof of verified consumption or controlled refusal, fallback snapshot/refusal (identity checks alone not equivalent), residual same-inode TOCTOU boundary | Approve mandatory engine ownership + A/C where valid + D/refusal fallback where stronger isolation required; do not require full VFS; disclose residual; choose Windows default policy/copy cost budget | §3.3–§3.6; identity/Windows experiments; D2/D3 |
+| 4 | Approve commit semantics/lock discipline: receipt atomic durable commit authority, commit-attempt `publishedAt`/metadata checksum finalized under lock immediately before commit, maintenance identity revalidation before auxiliary writes, auxiliary maintenance non-rollback, indeterminate durability reporting/recovery, staging lease/outside-lock digest/preconditions, supersession policy | Approve §4 sequence/failure state table; no automatic rollback after confirmed/visible commit; maintain correctness critical section; no power-loss claim (DEBT-016 deferred) | §4; measurements indicate 3.7 s/GiB Windows digests cannot hold shared lock |
 | 5 | Approve verification states/delivery/legacy contracts: metadata-only `content: unchecked`/states, initial verify before output, atomic file staging, non-retractable standard stream caveat, optional staged stdout/serve complete response, exit codes; D5 legacy/v1/v2 opt-in/unattended refusal, confirmed invalid non-overridable, v3 map marker | Approve §6/§8 policies; preserve CLI JSON/exit codes; owner may approve additive staged options/capabilities; no silent acceptance in unattended paths | §6, §8; prototype/operation matrix; UI-104/UI-114 |
 | 6 | Approve private execution context/default-private store design and key/context scope: owner-only modes/ACLs, opaque `MAD-EXECUTION-CONTEXT-V1` descriptor fields/key rotation, explicit sharing/import boundary, no server/scheduler/auth build; update UI/CLI/register plans | Approve requirements/recommendation; decide exact descriptor/key governance, Windows ACL/network-share policy, whether context label visible; no aggregation of raw sensitive values in receipts/logs | §2; BUG-083 observation; DESIGN-017 |
 | 7 | Approve save/edit/promotion semantics and restamp disposition: v3 immutable receipts, execution-definition compatibility, provenance/freshness split (`executedAt` freshness, `publishedAt` commit), no restamp, preview provenance required, legacy restamp investigation/fix per BUG-084 | Approve §7; direct implementation to remove v3 restamp and restrict/fix v1/v2 restamp; decide schema/projection exact included fields via implementation tests; no semantic canonicalization project | §7; source inspection; BUG-084 Investigate |
-| 8 | Approve derived-layout identity v2 per consumed entries, separate version boundaries/capability-gated field contract, parameter UX records, revised D1–D6 activation sequence, and record future snapshot requirements in DESIGN-016 (no snapshot implementation) | Approve sequence/requirements; no v3 default before required readers/consumption ready; no permanent dual-write; owner decides when DESIGN-016 snapshot format/UI or field-type contract work is assigned | §9, §10, §8.4; UI-027/104/114/115, DESIGN-008/014/015/016/017 |
+| 8 | Approve derived-layout identity v2 per consumed entries, separate version boundaries/capability-gated field contract, parameter UX records, revised D1–D6 activation sequence (D4 safe rendering/layout bypass, native withdrawal/refusal, BUG-083 storage remediation, BUG-084 Investigate), and record future snapshot requirements in DESIGN-016 (no snapshot implementation) | Approve sequence/requirements; no v3 default before required readers/consumption ready; no permanent dual-write; owner decides when DESIGN-016 snapshot format/UI or field-type contract work is assigned | §9, §10, §8.4; UI-027/104/114/115, DESIGN-008/014/015/016/017 |
 
 None of these is recorded as approved or implemented by this document.
 
@@ -2417,14 +2587,15 @@ flowchart TD
 ```mermaid
 flowchart TD
   A["Stage generation files and maps with publicationId markers under staging lease"] --> B["Close all writer handles and fsync row and map files"]
-  B --> C["Outside publication lock: stream SHA-256 and lengths, prepare receipt temp"]
+  B --> C["Outside publication lock: stream SHA-256 and lengths, prepare receipt template without final publishedAt or checksum"]
   C --> D["Acquire short publication lock and revalidate lease, identities, definition, parameters, context, supersession, capabilities"]
   D -->|"precondition or pre-commit failure or cancel"| X["Old receipt remains authoritative, clean staged generation, report not committed"]
-  D --> E["Atomic rename of prepared receipt over generation.json, fsync receipt and parent directory"]
+  D --> E0["Finalize publishedAt and metadataSha256, write and fsync small prepared receipt"]
+  E0 --> E["Atomic rename of prepared receipt over generation.json, fsync receipt and parent directory"]
   E -->|"rename failed"| X
   E -->|"rename succeeded, durability confirmation failed or cancelled after rename"| U["Outcome unconfirmed or possibly committed, keep both generations and evidence, inspect current receipt on retry or restart"]
   E -->|"confirmed"| F["Committed: receipt is authoritative, install memory result"]
-  F --> G["Post-commit maintenance: stable map, format marker, prune, telemetry cleanup"]
+  F --> G["Post-commit maintenance after revalidating current publicationId: stable map, format marker, prune, telemetry cleanup"]
   G -->|"maintenance fails"| H["Commit remains committed, success with maintenance warning, reconcile later"]
   G -->|"maintenance succeeds"| I["Success, auxiliaries consistent"]
 ```

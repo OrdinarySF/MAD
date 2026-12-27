@@ -87,9 +87,10 @@ and `TODO.md` is never edited by agents.
   paths remain source-audited only (UI-095 direct-print gap retained). Receipt
   v3/content binding (`BUG-073`), legacy policy (`BUG-079`) and derived layout
   identity (`BUG-080`) remain open.
-- R1.0C receipt v3 and verified-consumption architecture is delivered on design
-  branch `design/r10c-result-publication-integrity` (not merged; documentation
-  and bounded private experiments only): `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`
+- R1.0C receipt v3 and verified-consumption architecture merged in PR #142 at
+  `f5aebeb0b` (documentation and bounded private experiments only; proposals
+  not approved; design branch `design/r10c-result-publication-integrity`):
+  `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`
   proposes receipt v3 with whole-file SHA-256 binding, a shared verified-reader
   contract and verification states, historical/legacy policy, derived-layout
   content identity, the field-type boundary, measurements and the R1.0D/R1.0E
@@ -107,7 +108,18 @@ and `TODO.md` is never edited by agents.
   safe v3 consumption (no permanent dual-write). All proposals await owner
   approval; no production change or implementation is authorized by this
   record. New follow-ups: `BUG-081`, `BUG-082`, `BUG-083`, `BUG-084`,
-  `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`.
+  `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`. **Revision 3 (R1.0D1 branch
+  `feat/r10d1-streaming-sha256`, not merged; proposal only)** records the
+  approved Engineering Director clarifications: deterministic canonical JSON/
+  `metadataSha256` and single-LF receipt bytes, opaque
+  `MAD-SOURCE-IDENTITY-V1` source identities with no raw endpoints,
+  commit-attempt `publishedAt` finalized under lock and maintenance identity
+  revalidation, per-adapter new-connection verified-result proof/fallback, and
+  D4 activation prerequisites (safe rendering/layout bypass, native invalid-
+  result withdrawal/refusal, BUG-083/084). R1.0D1 adds the shared streaming
+  SHA-256 component (CommonCrypto/OpenSSL EVP/CNG BCrypt with portable
+  `MADSHA256` fallback), permanent cross-platform tests and benchmarks; no
+  receipt format, SQLite row or publication behavior change.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
@@ -125,8 +137,10 @@ and `TODO.md` is never edited by agents.
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
   `BUG-078`) merged in PR #141; R1.0C receipt v3 architecture and compatibility
-  specification (`DESIGN-014`, `DESIGN-015`, `DESIGN-017`) delivered as design
-  revision 2 on a branch awaiting owner approval; R1.0D publication content
+  specification (`DESIGN-014`, `DESIGN-015`, `DESIGN-017`) merged in PR #142 at
+  `f5aebeb0b` (revision 3 clarifications on `feat/r10d1-streaming-sha256`, not
+  merged; proposal awaiting owner approval); R1.0D1 streaming SHA-256 component
+  in review on that branch; R1.0D publication content
   integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`, `BUG-083`,
   `BUG-084`) with the D1 digest component independent and required readers/
   verified consumption before gated v3 writer activation (no permanent
@@ -136,7 +150,7 @@ and `TODO.md` is never edited by agents.
   expanded fault injection and recovery; 3E.3C field-type and storage
   architecture. Each stage needs a separate assignment and owner approval.
   Approved directions (D1–D4) are recorded in
-  `docs/project/design/MAD_RESULT_INTEGRITY.md`; R1.0C revision-2 proposals
+  `docs/project/design/MAD_RESULT_INTEGRITY.md`; R1.0C revision-3 proposals
   (receipt v3 identity/context/metadata/associations, whole-file SHA-256,
   verified-result ownership, commit/lock semantics, verification states/delivery,
   save/restamp, private context, three historical categories/snapshot
@@ -188,8 +202,9 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
 Michael retains architecture and merge authority. Decisions that block or reshape the
 candidates:
 
-- Result integrity (DESIGN-014/017; R1.0C design revision 2 §11): approve the
-  receipt v3 revision-2 schema and whole-file SHA-256 binding, accelerated
+- Result integrity (DESIGN-014/017; R1.0C design revision 3 §11): approve the
+  receipt v3 revision-3 schema (including canonical serialization and opaque
+  source identities) and whole-file SHA-256 binding, accelerated
   SHA-256 backend/linkage stance with `MADSHA256` fallback, engine-owned
   verified-result ownership/platform adapters, receipt commit authority/lock
   discipline/failure reporting, verification states/delivery guarantees and

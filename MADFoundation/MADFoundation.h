@@ -32,6 +32,7 @@ FOUNDATION_EXPORT const unsigned char MADFoundationVersionString[];
 #import <MADFoundation/MADDataTableVirtual.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADStreamingSHA256.h>
 #import <MADFoundation/MADEndpointDescriptor.h>
 #import <MADFoundation/MADCredentialProfile.h>
 #import <MADFoundation/MADCredentialBinding.h>

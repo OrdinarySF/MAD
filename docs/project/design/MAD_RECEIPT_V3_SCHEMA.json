@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://everydayapps.com/schemas/mad-publication-receipt-v3-proposed-rev2.json",
-  "title": "MAD publication receipt version 3 (proposed independent-review revision 2)",
-  "description": "Proposed schema for the R1.0C independent-review reconciliation. Not approved and not implemented. Semantic constraints not expressible in JSON Schema (metadataSha256 canonicalization, file existence/names/hashes/lengths, map markers and associations, document/parameter/context binding, node completeness, timestamp ordering, capability support and sorting) remain normative in docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md and are exercised by the private semantic-validation prototype.",
+  "$id": "https://everydayapps.com/schemas/mad-publication-receipt-v3-proposed-rev3.json",
+  "title": "MAD publication receipt version 3 (proposed revision 3 — Engineering Director clarifications)",
+  "description": "Proposed schema for receipt v3 revision 3 (R1.0D1 Engineering Director clarifications). Not approved and not implemented. Semantic constraints not expressible in JSON Schema (metadataSha256 canonical serialization, file existence/names/hashes/lengths, map markers and associations, document/parameter/context binding, source identity keyId equality with executionContext.keyId and recomputation from the execution definition, node completeness, timestamp ordering, capability support and sorting) remain normative in docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md and are exercised by the private semantic-validation prototype.",
   "type": "object",
   "oneOf": [
     {
@@ -118,7 +118,8 @@
         },
         "rowCount": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "columns": {
           "type": "array",
@@ -176,7 +177,8 @@
         },
         "rowCount": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "columns": {
           "type": "array",
@@ -209,6 +211,10 @@
     "source": {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "driver",
+        "identity"
+      ],
       "properties": {
         "driver": {
           "enum": [
@@ -219,19 +225,29 @@
             "unknown"
           ]
         },
-        "host": {
-          "type": "string"
-        },
-        "port": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 65535
-        },
-        "database": {
-          "type": "string"
-        },
-        "instance": {
-          "type": "string"
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scheme",
+            "algorithm",
+            "keyId",
+            "digest"
+          ],
+          "properties": {
+            "scheme": {
+              "const": "MAD-SOURCE-IDENTITY-V1"
+            },
+            "algorithm": {
+              "const": "hmac-sha256"
+            },
+            "keyId": {
+              "$ref": "#/$defs/sha256"
+            },
+            "digest": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
         }
       }
     },
@@ -470,7 +486,8 @@
         },
         "rowCount": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 9007199254740991
         },
         "columns": {
           "type": "array",

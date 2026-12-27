@@ -43,6 +43,7 @@ set(MADFOUNDATION_SOURCES
 
 	# credential engine (all Foundation-only; no native store lives here)
 	"${SOURCE_DIR}/MADSHA256.m"
+	"${SOURCE_DIR}/MADStreamingSHA256.m"
 	"${SOURCE_DIR}/MADEndpointDescriptor.m"
 	"${SOURCE_DIR}/MADCredentialProfile.m"
 	"${SOURCE_DIR}/MADCredentialBinding.m"
