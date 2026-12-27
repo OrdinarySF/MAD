@@ -11,6 +11,7 @@
 #endif
 
 #import "MADDataTable.h"
+#import "MADPrivateStorage.h"
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSBundle.h>
@@ -366,19 +367,9 @@ static BOOL MADDataTableValidateColumnMap(NSArray *columnKeysArray,
 	NSAssert(error == NULL, @"%s %@", __PRETTY_FUNCTION__, error);
 
 	NSError *errorWriting = NULL;
-
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-	NSDataWritingOptions writeOptions = (NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUnlessOpen);
-#else
-	// File protection is an iOS concept with no macOS (without Data Protection
-	// entitlement) or GNUstep equivalent -- and GNUstep has no NSDataWritingOptions
-	// typedef either; a plain atomic write is the portable spelling of the same intent.
-	NSUInteger writeOptions = NSDataWritingAtomic;
-#endif
-
-	BOOL success = [cache writeToURL: url
-							 options: writeOptions
-							   error: &errorWriting];
+	// Result column maps are managed cache artifacts: create them owner-private
+	// atomically (the shared helper also applies the iOS file-protection class).
+	BOOL success = [MADPrivateStorage writePrivateData: cache toURL: url error: &errorWriting];
 	if (!success && outError != NULL && errorWriting != nil) {
 		*outError = errorWriting;
 	}

@@ -19,6 +19,7 @@
 
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADDataColumn.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 #import <MADSqlite3/MADDataTableFast.h>
 
@@ -1727,6 +1728,12 @@ static NSError *MADRemoveStagedLeafFiles(MADDataTableFast *table, NSURL *columnM
 
 	NSString *scratchIdentifier = NSUUID.UUID.UUIDString;
 	NSURL *scratchURL = [cacheDirectory URLByAppendingPathComponent: [scratchIdentifier stringByAppendingString: @"-composer.maddb"]];
+	NSError *scratchPrivacyError = nil;
+	if (![MADPrivateStorage prepareManagedFileAtURL: scratchURL createIfMissing: YES error: &scratchPrivacyError]) {
+		_lastNodeError = scratchPrivacyError ?: [NSError errorWithDomain: MADOperationRefreshErrorDomain code: MADOperationRefreshErrorCache userInfo: @{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The composed result could not be cached.", @"Composed cache failure.") }];
+		return NO;
+	}
 	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: scratchURL];
 	MADDatabaseSqlite3 *composer = [[MADDatabaseSqlite3 alloc] init];
 	composer.databaseConnection = connection;

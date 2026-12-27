@@ -14,6 +14,7 @@
 #import <MAD/MADQLProgram.h>
 #import <MADFoundation/MADCredentialProvider.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 #include <stdlib.h>
 #if defined(_WIN32)
@@ -574,10 +575,7 @@ NSString *MADCLIExecutionCacheDirectory(void) {
 	NSURL *url = [MADURLFactory newURLCacheFilesDirectoryForFilename: @"mad"];
 	NSString *path = url.path;
 	if (path.length == 0) return NSTemporaryDirectory();
-	[[NSFileManager defaultManager] createDirectoryAtPath: path
-							  withIntermediateDirectories: YES
-											   attributes: @{ NSFilePosixPermissions: @(0700) }
-													error: NULL];
+	(void)[MADPrivateStorage prepareManagedDirectoryAtURL: url createIfMissing: YES error: NULL];
 	return path;
 }
 

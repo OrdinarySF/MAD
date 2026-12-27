@@ -13,6 +13,7 @@
 
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 
@@ -819,11 +820,16 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 
 - (NSError *)friendlyLoadErrorForState:(MADDocumentPublicationLoadState)state
 							 underlying:(nullable NSError *)underlying {
-	NSString *message = state == MADDocumentPublicationLoadStateLegacy
-		? NSLocalizedString(@"The cached result uses an older format that this version cannot open. Refresh the report to rebuild it.",
-			@"First-use status when an older cached result cannot be used; the user refreshes to rebuild.")
-		: NSLocalizedString(@"The saved result could not be verified. Refresh the report to rebuild it.",
-			@"First-use status when a cached result fails verification; the user refreshes to rebuild.");
+	NSString *message = nil;
+	if (underlying != nil && [underlying.domain isEqualToString:MADPrivateStorageErrorDomain]) {
+		message = underlying.localizedDescription;
+	} else {
+		message = state == MADDocumentPublicationLoadStateLegacy
+			? NSLocalizedString(@"The cached result uses an older format that this version cannot open. Refresh the report to rebuild it.",
+				@"First-use status when an older cached result cannot be used; the user refreshes to rebuild.")
+			: NSLocalizedString(@"The saved result could not be verified. Refresh the report to rebuild it.",
+				@"First-use status when a cached result fails verification; the user refreshes to rebuild.");
+	}
 	NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:message forKey:NSLocalizedDescriptionKey];
 	if (underlying != nil) info[NSUnderlyingErrorKey] = underlying;
 	return [NSError errorWithDomain:MADDocumentExecutionErrorDomain
@@ -851,6 +857,13 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	if (columnMapURL == nil) {
 		if (error) *error = [self executionErrorWithCode:MADDocumentExecutionErrorNoResult
 			message:NSLocalizedString(@"No generation column map was supplied.", @"Error when a pinned generation read is asked for without a column map.")];
+		return nil;
+	}
+	NSURL *mapDirectory = columnMapURL.URLByDeletingLastPathComponent;
+	NSError *privacyError = nil;
+	if (mapDirectory != nil &&
+		![MADPrivateStorage prepareManagedDirectoryAtURL: mapDirectory createIfMissing: NO error: &privacyError]) {
+		if (error) *error = privacyError;
 		return nil;
 	}
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: self.documentStore.cacheNamespaceHash];
@@ -962,6 +975,17 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	}
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *cacheDirectory = self.cacheDirectory;
+	if (cacheDirectory != nil) {
+		NSError *privacyError = nil;
+		if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
+											   createIfMissing: NO
+														 error: &privacyError]) {
+			[self installEmptyTableWithLoadState:MADDocumentPublicationLoadStateInvalid error:privacyError];
+			[_publicationGateLock unlock];
+			if (error) *error = privacyError;
+			return MADDocumentPublicationLoadStateInvalid;
+		}
+	}
 	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
 	__block NSError *loadError = nil;
 	__block MADDocumentPublicationLoadState outcome = MADDocumentPublicationLoadStateMissing;
@@ -1177,7 +1201,27 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	}
 	if (MADPublicationDirectoryIsUnpublished(cacheDirectory)) {
 		// Session-only result: no receipt exists.  Its materialized files must
-		// still describe each other and be present.
+		// still describe each other and be present, and must be owner-private.
+		NSError *sessionPrivacyError = nil;
+		if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
+											   createIfMissing: NO
+														 error: &sessionPrivacyError] ||
+			(mapURL != nil && ![[NSFileManager defaultManager] fileExistsAtPath: mapURL.path]) ||
+			(mapURL != nil && ![MADPrivateStorage prepareManagedFileAtURL: mapURL createIfMissing: NO error: &sessionPrivacyError]) ||
+			(rowURL != nil && ![[NSFileManager defaultManager] fileExistsAtPath: rowURL.path]) ||
+			(rowURL != nil && ![MADPrivateStorage prepareManagedFileAtURL: rowURL createIfMissing: NO error: &sessionPrivacyError])) {
+			if (error) {
+				*error = sessionPrivacyError ?: [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
+					message:NSLocalizedString(@"The result data is no longer available; refresh the report before exporting.",
+						@"Verification failure when a session result's materialized files are missing.")];
+				if (sessionPrivacyError != nil) {
+					NSMutableDictionary *userInfo = [(*error).userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+					userInfo[NSUnderlyingErrorKey] = sessionPrivacyError;
+					*error = [NSError errorWithDomain: (*error).domain code: (*error).code userInfo: userInfo];
+				}
+			}
+			return NO;
+		}
 		NSFileManager *fm = [NSFileManager defaultManager];
 		NSData *mapData = mapURL != nil ? [NSData dataWithContentsOfURL:mapURL options:0 error:NULL] : nil;
 		id plist = mapData != nil
@@ -1295,6 +1339,11 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	__block NSDictionary *validatedManifest = nil;
 	BOOL ok = MADPublicationWithLock(cacheDirectory, -1, &restampError, ^BOOL(NSError **blockError) {
 		NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent:@"generation.json"];
+		NSError *manifestPrivacyError = nil;
+		if (![MADPrivateStorage prepareManagedFileAtURL:manifestURL createIfMissing:NO error:&manifestPrivacyError]) {
+			if (blockError) *blockError = manifestPrivacyError;
+			return NO;
+		}
 		NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
 		id object = nil;
 		if (data != nil) {
@@ -1324,12 +1373,16 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 		NSMutableData *withNewline = [updated mutableCopy];
 		uint8_t newline = '\n';
 		[withNewline appendBytes:&newline length:1];
-		if (![withNewline writeToURL:manifestURL options:NSDataWritingAtomic error:blockError]) return NO;
+		NSError *writePrivacyError = nil;
+		if (![MADPrivateStorage writePrivateData:withNewline toURL:manifestURL error:&writePrivacyError]) {
+			if (blockError) *blockError = writePrivacyError;
+			return NO;
+		}
 		NSDictionary *validated = nil;
 		NSError *validationError = nil;
 		MADPublicationReceiptState state = MADPublicationReadReceiptWithParameters(host, parameters, &validated, &validationError);
 		if (state != MADPublicationReceiptStateValid || validated == nil) {
-			(void)[data writeToURL:manifestURL options:NSDataWritingAtomic error:NULL];
+			(void)[MADPrivateStorage writePrivateData:data toURL:manifestURL error:NULL];
 			if (blockError) {
 				*blockError = validationError ?: [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
 					message:NSLocalizedString(@"The saved result could not be verified for the saved report.", @"Restamp validation failure.")];

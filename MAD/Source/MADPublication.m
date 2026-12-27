@@ -17,6 +17,7 @@
 
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
 
 #import <Foundation/NSArray.h>
@@ -165,11 +166,7 @@ static BOOL MADPublicationPathIsRegularFile(NSString *path) {
 static BOOL MADPublicationWriteAtomicFile(NSString *path, NSData *data, NSError **error) {
 	if (path.length == 0) return NO;
 	NSURL *url = [NSURL fileURLWithPath: path];
-	if (![data writeToURL: url options: NSDataWritingAtomic error: error]) return NO;
-#if !defined(_WIN32)
-	chmod(path.fileSystemRepresentation, 0600);
-#endif
-	return YES;
+	return [MADPrivateStorage writePrivateData: data toURL: url error: error];
 }
 
 BOOL MADPublicationSecureRandomBytes(uint8_t *buffer, size_t length) {
@@ -479,7 +476,22 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 		lock.held = YES;
 		return lock;
 	}
+	NSError *privacyError = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
+										 createIfMissing: NO
+												   error: &privacyError]) {
+		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
+			@"private_storage_unavailable", privacyError.localizedDescription, privacyError);
+		return nil;
+	}
 	NSString *lockPath = MADPublicationLockPath(cacheDirectory);
+	if (![MADPrivateStorage prepareManagedFileAtURL: [NSURL fileURLWithPath: lockPath]
+									   createIfMissing: YES
+												 error: &privacyError]) {
+		if (error) *error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
+			@"private_storage_unavailable", privacyError.localizedDescription, privacyError);
+		return nil;
+	}
 	int descriptor = -1;
 #if defined(_WIN32)
 	const char *utf8 = lockPath.UTF8String;
@@ -501,10 +513,10 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 		return nil;
 	}
 	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
-	descriptor = _wopen(wide, _O_CREAT | _O_RDWR | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+	descriptor = _wopen(wide, _O_RDWR | _O_BINARY | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
 	free(wide);
 #else
-	int flags = O_CREAT | O_RDWR;
+	int flags = O_RDWR;
 #ifdef O_CLOEXEC
 	flags |= O_CLOEXEC;
 #endif
@@ -737,11 +749,9 @@ static BOOL MADPublicationAcquirePinLocked(NSString *generation,
 			@"invalid_cache_directory", @"The cache directory cannot hold a generation pin.", nil);
 		return NO;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (![fileManager createDirectoryAtURL: cacheDirectory
-				withIntermediateDirectories: YES
-								 attributes: @{ NSFilePosixPermissions: @(0700) }
-									  error: error]) {
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
+										 createIfMissing: YES
+												   error: error]) {
 		return NO;
 	}
 	NSString *owner = ownerToken.length > 0 ? ownerToken : MADPublicationOwnerToken();
@@ -832,11 +842,9 @@ static BOOL MADPublicationBeginStagingLocked(NSURL *cacheDirectory, NSString *ge
 			@"invalid_generation_token", @"The staged generation token is invalid.", nil);
 		return NO;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (![fileManager createDirectoryAtURL: cacheDirectory
-				withIntermediateDirectories: YES
-								 attributes: @{ NSFilePosixPermissions: @(0700) }
-									  error: error]) {
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
+										 createIfMissing: YES
+												   error: error]) {
 		return NO;
 	}
 	NSString *path = MADPublicationStageMarkerPath(cacheDirectory, generation);

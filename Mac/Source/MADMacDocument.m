@@ -21,6 +21,7 @@
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqDatabaseCredentals.h>
 #import <MADFoundation/MADSHA256.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
 #import "MADMacWindowController.h"
 #import "MADMacDocumentController.h"
@@ -660,10 +661,9 @@ static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document
 			NSLocalizedDescriptionKey: NSLocalizedString(@"The document cache directory is unavailable; cannot isolate the AppKit cache from a CLI publication.", @"Error when the AppKit cache namespace cannot be resolved.") }];
 		return nil;
 	}
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *directory = [shared URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
 	NSError *createError = nil;
-	if ([fileManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&createError]) {
+	if ([MADPrivateStorage prepareManagedDirectoryAtURL:directory createIfMissing:YES error:&createError]) {
 		return directory;
 	}
 	// A failed cache subdirectory must never fall back to the shared CLI cache.
@@ -673,7 +673,7 @@ static NSURL *MADMacDocumentIsolatedCacheDirectory(MADHeadlessDocument *document
 	NSURL *fallback = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
 					   URLByAppendingPathComponent:fallbackName isDirectory:YES];
 	NSError *fallbackError = nil;
-	if ([fileManager createDirectoryAtURL:fallback withIntermediateDirectories:YES attributes:nil error:&fallbackError]) {
+	if ([MADPrivateStorage prepareManagedDirectoryAtURL:fallback createIfMissing:YES error:&fallbackError]) {
 		os_log_error(OS_LOG_DEFAULT, "Could not create the Mac document cache directory %@ (%@); using private temporary cache %@.",
 					 directory.path, createError.localizedDescription ?: @"unknown error", fallback.path);
 		return fallback;
@@ -755,13 +755,12 @@ static void MADMacWriteAppKitOwnerRecord(MADHeadlessDocument *document, NSString
 	if (document == nil || directoryToken.length == 0 || generation.length == 0) return;
 	NSURL *url = MADMacAppKitOwnerRecordURL(document);
 	if (url == nil) return;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *directory = url.URLByDeletingLastPathComponent;
-	if (![fileManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:NULL]) return;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:directory createIfMissing:YES error:NULL]) return;
 	NSDictionary *record = @{ @"version": @1, @"directory": directoryToken, @"generation": generation };
 	NSData *data = [NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
 	if (data != nil) {
-		[data writeToURL:url options:NSDataWritingAtomic error:NULL];
+		(void)[MADPrivateStorage writePrivateData:data toURL:url error:NULL];
 	}
 }
 
@@ -1012,10 +1011,9 @@ static BOOL MADMacValidatePublicationCommit(MADHeadlessDocument *document,
 			NSString *name = [NSString stringWithFormat:@"mad-mac-designer-%@", NSUUID.UUID.UUIDString];
 			owned = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:name] isDirectory:YES];
 			NSError *createError = nil;
-			if (![[NSFileManager defaultManager] createDirectoryAtURL:owned
-										  withIntermediateDirectories:YES
-														   attributes:@{ NSFilePosixPermissions: @(0700) }
-																error:&createError]) {
+			if (![MADPrivateStorage prepareManagedDirectoryAtURL:owned
+												   createIfMissing:YES
+															 error:&createError]) {
 				if (error) *error = createError;
 				return NO;
 			}

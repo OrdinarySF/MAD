@@ -41,6 +41,7 @@ set(MADFOUNDATION_SOURCES
 	"${SOURCE_DIR}/BDHost.m"
 	"${SOURCE_DIR}/MADApplication.m"
 	"${SOURCE_DIR}/MADURLFactory.m"
+	"${SOURCE_DIR}/MADPrivateStorage.m"
 	"${SOURCE_DIR}/madlib.c"
 
 	# credential engine (all Foundation-only; no native store lives here)

@@ -44,6 +44,7 @@
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADFoundation/MADCredential.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MAD/MADStore.h>
 #import <MAD/RptqStoreContext.h>
 #import <MAD/RptqDocumentElement.h>
@@ -896,8 +897,10 @@ static void MADQLTestPreparePrivateTemporaryDirectory(void) {
 #pragma mark - Operation-specific workspace ownership observation (test-only)
 
 /// Records mad-run-* workspaces created by this test process, per thread, by
-/// observing NSFileManager directory creation.  The production executor is not
-/// modified: the hook only remembers the exact paths created on the current
+/// observing NSFileManager directory creation and the shared private-storage
+/// directory boundary (which creates owner-private directories without a
+/// public-mode Foundation window).  The production executor is not modified
+/// for tests: the hook only remembers the exact paths created on the current
 /// test thread so cleanup assertions can verify those paths were removed without
 /// scanning NSTemporaryDirectory() for another concurrent process's work.
 @interface MADQLTestWorkspaceObserver : NSObject
@@ -909,6 +912,7 @@ static void MADQLTestPreparePrivateTemporaryDirectory(void) {
 @end
 
 static IMP MADQLTestCreateDirectoryOriginalIMP = NULL;
+static IMP MADQLTestPreparePrivateDirectoryOriginalIMP = NULL;
 static NSObject *MADQLTestObserverLock = nil;
 
 static BOOL MADQLTestCreateDirectoryObservation(id self, SEL _cmd, NSString *path,
@@ -923,6 +927,19 @@ static BOOL MADQLTestCreateDirectoryObservation(id self, SEL _cmd, NSString *pat
 	return result;
 }
 
+static BOOL MADQLTestPreparePrivateDirectoryObservation(id self, SEL _cmd, NSURL *url,
+													   BOOL createIfMissing,
+													   NSError **error) {
+	BOOL result = ((BOOL (*)(id, SEL, NSURL *, BOOL, NSError **))MADQLTestPreparePrivateDirectoryOriginalIMP)(
+		self, _cmd, url, createIfMissing, error);
+	NSString *path = url.path;
+	if (result && createIfMissing && path.length > 0 &&
+		[[path lastPathComponent] hasPrefix: @"mad-run-"]) {
+		[MADQLTestWorkspaceObserver recordCreatedPath: path];
+	}
+	return result;
+}
+
 @implementation MADQLTestWorkspaceObserver
 
 + (void)initialize {
@@ -932,6 +949,12 @@ static BOOL MADQLTestCreateDirectoryObservation(id self, SEL _cmd, NSString *pat
 										   @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:));
 	if (method != NULL) {
 		MADQLTestCreateDirectoryOriginalIMP = method_setImplementation(method, (IMP)MADQLTestCreateDirectoryObservation);
+	}
+	Method privateMethod = class_getClassMethod([MADPrivateStorage class],
+												@selector(prepareManagedDirectoryAtURL:createIfMissing:error:));
+	if (privateMethod != NULL) {
+		MADQLTestPreparePrivateDirectoryOriginalIMP = method_setImplementation(
+			privateMethod, (IMP)MADQLTestPreparePrivateDirectoryObservation);
 	}
 }
 

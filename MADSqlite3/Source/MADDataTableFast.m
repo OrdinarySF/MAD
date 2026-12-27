@@ -18,6 +18,7 @@
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADApplicationProtocol.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADCacheProtocol.h>
 #import <MADFoundation/MADDataProtocol.h>
 #import <MADFoundation/MADDataColumn.h>
@@ -593,6 +594,10 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 // is the container-independence the format fix is for: the name travels, the
 // container does not.  See -cacheUrlForStoredValue:.
 - (BOOL)loadFromCacheWithUrl:(NSURL *)url error:(NSError * __autoreleasing *)outError {
+	if (url != nil &&
+		![MADPrivateStorage prepareManagedFileAtURL: url createIfMissing: NO error: outError]) {
+		return NO;
+	}
 	NSURL *directory = url.URLByDeletingLastPathComponent;
 	if (directory != nil && ![directory isEqual: self.cacheDirectory]) {
 		self.cacheDirectory = directory;
@@ -941,6 +946,11 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	[self invalidateSelectStatementCache];
 	NSURL *urlFastCache = self.urlFastCache;
 	if (self.readOnlyCache) {
+		if (urlFastCache != nil && ![MADPrivateStorage prepareManagedFileAtURL: urlFastCache
+															createIfMissing: NO
+																	  error: outError]) {
+			return NO;
+		}
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: urlFastCache.path error: NULL];
 		BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
 		BOOL empty = !missing && [attributes[NSFileSize] unsignedLongLongValue] == 0;
@@ -959,6 +969,14 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 			self.databaseForInserts = nil;
 			self.databaseForSelects = nil;
 			return YES;
+		}
+	} else {
+		// Establish the row database as owner-private before SQLite opens it,
+		// so SQLite never creates the file with permissive defaults.
+		if (urlFastCache != nil && ![MADPrivateStorage prepareManagedFileAtURL: urlFastCache
+																	createIfMissing: YES
+																			  error: outError]) {
+			return NO;
 		}
 	}
 	id <MADCacheProtocol> cacheDelegate = _cacheDelegate;

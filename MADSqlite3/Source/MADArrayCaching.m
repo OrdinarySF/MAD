@@ -15,6 +15,7 @@
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADQueryCacheDeleteAllFromTable.h>
 #import <MADFoundation/MADCacheProtocol.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADDataStructures/MADIndex.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffsetParamaters.h>
@@ -288,7 +289,26 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 	return self;
 }
 
+static NSError *MADArrayCachingInitializationErrorWithUnderlying(NSInteger code,
+																   NSString *description,
+																   NSError *underlying);
+
 - (BOOL)reopenDatabaseAtUrl:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error {
+	if (url != nil) {
+		NSError *privacyError = nil;
+		if (![MADPrivateStorage prepareManagedFileAtURL: url
+										 createIfMissing: YES
+												   error: &privacyError]) {
+			if (error != NULL) {
+				*error = MADArrayCachingInitializationErrorWithUnderlying(
+					MADDatabaseSqlite3ErrorConnectFailed,
+					privacyError.localizedDescription ?: NSLocalizedString(@"The cached row database could not be opened.",
+						@"Error when the array cache database could not be initialized."),
+					privacyError);
+			}
+			return NO;
+		}
+	}
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 	[database setDatabaseConnection:databaseConnection];
@@ -311,6 +331,17 @@ static NSError *MADArrayCachingInitializationError(NSInteger code, NSString *des
 	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
 							   code:code
 						   userInfo:@{ NSLocalizedDescriptionKey: description ?: NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache database could not be initialized.") }];
+}
+
+static NSError *MADArrayCachingInitializationErrorWithUnderlying(NSInteger code,
+																   NSString *description,
+																   NSError *underlying) {
+	NSMutableDictionary *userInfo = [NSMutableDictionary dictionaryWithObject:
+		description ?: NSLocalizedString(@"The cached row database could not be opened.",
+			@"Error when the array cache database could not be initialized.")
+																   forKey: NSLocalizedDescriptionKey];
+	if (underlying != nil) userInfo[NSUnderlyingErrorKey] = underlying;
+	return [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain code: code userInfo: userInfo];
 }
 
 #if defined(MAD_TEST_HOOKS)
@@ -988,6 +1019,19 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	NSURL *url = [self url];
 	if (url == nil) {
 		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		return NO;
+	}
+	NSError *privacyError = nil;
+	if (![MADPrivateStorage prepareManagedFileAtURL: url
+									 createIfMissing: YES
+											   error: &privacyError]) {
+		if (error != NULL) {
+			NSError *layoutError = [self layoutErrorWithCode: MADLayoutRecordErrorStoreRead
+													 reason: privacyError.localizedDescription];
+			NSMutableDictionary *userInfo = [layoutError.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+			if (privacyError != nil) userInfo[NSUnderlyingErrorKey] = privacyError;
+			*error = [NSError errorWithDomain: layoutError.domain code: layoutError.code userInfo: userInfo];
+		}
 		return NO;
 	}
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
