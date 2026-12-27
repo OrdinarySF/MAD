@@ -245,6 +245,11 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	[database setValue:credential forKey:@"ownedByUser"];
 
 	NSArray<NSString *> *fieldNames = @[@"id", @"name", @"amount"];
+	NSDictionary<NSString *, NSNumber *> *fieldTypes = @{
+		@"id": @(MADDataTypeInteger),
+		@"name": @(MADDataTypeString),
+		@"amount": @(MADDataTypeDouble),
+	};
 	RptqObject *schemaTable = [context insertObjectForEntity:@"RptqDatabaseSchemaTable" identifier:11];
 	[schemaTable setValue:@"items" forKey:@"name"];
 	NSMutableArray *schemaFields = [NSMutableArray array];
@@ -252,6 +257,7 @@ static NSArray *MADocumentSortedObjectsForTest(RptqStoreContext *context, NSStri
 	for (NSString *fieldName in fieldNames) {
 		RptqObject *schemaField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:fieldId++];
 		[schemaField setValue:fieldName forKey:@"name"];
+		[schemaField setValue:fieldTypes[fieldName] ?: @(MADDataTypeUnknown) forKey:@"dataType"];
 		[schemaFields addObject:schemaField];
 	}
 	[database setValue:@[schemaTable] forKey:@"hasTables"];

@@ -49,6 +49,25 @@ BOOL MADCLIDocumentSupportsGenerationReceipts(id<MADDocumentDataProtocol> docume
 	return MADPublicationDocumentSupportsReceipts(document);
 }
 
+@protocol MADCLIPublicationLoadErrorReporting <NSObject>
+@property (readonly, nonatomic, strong, nullable) NSError *publicationLoadError;
+@end
+
+NSError * _Nullable MADCLIPublicationLoadError(id<MADDocumentDataProtocol> document) {
+	if ([document respondsToSelector: @selector(publicationLoadError)]) {
+		return [(id<MADCLIPublicationLoadErrorReporting>)document publicationLoadError];
+	}
+	return nil;
+}
+
+NSDictionary<NSString *, NSString *> *MADCLIVerificationObject(NSString *structure, BOOL rowsRead) {
+	return @{
+		@"structure": structure.length > 0 ? structure : @"none",
+		@"rows": rowsRead ? @"read" : @"not-read",
+		@"content": @"not-checked",
+	};
+}
+
 static MADCLIReceiptState MADCLIReceiptStateForShared(MADPublicationReceiptState state) {
 	switch (state) {
 		case MADPublicationReceiptStateLegacy: return MADCLIReceiptStateLegacy;

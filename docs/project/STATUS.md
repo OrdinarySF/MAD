@@ -5,13 +5,14 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-21. **Integrated master at this date:** `bfa9cbfd3`
-(Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured rendering
-improvements, continuity orientation, PR #132 row-id/type/rendering corrections,
-PR #134 cleanup reliability, PR #133 derived layout cache, PR #136 fail-closed
-canonical binding, PR #135 visible-page aggregate scheduler, PR #137 immutable
-MADQL bound statements and PR #138 cooperative cancellation/test
-synchronization merged).
+**Snapshot date:** 2026-12-26. **Integrated master at this date:** `906a225be`
+(PR #140 merged R1.0A result-read integrity at base `e850da2ce`; earlier merged
+facts include Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured
+rendering improvements, continuity orientation, PR #132 row-id/type/rendering
+corrections, PR #134 cleanup reliability, PR #133 derived layout cache, PR #136
+fail-closed canonical binding, PR #135 visible-page aggregate scheduler,
+PR #137 immutable MADQL bound statements and PR #138 cooperative
+cancellation/test synchronization).
 
 ## Merged facts
 
@@ -88,21 +89,21 @@ synchronization merged).
   native apps; `mad-ui-coverage`, `mad-engineering-review`, `mad-continuity`,
   `mad-docs`, `mad-pr-workflow` and `mad-verify` carry the maintenance and
   evidence rules. No production code changed in R1.0G.
-- **R1.0A result-read integrity (review corrections applied, not merged).**
+- **R1.0A result-read integrity (merged in PR #140 at `906a225be`).**
   Implementation commits `e1e231e`, `83e382a`, independent-review correction
-  `28428bc7b` and extraction refinement `0696214cc` (test-only follow-up `16ca598`) on branch
-  `fix/r10a-sqlite-result-read-integrity` correct `BUG-074` and `BUG-075` and
-  the shared load-time/rendering portions of `BUG-076`/`BUG-077`: load-time
-  physical row-database consistency, observed `COUNT(*)` enforcement against
-  the recorded receipt/map count, strict validation of the original recorded
-  row-count representation, error-aware source acquisition and SQLite
-  cell/enumerator reads with retained enumerator errors, shared formatter
-  refusal with layout rollback, and CLI/`serve` refusal with preserved
-  destinations. `BUG-074`/`BUG-075` are archived in `BUGS_FIXED.md`;
-  `BUG-076`/`BUG-077` remain open for R1.0B schema/lazy-conversion and renderer
-  completeness; `DEBT-017` records the new permanent tests. Apple, Linux and
-  Windows verification is recorded in the PR evidence; same-count content
-  binding (`BUG-073`) and the rest of R1.0B–R1.0E remain open.
+  `28428bc7b`, extraction refinement `0696214cc` and test-only follow-up
+  `16ca598` (reviewed branch head `e5e44be7c`; base `e850da2ce`) correct
+  `BUG-074` and `BUG-075` and the shared load-time/rendering portions of
+  `BUG-076`/`BUG-077`: load-time physical row-database consistency, observed
+  `COUNT(*)` enforcement against the recorded receipt/map count, strict
+  validation of the original recorded row-count representation, error-aware
+  source acquisition and SQLite cell/enumerator reads with retained enumerator
+  errors, shared formatter refusal with layout rollback, and CLI/`serve`
+  refusal with preserved destinations. `BUG-074`/`BUG-075` are archived in
+  `BUGS_FIXED.md`; `DEBT-017` records the permanent tests. R1.0B below
+  addresses the remaining schema/verification scope; same-count content
+  binding (`BUG-073`), legacy policy (`BUG-079`), derived layout reuse
+  (`BUG-080`) and R1.0C–R1.0E remain open.
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
@@ -123,12 +124,34 @@ synchronization merged).
 
 ## Candidates for upcoming work
 
-- **Result-integrity sequence (intended, not authorization).** R1.0A — SQLite read
-  failures and row-count integrity (`BUG-074`, `BUG-075`); R1.0B — schema
-  validation and complete error propagation (`BUG-076`, `BUG-077`, `BUG-078`);
-  R1.0C — receipt v3 architecture and compatibility specification (`DESIGN-014`,
-  `DESIGN-015`); R1.0D — publication content integrity implementation (`BUG-073`,
-  `BUG-079`, `BUG-080`); R1.0E — pinned verification and durability/performance
+- **R1.0B result-schema integrity (implementation candidate, not merged).**
+  Branch `fix/r10b-result-schema-integrity` at implementation commits
+  `8e02683c6` and `08e946f15`, plus independent-review correction commits
+  (documentation/evidence commits follow), adds shared logical column-map
+  validation, SQLite ordinary-rowid table identity/column/declared-type
+  inspection (`table_xinfo`/`table_list`; rejecting views, virtual/shadow/
+  `WITHOUT ROWID`, generated/hidden columns and explicit physical rowid
+  aliases), cell storage-class validation, query-scoped document schema
+  type/scale cross-checks (root and per-node declarations, including identical
+  source aliases in independent composition nodes), reviewed-manifest/pin
+  retention and actually-verified generation state in `serve`, and additive
+  verification metadata (`structure`, `rows`, `content: not-checked`) for
+  `inspect`, `result --summary` and `serve node-result`; it corrects
+  `BUG-076`, `BUG-077` and `BUG-078` within the current receipt format and the
+  documented unresolved-identifier/scale limits, and adds
+  Apple/Linux/Windows/CLI regression coverage (CLI suite now **457 checks**).
+  Native UI error/printing paths were source-audited only, not
+  runtime-exercised; UI-095 remains open. Receipt v3, content binding, legacy
+  policy and derived-layout identity remain open; review and CI approval
+  pending. Details and limitations are in
+  `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+- **Result-integrity sequence (intended, not authorization).** R1.0A SQLite
+  read failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR
+  #140; R1.0B schema validation and complete error propagation (`BUG-076`,
+  `BUG-077`, `BUG-078`) is an implementation candidate awaiting review; R1.0C
+  receipt v3 architecture and compatibility specification (`DESIGN-014`,
+  `DESIGN-015`); R1.0D publication content integrity implementation (`BUG-073`,
+  `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/performance
   acceptance (`DEBT-016`, `DEBT-017`); then R1.1 independent numerical
   verification, R1.2 relational and reporting correctness, R1.3 expanded fault
   injection and recovery, and 3E.3C field-type and storage architecture. Each

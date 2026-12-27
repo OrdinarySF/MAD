@@ -42,6 +42,12 @@
 #import <CoreFoundation/CFNumber.h>
 #endif
 
+@protocol MADPublicationQueryIdentifierLoading <NSObject>
+- (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+									 queryIdentifier:(int64_t)queryIdentifier
+												 error:(NSError * _Nullable * _Nullable)error;
+@end
+
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseType.h>
 
@@ -2686,7 +2692,14 @@ BOOL MADPublicationInstallGeneration(id<MADDocumentDataProtocol> document,
 	}
 	id reader = (id)document;
 	int64_t queryIdentifier = MADPublicationQueryIdentifierForGeneration(manifest, generation);
-	MADDataResult *result = [reader loadResultFromColumnMapURL: mapURL error: error];
+	MADDataResult *result = nil;
+	if ([reader respondsToSelector: @selector(loadResultFromColumnMapURL:queryIdentifier:error:)]) {
+		result = [(id<MADPublicationQueryIdentifierLoading>)reader loadResultFromColumnMapURL: mapURL
+																			queryIdentifier: queryIdentifier
+																					  error: error];
+	} else {
+		result = [reader loadResultFromColumnMapURL: mapURL error: error];
+	}
 	if (result == nil) return NO;
 	return [reader installResult: result
 			   forQueryIdentifier: queryIdentifier

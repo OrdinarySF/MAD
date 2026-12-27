@@ -740,10 +740,20 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	[self.execution resetCache];
 }
 
+- (NSError *)publicationLoadError {
+	return self.execution.publicationLoadError;
+}
+
 #pragma mark - Publication
 
 - (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL error:(NSError **)error {
 	return [self.execution loadResultFromColumnMapURL:columnMapURL error:error];
+}
+
+- (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+							  queryIdentifier:(int64_t)queryIdentifier
+										error:(NSError **)error {
+	return [self.execution loadResultFromColumnMapURL:columnMapURL queryIdentifier:queryIdentifier error:error];
 }
 
 - (BOOL)installResult:(MADDataResult *)result

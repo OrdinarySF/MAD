@@ -245,7 +245,9 @@
 		MADQueryCacheAggregateFunction *query = [[MADQueryCacheAggregateFunction alloc] initWithObject:parameters];
 		NSString *expected = [NSString stringWithFormat:@"SELECT %@(main.tbl.amount) FROM main.tbl WHERE rowid = 1", functionName];
 		XCTAssertEqualObjects([query getSql:NULL], expected);
-		XCTAssertEqual(query.resultDataType, MADDataTypeDecimal);
+		MADDataType expectedType = (type.integerValue == MTAggregateFunctionTypeCount)
+			? MADDataTypeInteger : MADDataTypeDecimal;
+		XCTAssertEqual(query.resultDataType, expectedType);
 	}];
 }
 

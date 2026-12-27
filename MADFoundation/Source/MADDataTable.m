@@ -36,6 +36,153 @@
 
 NSString * const MADDataTableErrorDomain = @"com.everydayapps.MADDataTableErrorDomain";
 
+static NSError *MADDataTableInvalidColumnMapError(NSString *reason) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(
+		@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
+		@"Error when a saved result's column map fails logical validation.");
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:info];
+}
+
+// Reads a metadata integer without lossy conversion.  Booleans, floats and
+// non-numbers are refused so a malformed map cannot be coerced into a valid one.
+static BOOL MADDataTableMetadataInteger(id value, long long *outValue) {
+	if (![value isKindOfClass:[NSNumber class]] || MADNumberIsBoolean((NSNumber *)value)) return NO;
+	const char *type = [(NSNumber *)value objCType];
+	if (type == NULL) return NO;
+	switch (type[0]) {
+		case 'c': case 's': case 'i': case 'l': case 'q':
+		case 'C': case 'S': case 'I': case 'L': case 'Q':
+			if (outValue != NULL) *outValue = [(NSNumber *)value longLongValue];
+			return YES;
+		default:
+			return NO;
+	}
+}
+
+static BOOL MADDataTableLogicalTypeIsKnown(long long rawType) {
+	if (rawType < MADDataTypeBit || rawType > MADDataTypeNull) return NO;
+	return rawType != 4;	// the enum has no value 4
+}
+
+// Logical validation of one column map: identities and ordering, logical types,
+// and declared numeric scale.  Physical SQLite inspection is a separate layer.
+static BOOL MADDataTableValidateColumnMap(NSArray *columnKeysArray,
+										  NSDictionary *columnsPlist,
+										  NSError **outError) {
+	if (columnKeysArray.count > 0 && columnsPlist.count != columnKeysArray.count) {
+		if (outError) {
+			*outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+				@"The column map's column list and column metadata disagree.",
+				@"Failure reason when a column map's key list and metadata dictionary have different sizes."));
+		}
+		return NO;
+	}
+	NSMutableSet<NSString *> *keys = [NSMutableSet setWithCapacity:columnKeysArray.count];
+	for (id keyValue in columnKeysArray) {
+		if (![keyValue isKindOfClass:[NSString class]] || ((NSString *)keyValue).length == 0) {
+			if (outError) {
+				*outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+					@"The column map contains an empty or non-string column key.",
+					@"Failure reason when a column map key is not a non-empty string."));
+			}
+			return NO;
+		}
+		if ([keys containsObject:keyValue]) {
+			if (outError) {
+				*outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+					@"The column map lists the same column key more than once.",
+					@"Failure reason when a column map repeats a physical column key."));
+			}
+			return NO;
+		}
+		[keys addObject:keyValue];
+	}
+	NSMutableSet<NSString *> *identifiers = [NSMutableSet setWithCapacity:columnKeysArray.count];
+	for (NSString *key in columnKeysArray) {
+		id columnValue = columnsPlist[key];
+		if (![columnValue isKindOfClass:[NSDictionary class]]) {
+			if (outError) {
+				*outError = MADDataTableInvalidColumnMapError([NSString stringWithFormat:
+					NSLocalizedString(@"The column map has no valid metadata for column '%@'.", @"Failure reason when a column key has no column metadata; %@ is the physical column key."),
+					key]);
+			}
+			return NO;
+		}
+		NSDictionary *columnPlist = columnValue;
+		id identifier = columnPlist[@"identifier"];
+		if (![identifier isKindOfClass:[NSString class]] || ((NSString *)identifier).length == 0) {
+			if (outError) {
+				*outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+					@"The column map contains a column without a valid identifier.",
+					@"Failure reason when a column map entry has no non-empty identifier."));
+			}
+			return NO;
+		}
+		if ([identifiers containsObject:identifier]) {
+			if (outError) {
+				*outError = MADDataTableInvalidColumnMapError([NSString stringWithFormat:
+					NSLocalizedString(@"The column map lists the column identifier '%@' more than once.", @"Failure reason when two result columns share one logical identifier; %@ is the identifier."),
+					identifier]);
+			}
+			return NO;
+		}
+		[identifiers addObject:identifier];
+		id fieldName = columnPlist[@"fieldName"];
+		if (fieldName != nil && ![fieldName isKindOfClass:[NSString class]]) {
+			if (outError) *outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+				@"The column map contains a non-string field name.", @"Failure reason when a column map fieldName is not a string."));
+			return NO;
+		}
+		id caption = columnPlist[@"caption"];
+		if (caption != nil && ![caption isKindOfClass:[NSString class]]) {
+			if (outError) *outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+				@"The column map contains a non-string caption.", @"Failure reason when a column map caption is not a string."));
+			return NO;
+		}
+		long long logicalType = 0;
+		if (!MADDataTableMetadataInteger(columnPlist[@"type"], &logicalType) ||
+			!MADDataTableLogicalTypeIsKnown(logicalType)) {
+			if (outError) *outError = MADDataTableInvalidColumnMapError([NSString stringWithFormat:
+				NSLocalizedString(@"The column map declares an unknown logical type for '%@'.", @"Failure reason when a column map's type is missing or not a known MADDataType; %@ is the column identifier."),
+				identifier]);
+			return NO;
+		}
+		id precisionValue = columnPlist[@"dataPercision"];
+		if (precisionValue != nil) {
+			long long precision = 0;
+			BOOL numericType = (logicalType == MADDataTypeDecimal || logicalType == MADDataTypeNumber);
+			if (!MADDataTableMetadataInteger(precisionValue, &precision) || precision < 0 ||
+				(numericType && precision > 38) || precision > 2147483647LL) {
+				if (outError) *outError = MADDataTableInvalidColumnMapError([NSString stringWithFormat:
+					NSLocalizedString(@"The column map declares an invalid scale for '%@'.", @"Failure reason when a column map's declared precision/scale is not a valid non-negative integer; %@ is the column identifier."),
+					identifier]);
+				return NO;
+			}
+		}
+		id nativeType = columnPlist[@"nativeType"];
+		if (nativeType != nil) {
+			long long native = 0;
+			if (!MADDataTableMetadataInteger(nativeType, &native)) {
+				if (outError) *outError = MADDataTableInvalidColumnMapError([NSString stringWithFormat:
+					NSLocalizedString(@"The column map declares an invalid native type for '%@'.", @"Failure reason when a column map's nativeType is not an integer; %@ is the column identifier."),
+					identifier]);
+				return NO;
+			}
+		}
+	}
+	for (NSString *key in columnsPlist) {
+		if (![keys containsObject:key]) {
+			if (outError) *outError = MADDataTableInvalidColumnMapError(NSLocalizedString(
+				@"The column map contains metadata for a column that is not in its column list.",
+				@"Failure reason when a column metadata dictionary has an entry outside the ordered column keys."));
+			return NO;
+		}
+	}
+	return YES;
+}
+
 @implementation MADDataTable
 
 #pragma mark - Initializers
@@ -321,7 +468,11 @@ NSString * const MADDataTableErrorDomain = @"com.everydayapps.MADDataTableErrorD
 	}
 		NSDictionary *columnsPlist = [[NSDictionary alloc] initWithDictionary: plistDataColumn
 																copyItems: YES];
-	
+	NSError *mapError = nil;
+	if (!MADDataTableValidateColumnMap(columnKeysArray, columnsPlist, &mapError)) {
+		if (outError) *outError = mapError;
+		return NO;
+	}
 	for (NSString *key in columnKeys) {
 		NSDictionary *columnPlist = columnsPlist[key];
 		if (![columnPlist isKindOfClass:[NSDictionary class]]) {

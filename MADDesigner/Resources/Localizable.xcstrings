@@ -57310,6 +57310,1590 @@
           }
         }
       }
+    },
+    "Column '%1$@' records logical type %2$@ but the document declares %3$@.": {
+      "comment": "Failure reason when a result column's logical type disagrees with the document schema field's declared type; %1$@ column key, %2$@ recorded type, %3$@ declared type.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spalte '%1$@' hat den logischen Typ %2$@, aber das Dokument deklariert %3$@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna '%1$@' registra el tipo lógico %2$@, pero el documento declara %3$@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%1$@' は論理型 %2$@ を記録していますが、ドキュメントは %3$@ を宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna '%1$@' registra o tipo lógico %2$@, mas o documento declara %3$@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%1$@' 记录了逻辑类型 %2$@，但文档声明的是 %3$@。"
+          }
+        }
+      }
+    },
+    "Column '%1$@' records scale %2$d but the document declares scale %3$d.": {
+      "comment": "Failure reason when a result column's recorded scale disagrees with the document schema field's declared decimals; %1$@ column key, %2$@ recorded scale, %3$@ declared scale.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spalte '%1$@' hat die Skala %2$d, aber das Dokument deklariert die Skala %3$d."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna '%1$@' registra la escala %2$d, pero el documento declara la escala %3$d."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%1$@' はスケール %2$d を記録していますが、ドキュメントはスケール %3$d を宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna '%1$@' registra a escala %2$d, mas o documento declara a escala %3$d."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列 '%1$@' 记录了小数位数 %2$d，但文档声明的小数位数是 %3$d。"
+          }
+        }
+      }
+    },
+    "The column map contains a column without a valid identifier.": {
+      "comment": "Failure reason when a column map entry has no non-empty identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung enthält eine Spalte ohne gültigen Bezeichner."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas contiene una columna sin un identificador válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに有効な識別子のない列が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas contém uma coluna sem um identificador válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射中包含没有有效标识符的列。"
+          }
+        }
+      }
+    },
+    "The column map contains a non-string caption.": {
+      "comment": "Failure reason when a column map caption is not a string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung enthält eine Beschriftung, die kein Text ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas contiene un título que no es una cadena."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに文字列以外のキャプションが含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas contém uma legenda que não é uma string."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射中包含非字符串标题。"
+          }
+        }
+      }
+    },
+    "The column map contains a non-string field name.": {
+      "comment": "Failure reason when a column map fieldName is not a string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung enthält einen Feldnamen, der kein Text ist."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas contiene un nombre de campo que no es una cadena."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに文字列以外のフィールド名が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas contém um nome de campo que não é uma string."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射中包含非字符串字段名。"
+          }
+        }
+      }
+    },
+    "The column map contains an empty or non-string column key.": {
+      "comment": "Failure reason when a column map key is not a non-empty string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung enthält einen leeren oder nicht-textuellen Spaltenschlüssel."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas contiene una clave de columna vacía o que no es una cadena."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに空の、または文字列以外の列キーが含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas contém uma chave de coluna vazia ou que não é uma string."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射中包含空或非字符串的列键。"
+          }
+        }
+      }
+    },
+    "The column map contains metadata for a column that is not in its column list.": {
+      "comment": "Failure reason when a column metadata dictionary has an entry outside the ordered column keys.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung enthält Metadaten für eine Spalte, die nicht in ihrer Spaltenliste steht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas contiene metadatos de una columna que no está en su lista de columnas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに、列リストにない列のメタデータが含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas contém metadados de uma coluna que não está em sua lista de colunas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射包含不在其列列表中的列的元数据。"
+          }
+        }
+      }
+    },
+    "The column map declares an invalid native type for '%@'.": {
+      "comment": "Failure reason when a column map's nativeType is not an integer; %@ is the column identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung deklariert einen ungültigen nativen Typ für '%@'."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas declara un tipo nativo no válido para '%@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップは '%@' に無効なネイティブ型を宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas declara um tipo nativo inválido para '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射为 '%@' 声明了无效的本机类型。"
+          }
+        }
+      }
+    },
+    "The column map declares an invalid scale for '%@'.": {
+      "comment": "Failure reason when a column map's declared precision/scale is not a valid non-negative integer; %@ is the column identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung deklariert eine ungültige Skala für '%@'."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas declara una escala no válida para '%@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップは '%@' に無効なスケールを宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas declara uma escala inválida para '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射为 '%@' 声明了无效的小数位数。"
+          }
+        }
+      }
+    },
+    "The column map declares an unknown logical type for '%@'.": {
+      "comment": "Failure reason when a column map's type is missing or not a known MADDataType; %@ is the column identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung deklariert einen unbekannten logischen Typ für '%@'."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas declara un tipo lógico desconocido para '%@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップは '%@' に不明な論理型を宣言しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas declara um tipo lógico desconhecido para '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射为 '%@' 声明了未知的逻辑类型。"
+          }
+        }
+      }
+    },
+    "The column map describes no columns but the result table contains rows.": {
+      "comment": "Failure reason when an empty column map is paired with a non-empty result table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung beschreibt keine Spalten, aber die Ergebnistabelle enthält Zeilen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas no describe ninguna columna, pero la tabla de resultados contiene filas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップは列を記述していませんが、結果テーブルには行が含まれています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas não descreve nenhuma coluna, mas a tabela de resultados contém linhas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射未描述任何列，但结果表包含行。"
+          }
+        }
+      }
+    },
+    "The column map has no valid metadata for column '%@'.": {
+      "comment": "Failure reason when a column key has no column metadata; %@ is the physical column key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung hat keine gültigen Metadaten für Spalte '%@'."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas no tiene metadatos válidos para la columna '%@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに列 '%@' の有効なメタデータがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas não tem metadados válidos para a coluna '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射没有列 '%@' 的有效元数据。"
+          }
+        }
+      }
+    },
+    "The column map is missing metadata for one of its columns.": {
+      "comment": "Failure reason when a column key has no column metadata at schema validation time.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In der Spaltenzuordnung fehlen Metadaten für eine ihrer Spalten."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A la asignación de columnas le faltan metadatos de una de sus columnas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップにいずれかの列のメタデータがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Faltam metadados de uma das colunas no mapa de colunas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射缺少其某一列的元数据。"
+          }
+        }
+      }
+    },
+    "The column map lists the column identifier '%@' more than once.": {
+      "comment": "Failure reason when two result columns share one logical identifier; %@ is the identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung führt den Spaltenbezeichner '%@' mehr als einmal auf."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas enumera el identificador de columna '%@' más de una vez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに列識別子 '%@' が複数回記載されています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas lista o identificador de coluna '%@' mais de uma vez."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射多次列出列标识符 '%@'。"
+          }
+        }
+      }
+    },
+    "The column map lists the same column key more than once.": {
+      "comment": "Failure reason when a column map repeats a physical column key.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenzuordnung führt denselben Spaltenschlüssel mehr als einmal auf."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La asignación de columnas enumera la misma clave de columna más de una vez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップに同じ列キーが複数回記載されています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mapa de colunas lista a mesma chave de coluna mais de uma vez."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射多次列出相同的列键。"
+          }
+        }
+      }
+    },
+    "The column map's column list and column metadata disagree.": {
+      "comment": "Failure reason when a column map's key list and metadata dictionary have different sizes.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenliste und die Spaltenmetadaten der Spaltenzuordnung stimmen nicht überein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La lista de columnas de la asignación de columnas y sus metadatos no coinciden."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップの列リストと列メタデータが一致しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A lista de colunas do mapa de colunas e os metadados de colunas não coincidem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射的列列表与列元数据不一致。"
+          }
+        }
+      }
+    },
+    "The column map's column list and type list disagree.": {
+      "comment": "Failure reason when a column map's names and logical types have different lengths.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenliste und die Typliste der Spaltenzuordnung stimmen nicht überein."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La lista de columnas de la asignación de columnas y la lista de tipos no coinciden."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップの列リストと型リストが一致しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A lista de colunas do mapa de colunas e a lista de tipos não coincidem."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射的列列表与类型列表不一致。"
+          }
+        }
+      }
+    },
+    "The column map's result table identity is not a valid unsigned integer.": {
+      "comment": "Failure reason when a column map's tag identifying the row table is malformed.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabellenkennung der Spaltenzuordnung ist keine gültige vorzeichenlose Ganzzahl."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La identidad de la tabla de resultados de la asignación de columnas no es un entero sin signo válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップの結果テーブル ID は有効な符号なし整数ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A identidade da tabela de resultados do mapa de colunas não é um inteiro sem sinal válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射的结果表标识不是有效的无符号整数。"
+          }
+        }
+      }
+    },
+    "The column map's row database name is not a string.": {
+      "comment": "Failure reason when a column map's urlFastCache is not a string.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Zeilendatenbankname der Spaltenzuordnung ist kein Text."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El nombre de la base de datos de filas de la asignación de columnas no es una cadena."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列マップの行データベース名が文字列ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O nome do banco de dados de linhas do mapa de colunas não é uma string."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列映射的行数据库名称不是字符串。"
+          }
+        }
+      }
+    },
+    "The result column '%1$@' is declared as '%2$@' but its logical type %3$@ requires %4$@.": {
+      "comment": "Failure reason when a result column's declared SQLite type contradicts its logical MAD type; %1$@ column name, %2$@ actual declared type, %3$@ logical type, %4$@ accepted declared types.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnisspalte '%1$@' ist als '%2$@' deklariert, aber ihr logischer Typ %3$@ erfordert %4$@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna de resultado '%1$@' está declarada como '%2$@', pero su tipo lógico %3$@ requiere %4$@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果列 '%1$@' は '%2$@' として宣言されていますが、その論理型 %3$@ には %4$@ が必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna de resultado '%1$@' está declarada como '%2$@', mas seu tipo lógico %3$@ requer %4$@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果列 '%1$@' 声明为 '%2$@'，但其逻辑类型 %3$@ 需要 %4$@"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table.": {
+      "comment": "Failure reason when the expected result table name resolves to a view or other schema object; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表。"
+          }
+        }
+      }
+    },
+    "The result table '%1$@' has %2$lu columns but the column map expects %3$lu.": {
+      "comment": "Failure reason when the result table's column count disagrees with the column map; %1$@ table name, %2$@ actual count, %3$@ expected count.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle '%1$@' hat %2$lu Spalten, aber die Spaltenzuordnung erwartet %3$lu."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultados '%1$@' tiene %2$lu columnas, pero la asignación de columnas espera %3$lu."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル '%1$@' には %2$lu 列ありますが、列マップは %3$lu 列を想定しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultados '%1$@' tem %2$lu colunas, mas o mapa de colunas espera %3$lu."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表 '%1$@' 有 %2$lu 列，但列映射期望 %3$lu 列。"
+          }
+        }
+      }
+    },
+    "The result table identity could not be verified.": {
+      "comment": "Failure reason when the SQLite schema cannot be queried for the result table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Identität der Ergebnistabelle konnte nicht überprüft werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo verificar la identidad de la tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルの ID を検証できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível verificar a identidade da tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法验证结果表的标识。"
+          }
+        }
+      }
+    },
+    "The result table schema could not be read.": {
+      "comment": "Failure reason when the schema query cannot be allocated.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Schema der Ergebnistabelle konnte nicht gelesen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el esquema de la tabla de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルのスキーマを読み取れませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o esquema da tabela de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取结果表的架构。"
+          }
+        }
+      }
+    },
+    "The result table schema returned an invalid column name.": {
+      "comment": "Failure reason when a SQLite column name is not valid UTF-8.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Schema der Ergebnistabelle hat einen ungültigen Spaltennamen zurückgegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El esquema de la tabla de resultados devolvió un nombre de columna no válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルのスキーマが無効な列名を返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O esquema da tabela de resultados retornou um nome de coluna inválido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表架构返回了无效的列名。"
+          }
+        }
+      }
+    },
+    "The result table schema returned an invalid declared type.": {
+      "comment": "Failure reason when a SQLite column's declared type is not valid UTF-8.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Schema der Ergebnistabelle hat einen ungültigen deklarierten Typ zurückgegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El esquema de la tabla de resultados devolvió un tipo declarado no válido."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルのスキーマが無効な宣言型を返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O esquema da tabela de resultados retornou um tipo declarado inválido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表架构返回了无效的声明类型。"
+          }
+        }
+      }
+    },
+    "The result table schema returned an unreadable column name.": {
+      "comment": "Failure reason when SQLite cannot decode a column name from the schema.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Schema der Ergebnistabelle hat einen unlesbaren Spaltennamen zurückgegeben."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El esquema de la tabla de resultados devolvió un nombre de columna ilegible."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルのスキーマが読み取れない列名を返しました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O esquema da tabela de resultados retornou um nome de coluna ilegível."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表架构返回了无法读取的列名。"
+          }
+        }
+      }
+    },
+    "The result table's column %1$lu is '%2$@' but the column map expects '%3$@'.": {
+      "comment": "Failure reason when a result table column name or order disagrees with the column map; %1$@ position, %2$@ actual name, %3$@ expected name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spalte %1$lu der Ergebnistabelle ist '%2$@', aber die Spaltenzuordnung erwartet '%3$@'."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La columna %1$lu de la tabla de resultados es '%2$@', pero la asignación de columnas espera '%3$@'."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルの列 %1$lu は '%2$@' ですが、列マップは '%3$@' を想定しています。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A coluna %1$lu da tabela de resultados é '%2$@', mas o mapa de colunas espera '%3$@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表的第 %1$lu 列是 '%2$@'，但列映射期望 '%3$@'。"
+          }
+        }
+      }
+    },
+    "The saved result column metadata is invalid. Refresh the report to rebuild it.": {
+      "comment": "Error when a saved result's column map fails logical validation.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenmetadaten des gespeicherten Ergebnisses sind ungültig. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los metadatos de columna del resultado guardado no son válidos. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果の列メタデータが無効です。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os metadados de coluna do resultado salvo são inválidos. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存结果的列元数据无效。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The saved result's column metadata does not match the document definition. Refresh the report to rebuild it.": {
+      "comment": "Error when a published result column's scale or metadata disagrees with the document's declared schema.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenmetadaten des gespeicherten Ergebnisses entsprechen nicht der Dokumentdefinition. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los metadatos de columna del resultado guardado no coinciden con la definición del documento. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果の列メタデータがドキュメント定義と一致しません。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os metadados de coluna do resultado salvo não correspondem à definição do documento. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存结果的列元数据与文档定义不匹配。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The saved result's column structure does not match its column map. Refresh the report to rebuild it.": {
+      "comment": "Error when a published row database's table or columns disagree with the saved column map.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Spaltenstruktur des gespeicherten Ergebnisses entspricht nicht seiner Spaltenzuordnung. Aktualisieren Sie den Bericht, um es neu zu erstellen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La estructura de columnas del resultado guardado no coincide con su asignación de columnas. Actualice el informe para volver a generarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果の列構造が列マップと一致しません。再作成するにはレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A estrutura de colunas do resultado salvo não corresponde ao seu mapa de colunas. Atualize o relatório para recriá-lo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存结果的列结构与其列映射不匹配。请刷新报表以重新生成它。"
+          }
+        }
+      }
+    },
+    "The stored value's SQLite storage type does not match the result column's logical type.": {
+      "comment": "Failure reason when a stored cell's SQLite storage class contradicts the logical result column type.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der SQLite-Speichertyp des gespeicherten Werts entspricht nicht dem logischen Typ der Ergebnisspalte."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El tipo de almacenamiento de SQLite del valor guardado no coincide con el tipo lógico de la columna de resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された値の SQLite ストレージ型が結果列の論理型と一致しません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O tipo de armazenamento SQLite do valor salvo não corresponde ao tipo lógico da coluna de resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储值的 SQLite 存储类型与结果列的逻辑类型不匹配。"
+          }
+        }
+      }
+    },
+    "The result names node query %lld, but this document does not define that query.": {
+      "comment": "Failure reason when a published node generation maps to a query identifier absent from the document definition; %lld is the query identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnis nennt die Knotenabfrage %lld, aber dieses Dokument definiert diese Abfrage nicht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado nombra la consulta de nodo %lld, pero este documento no define esa consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果はノード クエリ %lld を指していますが、このドキュメントではそのクエリが定義されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado nomeia a consulta de nó %lld, mas este documento não define essa consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果指向节点查询 %lld，但此文档未定义该查询。"
+          }
+        }
+      }
+    },
+    "The result object '%1$@' is not an ordinary table (%2$@).": {
+      "comment": "Failure reason when the result table name resolves to another schema object kind; %1$@ table name, %2$@ kind.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%1$@' ist keine gewöhnliche Tabelle (%2$@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%1$@' no es una tabla ordinaria (%2$@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%1$@' は通常のテーブルではありません (%2$@)。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%1$@' não é uma tabela comum (%2$@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%1$@' 不是普通表（%2$@）。"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table: WITHOUT ROWID tables have no rowid identity.": {
+      "comment": "Failure reason when the result table is a WITHOUT ROWID table; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle: WITHOUT ROWID-Tabellen haben keine rowid-Identität."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria: las tablas WITHOUT ROWID no tienen identidad rowid."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。WITHOUT ROWID テーブルには rowid 識別子がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum: tabelas WITHOUT ROWID não têm identidade rowid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表：WITHOUT ROWID 表没有 rowid 标识。"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table: shadow tables are not supported.": {
+      "comment": "Failure reason when the result table name resolves to a virtual table shadow table; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle: Schattentabellen werden nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria: las tablas sombra no son compatibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。シャドウ テーブルはサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum: tabelas de sombra não são compatíveis."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表：不支持影子表。"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table: virtual tables are not supported.": {
+      "comment": "Failure reason when the result table name resolves to a virtual table; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle: virtuelle Tabellen werden nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria: las tablas virtuales no son compatibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。仮想テーブルはサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum: tabelas virtuais não são compatíveis."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表：不支持虚拟表。"
+          }
+        }
+      }
+    },
+    "The result table '%1$@' contains the %2$@ '%3$@'; generated and hidden columns are not part of the published result schema.": {
+      "comment": "Failure reason when a result table has a generated or hidden column; %1$@ table name, %2$@ column kind, %3$@ column name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle '%1$@' enthält die %2$@ '%3$@'; generierte und versteckte Spalten sind nicht Teil des veröffentlichten Ergebnisschemas."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultado '%1$@' contiene la %2$@ '%3$@'; las columnas generadas y ocultas no forman parte del esquema de resultado publicado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル '%1$@' に %2$@ '%3$@' が含まれています。生成列と非表示列は公開された結果スキーマの一部ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultado '%1$@' contém a %2$@ '%3$@'; colunas geradas e ocultas não fazem parte do esquema de resultado publicado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表 '%1$@' 包含 %2$@ '%3$@'；生成列和隐藏列不属于已发布的结果架构。"
+          }
+        }
+      }
+    },
+    "The result table '%1$@' defines an explicit column '%2$@' that shadows SQLite's rowid identity; MAD result tables must use the implicit rowid.": {
+      "comment": "Failure reason when a result table column shadows a SQLite rowid alias; %1$@ table name, %2$@ column name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle '%1$@' definiert eine explizite Spalte '%2$@', die SQLites rowid-Identität überdeckt; MAD-Ergebnistabellen müssen die implizite rowid verwenden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultado '%1$@' define una columna explícita '%2$@' que oculta la identidad rowid de SQLite; las tablas de resultado de MAD deben usar la rowid implícita."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル '%1$@' は SQLite の rowid 識別子を隠す明示的な列 '%2$@' を定義しています。MAD の結果テーブルは暗黙の rowid を使用する必要があります。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultado '%1$@' define uma coluna explícita '%2$@' que oculta a identidade rowid do SQLite; tabelas de resultado do MAD devem usar a rowid implícita."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表 '%1$@' 定义了显式列 '%2$@'，遮蔽了 SQLite 的 rowid 标识；MAD 结果表必须使用隐式 rowid。"
+          }
+        }
+      }
+    },
+    "The result table schema did not report column visibility.": {
+      "comment": "Failure reason when SQLite cannot report generated or hidden columns.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnistabellenschema hat die Spaltensichtbarkeit nicht gemeldet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El esquema de la tabla de resultado no informó la visibilidad de las columnas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル スキーマが列の可視性を報告しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O esquema da tabela de resultado não informou a visibilidade das colunas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表架构未报告列可见性。"
+          }
+        }
+      }
+    },
+    "generated stored column": {
+      "comment": "Failure reason when a result table contains a generated STORED column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "generierte gespeicherte Spalte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna almacenada generada"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成された保存列"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna armazenada gerada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成存储列"
+          }
+        }
+      }
+    },
+    "generated virtual column": {
+      "comment": "Failure reason when a result table contains a generated VIRTUAL column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "generierte virtuelle Spalte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna virtual generada"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成仮想列"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna virtual gerada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成虚拟列"
+          }
+        }
+      }
+    },
+    "hidden column": {
+      "comment": "Failure reason when a result table contains a hidden virtual-table column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "versteckte Spalte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna oculta"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非表示列"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna oculta"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏列"
+          }
+        }
+      }
+    },
+    "hidden column (flag %ld)": {
+      "comment": "Failure reason when a result table column reports an unknown hidden flag; %ld is the flag.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "versteckte Spalte (Flag %ld)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna oculta (indicador %ld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非表示列 (フラグ %ld)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna oculta (sinalizador %ld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏列（标志 %ld）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

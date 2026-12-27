@@ -1328,6 +1328,13 @@ static MADCLIOutcome *MADCLILayoutVerifyCommand(MADCLIContext *context, NSError 
 				return YES;
 			}
 			[document resetCache];
+			if (document.currentResult == nil) {
+				NSError *legacyError = MADCLIPublicationLoadError(document);
+				if (legacyError != nil) {
+					if (lockError) *lockError = legacyError;
+					return NO;
+				}
+			}
 			return YES;
 		});
 		if (!loaded) return MADCLIAuthoringFailure(loadError, @"E_GENERATION", @"read");

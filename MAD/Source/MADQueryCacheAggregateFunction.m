@@ -137,6 +137,8 @@ static NSError *MADAggregateFunctionError(NSString *description, NSString *reaso
 }
 
 - (MADDataType)resultDataType {
+	// COUNT returns an integer count regardless of the counted column's type.
+	if (self.functionType == MTAggregateFunctionTypeCount) return MADDataTypeInteger;
 	MADDataColumn *column = self.columns[self.columnKey];
 	return column != nil ? column.type : MADDataTypeUnknown;
 }

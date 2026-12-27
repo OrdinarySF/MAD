@@ -239,6 +239,11 @@ static void bulkInsertRows(NSArray <NSArray *> *rows, MADDataTableFast *table) {
 
 #pragma mark - MADDataTable (base class)
 
+static BOOL MADRegressionColumnMapLoads(NSDictionary *plist, NSError **error) {
+	MADDataTable *table = [[MADDataTable alloc] init];
+	return [table loadWithPlist:plist error:error];
+}
+
 static void testBaseTableInitDefaults(void) {
 	regressionSetUp();
 	MADDataTable *table = [[MADDataTable alloc] init];
@@ -1767,6 +1772,111 @@ static void testFastTableReadsAfterWritesComplete(void) {
 	regressionTearDown();
 }
 
+
+static void testColumnMapLogicalValidationRefusesMalformedMetadata(void) {
+	NSString *key = @"c1";
+	NSDictionary *column = @{
+		@"identifier": @"id", @"fieldName": @"id", @"caption": @"id",
+		@"type": @(MADDataTypeString), @"dataPercision": @0, @"nativeType": @1,
+	};
+	NSDictionary *valid = @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: column }, @"rowCounter": @0,
+	};
+	NSError *error = nil;
+	BOOL loaded = MADRegressionColumnMapLoads(valid, &error);
+	MAD_PASS(loaded, "valid column map loads: %s", [[error description] UTF8String]);
+	MAD_PASS(error == nil, "no error for a valid map");
+
+	// A minimal historical column map without the optional display/native fields
+	// remains readable.
+	NSDictionary *minimal = @{
+		@"name": @"", @"columnKeys": @[key],
+		@"columns": @{ key: @{ @"identifier": @"id", @"type": @(MADDataTypeString) } },
+		@"rowCounter": @0,
+	};
+	error = nil;
+	loaded = MADRegressionColumnMapLoads(minimal, &error);
+	MAD_PASS(loaded, "minimal legacy column map loads: %s", [[error description] UTF8String]);
+
+	NSMutableArray<NSArray *> *invalidMaps = [NSMutableArray array];
+	[invalidMaps addObject: @[@"missing column metadata", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{}, @"rowCounter": @0,
+	}]];
+	[invalidMaps addObject: @[@"duplicate identifier", @{
+		@"name": @"", @"columnKeys": @[@"c1", @"c2"], @"rowCounter": @0,
+		@"columns": @{
+			@"c1": column,
+			@"c2": @{ @"identifier": @"id", @"type": @(MADDataTypeString) },
+		},
+	}]];
+	NSMutableDictionary *unknownType = [column mutableCopy];
+	unknownType[@"type"] = @999;
+	[invalidMaps addObject: @[@"unknown logical type", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: unknownType }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *gapType = [column mutableCopy];
+	gapType[@"type"] = @4;
+	[invalidMaps addObject: @[@"unused logical type value", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: gapType }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *negativeScale = [column mutableCopy];
+	negativeScale[@"type"] = @(MADDataTypeDecimal);
+	negativeScale[@"dataPercision"] = @(-1);
+	[invalidMaps addObject: @[@"negative decimal scale", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: negativeScale }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *wideScale = [column mutableCopy];
+	wideScale[@"type"] = @(MADDataTypeDecimal);
+	wideScale[@"dataPercision"] = @39;
+	[invalidMaps addObject: @[@"decimal scale beyond 38", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: wideScale }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *boolScale = [column mutableCopy];
+	boolScale[@"type"] = @(MADDataTypeDecimal);
+	boolScale[@"dataPercision"] = @YES;
+	[invalidMaps addObject: @[@"boolean scale", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: boolScale }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *floatScale = [column mutableCopy];
+	floatScale[@"dataPercision"] = @1.5;
+	[invalidMaps addObject: @[@"fractional scale", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: floatScale }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *stringNative = [column mutableCopy];
+	stringNative[@"nativeType"] = @"INTEGER";
+	[invalidMaps addObject: @[@"non-integer native type", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: stringNative }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *nonStringField = [column mutableCopy];
+	nonStringField[@"fieldName"] = @7;
+	[invalidMaps addObject: @[@"non-string field name", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: nonStringField }, @"rowCounter": @0,
+	}]];
+	[invalidMaps addObject: @[@"extra column metadata", @{
+		@"name": @"", @"columnKeys": @[key], @"rowCounter": @0,
+		@"columns": @{ key: column, @"cExtra": column },
+	}]];
+	[invalidMaps addObject: @[@"non-string column key", @{
+		@"name": @"", @"columnKeys": @[@7], @"columns": @{ @7: column }, @"rowCounter": @0,
+	}]];
+	[invalidMaps addObject: @[@"duplicate column key", @{
+		@"name": @"", @"columnKeys": @[key, key], @"columns": @{ key: column }, @"rowCounter": @0,
+	}]];
+	NSMutableDictionary *emptyIdentifier = [column mutableCopy];
+	emptyIdentifier[@"identifier"] = @"";
+	[invalidMaps addObject: @[@"empty identifier", @{
+		@"name": @"", @"columnKeys": @[key], @"columns": @{ key: emptyIdentifier }, @"rowCounter": @0,
+	}]];
+
+	for (NSArray *invalid in invalidMaps) {
+		error = nil;
+		loaded = MADRegressionColumnMapLoads(invalid[1], &error);
+		MAD_PASS(!loaded, "invalid column map refused: %s", [[invalid[0] description] UTF8String]);
+		MAD_PASS(error != nil && [error.domain isEqualToString:MADDataTableErrorDomain] && error.code == -8,
+				 "refusal carries the logical-map error: %s", [[invalid[0] description] UTF8String]);
+	}
+}
+
 MAD_TEST_MAIN("MADDataTableRegressionTests",
 	MAD_TEST(testBaseTableInitDefaults),
 	MAD_TEST(testBaseTableInitWithIdSetsTag),
@@ -1845,4 +1955,5 @@ MAD_TEST_MAIN("MADDataTableRegressionTests",
 	MAD_TEST(testFastTableConcurrentEnumeratorsAreIndependent),
 	MAD_TEST(testFastTableSerializedConcurrentWritesLoseNoRows),
 	MAD_TEST(testFastTableConcurrentWritersLoseNoRows),
-	MAD_TEST(testFastTableReadsAfterWritesComplete));
+	MAD_TEST(testFastTableReadsAfterWritesComplete),
+			  MAD_TEST(testColumnMapLogicalValidationRefusesMalformedMetadata));

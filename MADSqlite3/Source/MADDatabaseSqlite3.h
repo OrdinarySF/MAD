@@ -31,6 +31,9 @@ typedef NS_ENUM(NSInteger, MADDatabaseSqlite3ErrorCode) {
 	MADDatabaseSqlite3ErrorRowDatabaseInvalid = 4787,
 	/// The published recorded row count disagrees with the database's observed count.
 	MADDatabaseSqlite3ErrorRowCountMismatch = 4788,
+	/// The row database's table structure (expected table, columns, order or
+	/// declared types) disagrees with the column map's logical schema.
+	MADDatabaseSqlite3ErrorRowSchemaMismatch = 4789,
 };
 
 @class MADDatabaseDataBinding;
@@ -120,6 +123,20 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg);
 + (BOOL)verifyRowDatabaseFileIntegrity:(void *)databaseHandle
 								   url:(NSURL *)fileURL
 								 error:(NSError * _Nullable __autoreleasing *)error;
+
+/// Inspects the SQLite table `tableName` (the result table) without scanning
+/// rows: the expected result table must exist, declare exactly `columnNames` in
+/// that order, and give each column a declared type compatible with its logical
+/// MAD type (`logicalColumnTypes`, boxed MADDataType values in the same order).
+/// Historical canonical declarations for a logical type (for example a Decimal
+/// column stored as NUMERIC by older builds) remain accepted; a declaration
+/// that contradicts the logical type is refused.  Reported errors carry schema
+/// names only, never stored row values.
++ (BOOL)verifyResultTableSchema:(void *)databaseHandle
+					  tableName:(NSString *)tableName
+					columnNames:(NSArray<NSString *> *)columnNames
+			 logicalColumnTypes:(NSArray<NSNumber *> *)logicalColumnTypes
+						  error:(NSError * _Nullable __autoreleasing *)error;
 + (MADResult *)databaseResultValueCast: (void * /* sqlite3_stmt * */)statement
 					   forColumnNumber: (int)columnCounter
 							  withType: (MADDataType)type;

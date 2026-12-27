@@ -154,6 +154,9 @@ typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSSt
 /// reviewed publication without touching the latest one.
 - (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
 												 error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+									 queryIdentifier:(int64_t)queryIdentifier
+												 error:(NSError * _Nullable __autoreleasing *)error;
 
 /// Makes `result` the document's current generation for a pinned read.  The
 /// root replaces `currentResult`; a non-root node is installed in
@@ -162,6 +165,10 @@ typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSSt
    forQueryIdentifier:(int64_t)queryIdentifier
 			   isRoot:(BOOL)isRoot
 				error:(NSError * _Nullable __autoreleasing *)error;
+
+/// The offline cache read's diagnostic when a legacy/session cache load was
+/// refused (nil for a missing cache or a healthy load).  Mirrors MADocument.
+@property (readonly, nonatomic, strong, nullable) NSError *publicationLoadError;
 
 @end
 

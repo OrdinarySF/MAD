@@ -822,7 +822,7 @@ static NSDictionary *MADCLIGenerationObject(MADDataResult *result) {
 	return object;
 }
 
-static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document, NSError *diagnosticError) {
+static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document, NSError *diagnosticError, NSString *structure) {
 	MADDataResult *result = document.currentResult;
 	NSString *path = document.urlDataTableCache.path;
 	if (result == nil) {
@@ -830,11 +830,14 @@ static NSDictionary *MADCLICacheObject(id <MADDocumentDataProtocol> document, NS
 		if (diagnosticError != nil) {
 			object[@"detail"] = MADCLIErrorText(diagnosticError) ?: @"";
 		}
+		NSString *state = structure.length > 0 ? structure : (diagnosticError != nil ? @"invalid" : @"none");
+		object[@"verification"] = MADCLIVerificationObject(state, NO);
 		return object;
 	}
 	NSMutableDictionary *object = [MADCLIGenerationObject(result) mutableCopy];
 	object[@"available"] = @YES;
 	object[@"path"] = path ?: [NSNull null];
+	object[@"verification"] = MADCLIVerificationObject(structure.length > 0 ? structure : @"legacy", NO);
 	return object;
 }
 
@@ -1699,7 +1702,7 @@ static NSDictionary *MADCLIResultJSONShellObject(NSArray<MADQueryColumn *> *colu
 	return object;
 }
 
-static NSDictionary *MADCLIResultSummaryObject(MADQueryResult *result, RptqQuery *query) {
+static NSDictionary *MADCLIResultSummaryObject(MADQueryResult *result, RptqQuery *query, NSString *structure) {
 	NSMutableArray<NSDictionary *> *columns = [NSMutableArray arrayWithCapacity: result.columns.count];
 	for (MADQueryColumn *column in result.columns) {
 		[columns addObject: @{
@@ -1716,6 +1719,7 @@ static NSDictionary *MADCLIResultSummaryObject(MADQueryResult *result, RptqQuery
 		@"rowCount": @(result.rowCount),
 		@"columns": columns,
 		@"summary": @YES,
+		@"verification": MADCLIVerificationObject(structure, NO),
 	};
 }
 
@@ -2092,6 +2096,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		}
 
 		__block NSError *cacheDiagnosticError = nil;
+		__block NSString *cacheStructure = @"none";
 		MADCLIGenerationPins *inspectPins = nil;
 		if (MADCLIDocumentIsHeadless(document)) {
 			inspectPins = [[MADCLIGenerationPins alloc] init];
@@ -2105,10 +2110,12 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 					NSArray<MADQLParameterDeclaration *> *declarations = nil;
 					NSError *declarationError = nil;
 					if (!MADPublicationParameterDeclarationsForDocument(document, &declarations, NULL, &declarationError)) {
+						cacheStructure = @"unavailable";
 						cacheDiagnosticError = declarationError;
 						return YES;
 					}
 					if (declarations.count > 0) {
+						cacheStructure = @"unavailable";
 						cacheDiagnosticError = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
 							@"The cache is parameterized; read it with mad result or mad export using --param and --params.",
 							@"inspect", nil, nil);
@@ -2116,6 +2123,7 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 					}
 					NSString *generation = manifest[@"generation"];
 					if (![generation isKindOfClass: [NSString class]]) {
+						cacheStructure = @"invalid";
 						cacheDiagnosticError = receiptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 							@"The generation receipt has no valid generation token.", @"inspect", nil, nil);
 						return YES;
@@ -2124,18 +2132,34 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 					if (![inspectPins pinGeneration: generation inCacheDirectory: cacheDirectory
 									   alreadyLocked: YES error: &installError] ||
 						!MADCLIInstallGeneration(document, manifest, generation, &installError)) {
+						cacheStructure = @"invalid";
 						cacheDiagnosticError = installError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 							@"The published generation could not be installed.", @"inspect", nil, nil);
+					} else {
+						cacheStructure = @"verified";
 					}
 				} else if (state == MADCLIReceiptStateInvalid) {
+					cacheStructure = @"invalid";
 					cacheDiagnosticError = receiptError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 						@"The modern cache receipt is invalid; refresh the document.", @"inspect", nil, nil);
 				} else {
 					MADCLILoadPublishedCacheIfNeeded(document);
+					if (document.currentResult != nil) {
+						cacheStructure = @"legacy";
+					} else {
+						NSError *legacyError = MADCLIPublicationLoadError(document);
+						if (legacyError != nil) {
+							cacheStructure = @"invalid";
+							cacheDiagnosticError = legacyError;
+						} else {
+							cacheStructure = @"none";
+						}
+					}
 				}
 				return YES;
 			});
 			if (!read) {
+				cacheStructure = @"invalid";
 				cacheDiagnosticError = lockError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 					@"The cache publication could not be read safely.", @"inspect", nil, nil);
 			}
@@ -2143,8 +2167,17 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 			// result: the stable map must not present it as an available cache.
 		} else {
 			MADCLILoadPublishedCacheIfNeeded(document);
+			if (document.currentResult != nil) {
+				cacheStructure = @"legacy";
+			} else {
+				NSError *legacyError = MADCLIPublicationLoadError(document);
+				if (legacyError != nil) {
+					cacheStructure = @"invalid";
+					cacheDiagnosticError = legacyError;
+				}
+			}
 		}
-		cacheObject = MADCLICacheObject(document, cacheDiagnosticError);
+		cacheObject = MADCLICacheObject(document, cacheDiagnosticError, cacheStructure);
 
 		NSMutableDictionary *graph = [NSMutableDictionary dictionary];
 		graph[@"type"] = composed ? @"composed" : @"standard";
@@ -3099,6 +3132,13 @@ static BOOL MADCLILoadCurrentReceipt(id <MADDocumentDataProtocol> document,
 			return YES;
 		}
 		MADCLILoadPublishedCacheIfNeeded(document);
+		if (document.currentResult == nil) {
+			NSError *legacyError = MADCLIPublicationLoadError(document);
+			if (legacyError != nil) {
+				if (lockError) *lockError = legacyError;
+				return NO;
+			}
+		}
 		NSString *installed = document.currentResult.identifier;
 		if (installed.length > 0) {
 			if (![pins pinGeneration: installed inCacheDirectory: cacheDirectory alreadyLocked: YES error: lockError]) return NO;
@@ -3201,18 +3241,21 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 	}
 	MADCLIGenerationPins *pins = [[MADCLIGenerationPins alloc] init];
 
+	NSString *publicationStructure = @"legacy";
 	BOOL hasGeneration = [context.options hasOptionNamed: @"generation"];
 	if (hasGeneration) {
 		NSError *pinError = nil;
 		if (!MADCLIApplyGenerationPin(context, document, model, node, parameterValues, pins, &pinError)) {
 			return MADCLIOutcomeForFailure(pinError, @"E_GENERATION", @"read");
 		}
+		publicationStructure = @"verified";
 	} else {
 		NSDictionary *manifest = nil;
 		NSError *receiptError = nil;
 		if (!MADCLILoadCurrentReceipt(document, parameterValues, &manifest, pins, &receiptError)) {
 			return MADCLIOutcomeForFailure(receiptError, @"E_GENERATION", @"read");
 		}
+		publicationStructure = manifest != nil ? @"verified" : @"legacy";
 		// A node's in-memory result does not survive a reopen; the receipt's
 		// node generation is what makes `result --query N` work offline.
 		if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
@@ -3291,7 +3334,7 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			if (selected == nil) return MADCLIUsageFailure(MADCLIErrorText(columnError));
 			displayed = MADCLIMetadataResult(selected, metadata.rowCount, NO, metadata.generation);
 		}
-		NSDictionary *summaryObject = MADCLIResultSummaryObject(displayed, node);
+		NSDictionary *summaryObject = MADCLIResultSummaryObject(displayed, node, publicationStructure);
 
 		NSString *outOption = [context.options stringForOptionNamed: @"out"];
 		NSString *resolvedOut = outOption.length > 0 ? [context resolvePath: outOption] : nil;

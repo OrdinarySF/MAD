@@ -148,8 +148,16 @@ typedef NS_ENUM(NSInteger, MADDocumentPublicationLoadState) {
 - (void)clearInstalledResult;
 
 /// Loads a retained generation's column map into a fresh table and returns its
-/// result.  No source is contacted.
+/// result, validating it against the root query's declared schema.  No source is
+/// contacted.
 - (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+												 error:(NSError * _Nullable * _Nullable)error;
+
+/// Loads a retained generation's column map for a specific root (0) or node query
+/// identifier, validating result metadata against that query's declared schema.
+/// No source is contacted.
+- (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+									 queryIdentifier:(int64_t)queryIdentifier
 												 error:(NSError * _Nullable * _Nullable)error;
 
 /// Installs a loaded result as the root or a node result.

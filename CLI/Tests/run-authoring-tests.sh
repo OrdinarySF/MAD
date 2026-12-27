@@ -2880,6 +2880,13 @@ else
 	fail result-integrity-r10a "$(tail -20 "${WORK}/result-integrity-r10a.out" | tr '\n' ' ')"
 fi
 
+# ------------------------------------------- R1.0B result schema integrity ---
+if python3 -I "${SCRIPT_DIR}/run-result-integrity-r10b-tests.py" --mad "${MAD}" >"${WORK}/result-integrity-r10b.out" 2>&1; then
+	pass result-integrity-r10b
+else
+	fail result-integrity-r10b "$(tail -20 "${WORK}/result-integrity-r10b.out" | tr '\n' ' ')"
+fi
+
 # ------------------------------------------- Stage 3E.3B.1 aggregates -------
 if python3 -I "${SCRIPT_DIR}/run-aggregate-render-tests.py" --mad "${MAD}" >"${WORK}/aggregate-render-3e3b1.out" 2>&1; then
 	pass aggregate-render-3e3b1

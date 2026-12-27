@@ -26,7 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol MADDocumentDataProtocol;
 
-@class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery;
+@class MADDataResult, MADDataTableFast, RptqDatabase, RptqQuery, RptqDatabaseSchemaField;
 
 /// A forward-only reader over one slice of a source's rows.  Each call returns
 /// one row keyed by column key, or nil at the end (no error) or on a read
@@ -57,6 +57,19 @@ NS_ASSUME_NONNULL_BEGIN
 /// result (it has not been refreshed).  Shared so the data exporters and the render
 /// exporters refuse an unrefreshed node the same way.
 + (NSError *)errorForUnrefreshedNode:(RptqQuery *)query;
+
+/// Declared schema fields for one query's published projection, keyed by the
+/// logical result column identifiers that query writes.  `queryIdentifier` 0
+/// selects the report's root query (the composed root, or an ordinary report's
+/// single query); a positive identifier selects that query node.  Only the
+/// requested query's own columns are considered, so identical source aliases in
+/// independent composition nodes do not hide each other's declaration.  Returns
+/// nil when the document defines no query for that identity; a field whose
+/// identifier cannot be resolved by this build is simply absent rather than
+/// guessed.  Used to cross-check publication metadata against the definition.
++ (nullable NSDictionary<NSString *, RptqDatabaseSchemaField *> *)
+	declaredSchemaFieldsForQueryIdentifier:(int64_t)queryIdentifier
+								 document:(id <MADDocumentDataProtocol>)document;
 
 @property (readonly, nonatomic, strong) id <MADDocumentDataProtocol> document;
 
