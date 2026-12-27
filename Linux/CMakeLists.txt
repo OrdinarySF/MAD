@@ -188,6 +188,7 @@ mad_add_framework(madfoundation MADFOUNDATION_SOURCES
 	MADOperationConditionResultTests
 	MADDataColumnTests
 	MADCredentialTests
+	MADStreamingSHA256Tests
 	BDHostTests
 	MADApplicationTests
 	MADBlockObserverTests
@@ -248,6 +249,14 @@ if (MAD_WITH_LIBSECRET)
 else()
 	message(STATUS "MAD_WITH_LIBSECRET=OFF: building without the Linux Secret Service credential provider")
 endif()
+
+# MADStreamingSHA256 uses the OpenSSL EVP SHA-256 implementation the image
+# already builds (Linux/lib/libraries.sh; static into /usr/local) and the
+# drivers already link; no new third-party dependency is introduced.  The
+# compile definition is private to the framework; other builds without it use
+# the portable MADSHA256 backend.
+target_compile_definitions(madfoundation PRIVATE MAD_HAVE_OPENSSL_EVP=1)
+target_link_libraries(madfoundation PUBLIC ${OPENSSL_CRYPTO_LIBRARY})
 
 # MADFileManager sits on MADFoundation (MADURLFactory, madlog), as it does on
 # Apple; the framework's tests reach MADFoundation's objects through this link.

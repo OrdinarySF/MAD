@@ -1408,7 +1408,7 @@ $testNames = @(
 	"MADBlockOperationTests", "MADGroupOperationTests", "MADOperationQueueTests",
 	"MADNotificationProgressTests", "MADExclusivityControllerTests", "MADOperationTests",
 	"MADOperationConditionTests", "MADOperationConditionResultTests", "MADDataColumnTests",
-	"MADCredentialTests", "BDHostTests", "MADApplicationTests", "MADBlockObserverTests",
+	"MADCredentialTests", "MADStreamingSHA256Tests", "BDHostTests", "MADApplicationTests", "MADBlockObserverTests",
 	"MADDataTableBaseTests", "MADDataTableVirtualTests", "MADOperationBooleanAndTests",
 	"MADURLFactoryTests", "NSOperationAdvancedTests", "madlibTests",
 	# MADSqlite3
