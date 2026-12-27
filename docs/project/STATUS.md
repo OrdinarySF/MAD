@@ -170,8 +170,9 @@ cooperative cancellation/test synchronization).
 ## Candidates for upcoming work
 
 - **BUG-083 owner-private managed result storage (in review on branch
-  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`
-  and `daf936e4b` for the independent-review correction, not merged).**
+  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`,
+  `daf936e4b` for the independent-review correction and `261b3829d` for the
+  final targeted reconciliation, not merged).**
   Implements the approved filesystem privacy portion of ADR-0004/DESIGN-017
   without receipt v3 or execution-context binding: a shared
   `MADPrivateStorage` boundary enforces owner-only modes/Apple ACL checks and

@@ -133,8 +133,9 @@ and `TODO.md` is never edited by agents.
 ### Candidates
 
 - **BUG-083 owner-private managed result storage (in review on
-  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`
-  and `daf936e4b` for the independent-review correction, not merged).**
+  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`,
+  `daf936e4b` for the independent-review correction and `261b3829d` for the
+  final targeted reconciliation, not merged).**
   Implements the approved filesystem privacy boundary only: owner-private
   managed cache namespaces and artifacts on Apple/Linux/Windows, safe tightening
   of recognizable existing MAD namespaces, refusal of protected/unsafe/shared/
@@ -156,7 +157,7 @@ and `TODO.md` is never edited by agents.
   (documentation/fixture-only); `BUG-083` owner-private managed result storage
   implemented in review on `fix/bug083-private-result-storage` (filesystem
   ownership only; no receipt v3 or execution-context binding; independent-review
-  correction commit `daf936e4b`); R1.0D
+  correction commits `daf936e4b`, `261b3829d`); R1.0D
   publication content integrity implementation (`BUG-073`, `BUG-079`,
   `BUG-080`, `BUG-084`) with the D1 digest component independent and required
   readers/

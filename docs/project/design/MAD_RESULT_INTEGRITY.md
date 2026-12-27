@@ -992,43 +992,69 @@ fixed-bug record is in [`../registers/BUGS_FIXED.md`](../registers/BUGS_FIXED.md
 
 The independent Engineering Director review of `54537b0f6`/`20e9e1c03`
 identified six implementation concerns. The correction on the same branch
-(`fix/bug083-private-result-storage`, code/tests commit `daf936e4b`, pending
-independent re-review) refines the filesystem contract above without changing
-its scope, format or ownership direction:
+(`fix/bug083-private-result-storage`, code/tests commit `daf936e4b`) and the
+final targeted reconciliation after review of `ff3370b0e` (code/tests commit
+`261b3829d`, pending independent re-review) refine the filesystem contract
+above without changing its scope, format or ownership direction:
 
 - **Active SQLite database lifetime and advisory locks.** On POSIX/Apple,
   SQLite advisory locks are process-associated and can be silently released by
   closing any independent descriptor for the database file (or, in WAL mode,
   its `-shm` sidecar). An in-process active-database registry
-  (`+registerActiveDatabaseAtURL:` / `+unregisterActiveDatabaseAtURL:`, paired
-  with `MADDatabaseSqlite3` open/close and SQLite backup paths) now coordinates
-  every storage helper: validation of an active file is metadata-only and
-  never opens it; permission repair of an active file or active sidecar is
-  refused with `MADPrivateStorageErrorDatabaseInUse`; plain-file copy and
-  atomic write refuse active destinations/sources; SQLite online backup
-  (`MADDatabaseSqlite3 +copyDatabaseAtURL:toURL:durable:error:`) is the
-  supported database copy path. This avoids silently invalidating another
-  active `MADDatabaseSqlite3` connection's transaction locks and does not add
-  global serialization or change journal/locking semantics. SQLite-created
-  sidecars (`-journal`, `-wal`, `-shm`) may carry ambient `0644` modes while
-  the connection is active; the owner-private `0700` namespace directory
-  protects effective access, active repair is refused rather than tightening a
-  sidecar independently, and a closed namespace can be repaired later. D2
-  content-hash verification must retain this constraint: it must not open and
-  close an active SQLite database (or sidecar) independently; it must use an
-  active registered connection/snapshot or wait for legitimate close.
-  Permanent regressions cover DELETE/TRUNCATE/PERSIST/WAL write transactions
-  and DELETE/WAL read transactions through actual production helpers, a
-  SQLite online backup, and a competing process which must remain blocked
-  until the holder commits/rolls back and closes (Linux fork regression,
-  Windows process regression, Apple in-process regression; the iOS simulator
-  process model does not provide `fork`, and host macOS probe evidence is
-  retained in the private review).
+  (`+registerActiveDatabaseAtURL:` / `+unregisterActiveDatabaseAtURL:`) now
+  coordinates every storage helper: validation of an active file is
+  metadata-only and never opens it; permission repair of an active file or
+  active sidecar is refused with `MADPrivateStorageErrorDatabaseInUse`;
+  plain-file copy and atomic write refuse active destinations/sources; SQLite
+  online backup (`MADDatabaseSqlite3 +copyDatabaseAtURL:toURL:durable:error:`)
+  is the supported database copy path. The registration follows the actual
+  SQLite connection lifetime: open registers before `sqlite3_open_v2` and
+  transfers the active token to a private connection-attached function whose
+  `xDestroy` callback unregisters only when SQLite actually destroys the
+  handle (including after deferred `sqlite3_close_v2`). `sqlite3_close()` is
+  attempted first so `SQLITE_BUSY` is handled explicitly; outstanding
+  statements, BLOB handles or backups keep both locks and registration until
+  the external owner releases them. Only statements owned by
+  `MADDatabaseSqlite3` are finalized; unrelated statements are never finalized.
+  A failed close retains the handle for retry instead of overwriting or losing
+  ownership, and the direct own-connection checkpoint/copy paths fully
+  finalize their private handles before releasing registration. This avoids
+  silently invalidating another active `MADDatabaseSqlite3` connection's
+  transaction locks and does not add global serialization or change
+  journal/locking semantics. SQLite-created sidecars (`-journal`, `-wal`,
+  `-shm`) may carry ambient `0644` modes while the connection is active; the
+  owner-private `0700` namespace directory protects effective access, active
+  repair is refused rather than tightening a sidecar independently, and a
+  closed namespace can be repaired later. D2 content-hash verification must
+  retain this constraint: it must not open and close an active SQLite database
+  (or sidecar) independently; it must use an active registered
+  connection/snapshot or wait for legitimate close. Permanent regressions cover
+  DELETE/TRUNCATE/PERSIST/WAL write transactions and DELETE/WAL read
+  transactions through actual production helpers, a SQLite online backup, and
+  a competing process which must remain blocked until the holder
+  commits/rolls back and closes or until an externally owned stepped statement
+  is finalized (Linux fork regression, Windows real spawned-process
+  regression including outstanding-statement protection, Apple in-process
+  regression plus a native macOS `/usr/bin/sqlite3` competing-process
+  regression; the iOS simulator process model does not provide `fork`, and
+  host macOS probe evidence is retained in the private review). Additional
+  lifetime regressions cover failed initialization cleanup, ordinary and
+  repeated closure, multiple simultaneous connections, wrapper-dealloc bulk
+  statement cleanup and subsequent legitimate private-storage operations.
 - **Failed reopen/transition state.** `MADDataTableFast` detaches previous
   connections before transition, records the first reopen/load failure in
   `storageError` even when `error:NULL`, leaves both connection slots nil, and
   refuses subsequent reads/writes/reset/bulk operations; it never reads,
   drops, vacuums or inserts through a previous database under a new identity.
+  The four convenience enumerators
+  (`enumeratorForAllObjectsSortedRowIdOnly`, `enumeratorForKeyObjectsSorted`,
+  `enumeratorForAllObjectsSorted`, `enumeratorForRowIds:`) and ordinary/slice
+  enumeration check `storageError` before constructing any connection from a
+  possibly stale `urlFastCache`; a failed table returns an error-carrying empty
+  enumerator (or nil plus the copied error for the explicit error-pointer
+  slice contract) and never reopens or mutates the prior database, including
+  when a map/plist load fails before replacing the previous URL. Successful
+  explicit recovery clears the failure and enumerates only the new location.
   `MADArrayCaching` records legacy and layout reopen/prepare/open failures as
   first-class `bulkInsertError` state, resets legacy/layout runtime state to
   `Unknown` on failure, finalizes partially prepared statements, and rejects
