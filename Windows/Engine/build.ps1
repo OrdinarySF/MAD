@@ -1451,7 +1451,7 @@ $testNames = @(
 	"MADPageOptionsTests", "MADQueryCacheAggregateFunctionTests", "MADQueryDefinitionTests",
 	"MADQLTests",
 	"MADQLDocumentPersistenceTests",
-	"MADPublicationIntegrityTests",
+	"MADPublicationIntegrityTests", "MADReceiptV3Tests",
 	"MADSQLParserTests", "MADSQLQueryCompilerTests",
 	"MADQueryPredicateTests", "MADQuerySampleDataTests", "MADQuerySelectExpressionTests",
 	"MADQueryTestTests", "MADQueryFullTests", "MADQueryMaxFieldLengthTests",

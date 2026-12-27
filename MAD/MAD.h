@@ -183,6 +183,8 @@ FOUNDATION_EXPORT const unsigned char MADVersionString[];
 #import <MAD/MADPrintPageRendererDataSource.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADQueryLinkType.h>
+#import <MAD/MADReceiptV3.h>
+#import <MAD/MADReceiptV3JSON.h>
 #import <MAD/MADReportExporting.h>
 #import <MAD/MADReportExporterCSV.h>
 #import <MAD/MADReportExporterJSON.h>

@@ -1,6 +1,6 @@
 # Copyright © 2012-2026 Michael Thomason. SPDX-License-Identifier: MIT
 
-# The MAD subset the Linux build compiles (docs/developers/build/linux.md §9): 188 of the 214
+# The MAD subset the Linux build compiles (docs/developers/build/linux.md §9): 191 of the 217
 # implementation files under MAD/Source -- the data, model, store, query and
 # archive side, and since Phase E the render half (the formatter, the page walk,
 # the element family and the shared render reads).  The 26 that stay on Apple
@@ -57,6 +57,9 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADDocumentExecution.m"
 	"${SOURCE_DIR}/MADPublication.m"
 	"${SOURCE_DIR}/MADPublicationReceipt.m"
+	"${SOURCE_DIR}/MADReceiptV3.m"
+	"${SOURCE_DIR}/MADReceiptV3JSON.m"
+	"${SOURCE_DIR}/MADReceiptV3Validation.m"
 	"${SOURCE_DIR}/MADDocumentRecoveryStore.m"
 	"${SOURCE_DIR}/MADHeadlessDocument.m"
 	"${SOURCE_DIR}/MADDatabase+Constructor.m"
