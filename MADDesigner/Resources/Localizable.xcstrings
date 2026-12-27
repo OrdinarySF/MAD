@@ -58462,6 +58462,438 @@
           }
         }
       }
+    },
+    "The result names node query %lld, but this document does not define that query.": {
+      "comment": "Failure reason when a published node generation maps to a query identifier absent from the document definition; %lld is the query identifier.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnis nennt die Knotenabfrage %lld, aber dieses Dokument definiert diese Abfrage nicht."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado nombra la consulta de nodo %lld, pero este documento no define esa consulta."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果はノード クエリ %lld を指していますが、このドキュメントではそのクエリが定義されていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado nomeia a consulta de nó %lld, mas este documento não define essa consulta."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果指向节点查询 %lld，但此文档未定义该查询。"
+          }
+        }
+      }
+    },
+    "The result object '%1$@' is not an ordinary table (%2$@).": {
+      "comment": "Failure reason when the result table name resolves to another schema object kind; %1$@ table name, %2$@ kind.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%1$@' ist keine gewöhnliche Tabelle (%2$@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%1$@' no es una tabla ordinaria (%2$@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%1$@' は通常のテーブルではありません (%2$@)。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%1$@' não é uma tabela comum (%2$@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%1$@' 不是普通表（%2$@）。"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table: WITHOUT ROWID tables have no rowid identity.": {
+      "comment": "Failure reason when the result table is a WITHOUT ROWID table; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle: WITHOUT ROWID-Tabellen haben keine rowid-Identität."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria: las tablas WITHOUT ROWID no tienen identidad rowid."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。WITHOUT ROWID テーブルには rowid 識別子がありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum: tabelas WITHOUT ROWID não têm identidade rowid."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表：WITHOUT ROWID 表没有 rowid 标识。"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table: shadow tables are not supported.": {
+      "comment": "Failure reason when the result table name resolves to a virtual table shadow table; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle: Schattentabellen werden nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria: las tablas sombra no son compatibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。シャドウ テーブルはサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum: tabelas de sombra não são compatíveis."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表：不支持影子表。"
+          }
+        }
+      }
+    },
+    "The result object '%@' is not an ordinary table: virtual tables are not supported.": {
+      "comment": "Failure reason when the result table name resolves to a virtual table; %@ is the table name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnisobjekt '%@' ist keine gewöhnliche Tabelle: virtuelle Tabellen werden nicht unterstützt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El objeto de resultado '%@' no es una tabla ordinaria: las tablas virtuales no son compatibles."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果オブジェクト '%@' は通常のテーブルではありません。仮想テーブルはサポートされていません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O objeto de resultado '%@' não é uma tabela comum: tabelas virtuais não são compatíveis."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果对象 '%@' 不是普通表：不支持虚拟表。"
+          }
+        }
+      }
+    },
+    "The result table '%1$@' contains the %2$@ '%3$@'; generated and hidden columns are not part of the published result schema.": {
+      "comment": "Failure reason when a result table has a generated or hidden column; %1$@ table name, %2$@ column kind, %3$@ column name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle '%1$@' enthält die %2$@ '%3$@'; generierte und versteckte Spalten sind nicht Teil des veröffentlichten Ergebnisschemas."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultado '%1$@' contiene la %2$@ '%3$@'; las columnas generadas y ocultas no forman parte del esquema de resultado publicado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル '%1$@' に %2$@ '%3$@' が含まれています。生成列と非表示列は公開された結果スキーマの一部ではありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultado '%1$@' contém a %2$@ '%3$@'; colunas geradas e ocultas não fazem parte do esquema de resultado publicado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表 '%1$@' 包含 %2$@ '%3$@'；生成列和隐藏列不属于已发布的结果架构。"
+          }
+        }
+      }
+    },
+    "The result table '%1$@' defines an explicit column '%2$@' that shadows SQLite's rowid identity; MAD result tables must use the implicit rowid.": {
+      "comment": "Failure reason when a result table column shadows a SQLite rowid alias; %1$@ table name, %2$@ column name.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle '%1$@' definiert eine explizite Spalte '%2$@', die SQLites rowid-Identität überdeckt; MAD-Ergebnistabellen müssen die implizite rowid verwenden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultado '%1$@' define una columna explícita '%2$@' que oculta la identidad rowid de SQLite; las tablas de resultado de MAD deben usar la rowid implícita."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル '%1$@' は SQLite の rowid 識別子を隠す明示的な列 '%2$@' を定義しています。MAD の結果テーブルは暗黙の rowid を使用する必要があります。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultado '%1$@' define uma coluna explícita '%2$@' que oculta a identidade rowid do SQLite; tabelas de resultado do MAD devem usar a rowid implícita."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表 '%1$@' 定义了显式列 '%2$@'，遮蔽了 SQLite 的 rowid 标识；MAD 结果表必须使用隐式 rowid。"
+          }
+        }
+      }
+    },
+    "The result table schema did not report column visibility.": {
+      "comment": "Failure reason when SQLite cannot report generated or hidden columns.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ergebnistabellenschema hat die Spaltensichtbarkeit nicht gemeldet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El esquema de la tabla de resultado no informó la visibilidad de las columnas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブル スキーマが列の可視性を報告しませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O esquema da tabela de resultado não informou a visibilidade das colunas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表架构未报告列可见性。"
+          }
+        }
+      }
+    },
+    "generated stored column": {
+      "comment": "Failure reason when a result table contains a generated STORED column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "generierte gespeicherte Spalte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna almacenada generada"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成された保存列"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna armazenada gerada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成存储列"
+          }
+        }
+      }
+    },
+    "generated virtual column": {
+      "comment": "Failure reason when a result table contains a generated VIRTUAL column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "generierte virtuelle Spalte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna virtual generada"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成仮想列"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna virtual gerada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成虚拟列"
+          }
+        }
+      }
+    },
+    "hidden column": {
+      "comment": "Failure reason when a result table contains a hidden virtual-table column.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "versteckte Spalte"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna oculta"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非表示列"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna oculta"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏列"
+          }
+        }
+      }
+    },
+    "hidden column (flag %ld)": {
+      "comment": "Failure reason when a result table column reports an unknown hidden flag; %ld is the flag.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "versteckte Spalte (Flag %ld)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "columna oculta (indicador %ld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非表示列 (フラグ %ld)"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "coluna oculta (sinalizador %ld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏列（标志 %ld）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

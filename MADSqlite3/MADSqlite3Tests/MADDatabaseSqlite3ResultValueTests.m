@@ -427,4 +427,67 @@
 	sqlite3_close(database);
 }
 
+
+- (void)testVerifyResultTableSchemaRefusesNonRowidGeneratedAndHiddenPhysicalSchemas {
+	sqlite3 *database = NULL;
+	XCTAssertEqual(sqlite3_open(":memory:", &database), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(database,
+		"CREATE TABLE ordinary_pk (\"c1\" INTEGER PRIMARY KEY, \"c2\" TEXT, \"c3\" TEXT);"
+		"CREATE TABLE ordinary_str (\"c1\" TEXT, \"c2\" INTEGER, \"c3\" NUMERIC);"
+		"CREATE TABLE strict_t (\"c1\" TEXT, \"c2\" INTEGER) STRICT;"
+		"CREATE TABLE zero_hist (\"c1\" TEXT, \"c2\" TEXT);"
+		"CREATE TABLE wr (\"c1\" TEXT PRIMARY KEY, \"c2\" INTEGER) WITHOUT ROWID;"
+		"CREATE TABLE gen_v (\"c1\" TEXT, \"c2\" TEXT, \"g\" INTEGER GENERATED ALWAYS AS (1) VIRTUAL);"
+		"CREATE TABLE gen_s (\"c1\" TEXT, \"c2\" TEXT, \"g\" INTEGER GENERATED ALWAYS AS (1) STORED);"
+		"CREATE TABLE gen_rowid (\"c1\" TEXT, \"c2\" TEXT, \"rowid\" INTEGER GENERATED ALWAYS AS (1) VIRTUAL);"
+		"CREATE TABLE col_rowid (\"c1\" TEXT, \"c2\" TEXT, \"rowid\" TEXT);"
+		"CREATE TABLE alias_upper (\"c1\" TEXT, \"c2\" TEXT, \"ROWID\" TEXT);"
+		"CREATE TABLE alias_mixed (\"c1\" TEXT, \"c2\" TEXT, \"RoWiD\" TEXT);"
+		"CREATE TABLE alias_under (\"c1\" TEXT, \"c2\" TEXT, \"_rowid_\" TEXT);"
+		"CREATE TABLE alias_oid (\"c1\" TEXT, \"c2\" TEXT, \"oid\" TEXT);"
+		"CREATE VIRTUAL TABLE fts_v USING fts5(c1, c2);",
+		NULL, NULL, NULL), SQLITE_OK);
+
+	struct { NSString *label; NSString *table; NSArray *names; NSArray *types; } accepted[] = {
+		{@"ordinary integer primary key", @"ordinary_pk", @[@"c1", @"c2", @"c3"], @[@(MADDataTypeInteger), @(MADDataTypeString), @(MADDataTypeString)]},
+		{@"ordinary table with historical decimal", @"ordinary_str", @[@"c1", @"c2", @"c3"], @[@(MADDataTypeString), @(MADDataTypeInteger), @(MADDataTypeDecimal)]},
+		{@"strict ordinary rowid table", @"strict_t", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeInteger)]},
+		{@"zero-row historical table", @"zero_hist", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeDecimal)]},
+	};
+	for (size_t index = 0; index < sizeof(accepted) / sizeof(accepted[0]); index++) {
+		NSError *error = nil;
+		BOOL ok = [MADDatabaseSqlite3 verifyResultTableSchema:(void *)database tableName:accepted[index].table
+												  columnNames:accepted[index].names logicalColumnTypes:accepted[index].types error:&error];
+		XCTAssertTrue(ok, @"%@: %@", accepted[index].label, error);
+		XCTAssertNil(error, @"%@", accepted[index].label);
+	}
+
+	struct { NSString *label; NSString *table; NSArray *names; NSArray *types; NSString *reason; } refused[] = {
+		{@"WITHOUT ROWID", @"wr", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeInteger)], @"WITHOUT ROWID"},
+		{@"generated virtual extra", @"gen_v", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeString)], @"generated virtual"},
+		{@"generated stored extra", @"gen_s", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeString)], @"generated stored"},
+		{@"generated rowid", @"gen_rowid", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeString)], @"generated"},
+		{@"explicit rowid", @"col_rowid", @[@"c1", @"c2", @"rowid"], @[@(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString)], @"shadows SQLite's rowid identity"},
+		{@"explicit ROWID", @"alias_upper", @[@"c1", @"c2", @"ROWID"], @[@(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString)], @"shadows SQLite's rowid identity"},
+		{@"explicit RoWiD", @"alias_mixed", @[@"c1", @"c2", @"RoWiD"], @[@(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString)], @"shadows SQLite's rowid identity"},
+		{@"explicit _rowid_", @"alias_under", @[@"c1", @"c2", @"_rowid_"], @[@(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString)], @"shadows SQLite's rowid identity"},
+		{@"explicit oid", @"alias_oid", @[@"c1", @"c2", @"oid"], @[@(MADDataTypeString), @(MADDataTypeString), @(MADDataTypeString)], @"shadows SQLite's rowid identity"},
+		{@"virtual FTS5 table", @"fts_v", @[@"c1", @"c2"], @[@(MADDataTypeString), @(MADDataTypeString)], @"virtual tables are not supported"},
+		{@"virtual table shadow", @"fts_v_data", @[], @[], @"shadow tables are not supported"},
+	};
+	for (size_t index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		NSError *error = nil;
+		BOOL ok = [MADDatabaseSqlite3 verifyResultTableSchema:(void *)database tableName:refused[index].table
+												  columnNames:refused[index].names logicalColumnTypes:refused[index].types error:&error];
+		XCTAssertFalse(ok, @"%@", refused[index].label);
+		XCTAssertNotNil(error, @"%@", refused[index].label);
+		XCTAssertEqualObjects(error.domain, MADDatabaseSqlite3ErrorDomain, @"%@", refused[index].label);
+		XCTAssertEqual(error.code, MADDatabaseSqlite3ErrorRowSchemaMismatch, @"%@", refused[index].label);
+		NSString *reason = error.userInfo[NSLocalizedFailureReasonErrorKey] ?: error.localizedDescription ?: @"";
+		XCTAssertTrue([reason rangeOfString: refused[index].reason].location != NSNotFound,
+			@"%@: %@", refused[index].label, reason);
+	}
+	sqlite3_close(database);
+}
+
 @end

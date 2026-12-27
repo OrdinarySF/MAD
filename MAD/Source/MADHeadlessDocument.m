@@ -750,6 +750,12 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 	return [self.execution loadResultFromColumnMapURL:columnMapURL error:error];
 }
 
+- (MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+							  queryIdentifier:(int64_t)queryIdentifier
+										error:(NSError **)error {
+	return [self.execution loadResultFromColumnMapURL:columnMapURL queryIdentifier:queryIdentifier error:error];
+}
+
 - (BOOL)installResult:(MADDataResult *)result
    forQueryIdentifier:(int64_t)queryIdentifier
 			   isRoot:(BOOL)isRoot

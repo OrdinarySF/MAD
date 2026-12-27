@@ -829,6 +829,196 @@ def section_schema(mad: Mad, work: Path):
     offline.rename(f.source)
 
 
+def section_physical(mad: Mad, work: Path):
+    """Physical SQLite row-identity and schema compatibility beyond names/types."""
+    f = build_fixture(mad, work, "P-base")
+    snapshot_paths = [f.rowdb, f.retained_map, f.stable_map]
+    snapshot = {str(path): path.read_bytes() for path in snapshot_paths if path.exists()}
+
+    def restore():
+        for path, raw in snapshot.items():
+            Path(path).write_bytes(raw)
+
+    def table_layout():
+        table = table_name(f.rowdb)
+        con = sqlite3.connect(f"file:{f.rowdb}?mode=ro", uri=True)
+        columns = [(r[1], r[2]) for r in con.execute(f'PRAGMA table_info("{table}")')]
+        rows = con.execute(f'SELECT * FROM "{table}"').fetchall()
+        con.close()
+        return table, columns, rows
+
+    def rebuild(ddl_builder, rename=None):
+        rename = rename or {}
+        table, columns, rows = table_layout()
+        new_columns = [(rename.get(name, name), decl) for name, decl in columns]
+        con = sqlite3.connect(str(f.rowdb))
+        con.execute('DROP TABLE IF EXISTS "__rebuilt"')
+        con.execute(ddl_builder(new_columns).replace("__T", "__rebuilt"))
+        names = [name for name, _ in new_columns]
+        column_sql = ", ".join(f'"{name}"' for name in names)
+        placeholders = ", ".join("?" for _ in names)
+        con.executemany(f'INSERT INTO "__rebuilt" ({column_sql}) VALUES ({placeholders})', rows)
+        con.execute(f'DROP TABLE "{table}"')
+        con.execute(f'ALTER TABLE "__rebuilt" RENAME TO "{table}"')
+        con.commit()
+        con.close()
+
+    def table_ddl(columns, extras=()):
+        parts = [f'"{name}" {decl}' for name, decl in columns] + list(extras)
+        return 'CREATE TABLE "__T" (' + ", ".join(parts) + ')'
+
+    def without_rowid():
+        table, columns, rows = table_layout()
+        index = next(i for i, (_, decl) in enumerate(columns) if "INT" in decl.upper())
+        def ddl(new_columns):
+            parts = []
+            for i, (name, decl) in enumerate(new_columns):
+                parts.append(f'"{name}" {decl}' + (' PRIMARY KEY' if i == index else ''))
+            return 'CREATE TABLE "__T" (' + ", ".join(parts) + ') WITHOUT ROWID'
+        rebuild(ddl)
+
+    def generated(kind, name="generated_extra", expression="'x'", decl="TEXT"):
+        def apply():
+            rebuild(lambda columns: table_ddl(columns, [
+                f'"{name}" {decl} GENERATED ALWAYS AS ({expression}) {kind}']))
+        return apply
+
+    def alias_column(target):
+        def apply():
+            _, by_id = f.map_columns()
+            old = next(key for ident, key in by_id.items() if ident.endswith('"note"'))
+            def rename_maps(data):
+                keys = list(data["columnKeys"])
+                if old not in keys:
+                    raise KeyError(old)
+                metadata = data["columns"].pop(old)
+                data["columns"][target] = metadata
+                data["columnKeys"] = [target if key == old else key for key in keys]
+            f.mutate_both_maps(rename_maps)
+            rebuild(lambda columns: table_ddl(columns), rename={old: target})
+        return apply
+
+    variants = [
+        ("P-without-rowid", without_rowid, "WITHOUT ROWID"),
+        ("P-generated-extra-virtual", generated("VIRTUAL"), "generated virtual"),
+        ("P-generated-extra-stored", generated("STORED"), "generated stored"),
+        ("P-generated-rowid-virtual", generated("VIRTUAL", name="rowid", expression="1", decl="INTEGER"), "generated"),
+        ("P-generated-rowid-stored", generated("STORED", name="rowid", expression="1", decl="INTEGER"), "generated"),
+        ("P-generated-RoWiD-virtual", generated("VIRTUAL", name="RoWiD", expression="1", decl="INTEGER"), "generated"),
+        ("P-explicit-rowid", alias_column("rowid"), "shadows SQLite's rowid identity"),
+        ("P-explicit-ROWID", alias_column("ROWID"), "shadows SQLite's rowid identity"),
+        ("P-explicit-RoWiD", alias_column("RoWiD"), "shadows SQLite's rowid identity"),
+        ("P-explicit-_rowid_", alias_column("_rowid_"), "shadows SQLite's rowid identity"),
+        ("P-explicit-oid", alias_column("oid"), "shadows SQLite's rowid identity"),
+    ]
+    for label, mutate, reason in variants:
+        restore()
+        mutate()
+        assert_refused_everywhere(mad, f, label)
+        refusal = f.result()["message"]
+        check(f"{label}: refusal names the physical incompatibility ({reason})",
+              reason in refusal, refusal)
+        restore()
+    healthy = f.result()
+    summary = f.result(["--summary"])
+    inspected = f.inspect()
+    check("P healthy physical control recovers after restoring the row database",
+          healthy["exit"] == 0 and healthy["rows"] == expected_json_rows()
+          and summary["exit"] == 0 and summary["rowCount"] == 12
+          and has_verification(summary["verification"], "verified", "not-read")
+          and inspected["available"] is True
+          and has_verification(inspected["verification"], "verified", "not-read"),
+          {"result": healthy["exit"], "summary": summary, "inspect": inspected})
+
+    # Ordinary INTEGER PRIMARY KEY rowid alias remains a supported row table.
+    def integer_primary_key():
+        table, columns, rows = table_layout()
+        index = next(i for i, (_, decl) in enumerate(columns) if "INT" in decl.upper())
+        def ddl(new_columns):
+            parts = []
+            for i, (name, decl) in enumerate(new_columns):
+                parts.append(f'"{name}" {decl}' + (' PRIMARY KEY' if i == index else ''))
+            return 'CREATE TABLE "__T" (' + ", ".join(parts) + ')'
+        rebuild(ddl)
+    restore()
+    integer_primary_key()
+    ipk_result = f.result()
+    check("P ordinary INTEGER PRIMARY KEY rowid-alias table stays supported",
+          ipk_result["exit"] == 0 and ipk_result["rows"] == expected_json_rows()
+          and f.inspect()["available"] is True
+          and has_verification(f.inspect()["verification"], "verified", "not-read"), ipk_result)
+    restore()
+
+    # Supported historical declared type for Decimal (TEXT without the marker).
+    def historical_decimal(fixture):
+        _, by_id = fixture.map_columns()
+        key = next(k for ident, k in by_id.items() if "amount" in (ident or ""))
+        table = table_name(fixture.rowdb)
+        con = sqlite3.connect(f"file:{fixture.rowdb}?mode=ro", uri=True)
+        info = [(r[1], r[2]) for r in con.execute(f'PRAGMA table_info("{table}")')]
+        con.close()
+        rebuild_table(fixture.rowdb, [(n, "TEXT" if n == key else d) for n, d in info])
+    hist = build_fixture(mad, work, "P-historical-decimal", mutate=historical_decimal)
+    hist_result = hist.result()
+    hist_summary = hist.result(["--summary"])
+    hist_inspect = hist.inspect()
+    check("P historical TEXT decimal representation stays readable and verified",
+          hist_result["exit"] == 0 and hist_result["rows"] == expected_json_rows()
+          and hist_summary["exit"] == 0 and has_verification(hist_summary["verification"], "verified", "not-read")
+          and hist_inspect["available"] is True
+          and has_verification(hist_inspect["verification"], "verified", "not-read"),
+          {"result": hist_result.get("message"), "summary": hist_summary, "inspect": hist_inspect})
+
+    # A legitimate user-facing logical column named rowid maps to a physical
+    # c<hash> result column and remains healthy.
+    logical = Fixture(mad, work, "P-logical-rowid")
+    logical.make_source(rows=None, schema=(
+        "CREATE TABLE ledger(entry_id INTEGER PRIMARY KEY, rowid TEXT, "
+        "amount TEXT MAD_DECIMAL(12,2) NOT NULL);"))
+    con = sqlite3.connect(logical.source)
+    con.executemany("INSERT INTO ledger VALUES (?,?,?)",
+                    [(1, "r-one", "10.00"), (2, "r-two", "20.50")])
+    con.commit(); con.close()
+    logical.author(program=(
+        "MADQL 1;\nSOURCE ledger;\nQUERY ledger ON ledger AS\n"
+        "  SELECT l.entry_id, l.rowid, l.amount FROM ledger AS l ORDER BY l.entry_id ASC;\n"
+        "ROOT ledger;\n"))
+    logical.refresh()
+    logical_proc, logical_payload = logical.json(["result", logical.doc.name])
+    logical_cols = [c["key"].rsplit(".", 1)[-1].strip('"') for c in logical_payload.get("columns", [])]
+    logical_rows = [dict(zip(logical_cols, row)) for row in logical_payload.get("rows", [])]
+    logical_summary = logical.result(["--summary"])
+    check("P logical column named rowid keeps its physical c<hash> mapping healthy",
+          logical_proc.returncode == 0 and logical_cols == ["amount", "entry_id", "rowid"]
+          and logical_rows == [{"amount": "10.00", "entry_id": 1, "rowid": "r-one"},
+                               {"amount": "20.50", "entry_id": 2, "rowid": "r-two"}]
+          and logical_summary["exit"] == 0
+          and has_verification(logical_summary["verification"], "verified", "not-read"),
+          {"rows": logical_rows, "summary": logical_summary})
+
+    # A virtual FTS5 table whose column name and empty declared type would
+    # otherwise satisfy a Blob result map is refused as non-ordinary.
+    virt = Fixture(mad, work, "P-virtual-fts5")
+    virt.make_source(rows=None, schema="CREATE TABLE ledger(payload BLOB);")
+    con = sqlite3.connect(virt.source)
+    con.execute("INSERT INTO ledger VALUES (?)", (b"abc",))
+    con.commit(); con.close()
+    virt.author(program=(
+        "MADQL 1;\nSOURCE ledger;\nQUERY ledger ON ledger AS\n"
+        "  SELECT l.payload FROM ledger AS l ORDER BY l.payload ASC;\nROOT ledger;\n"))
+    virt.refresh()
+    _, virt_by_id = virt.map_columns()
+    virt_key = next(k for ident, k in virt_by_id.items() if "payload" in (ident or ""))
+    virt_table = table_name(virt.rowdb)
+    con = sqlite3.connect(str(virt.rowdb))
+    con.execute(f'DROP TABLE "{virt_table}"')
+    con.execute(f'CREATE VIRTUAL TABLE "{virt_table}" USING fts5("{virt_key}")')
+    con.execute(f'INSERT INTO "{virt_table}" ("{virt_key}") VALUES (\'abc\')')
+    con.commit(); con.close()
+    assert_refused_everywhere(mad, virt, "P-virtual-fts5")
+    check("P virtual FTS5 refusal names non-ordinary virtual table",
+          "virtual tables are not supported" in virt.result()["message"], virt.result())
+
 def section_r10a(mad: Mad, work: Path):
     f = build_fixture(mad, work, "I-deleted-row", mutate=lambda x: raw_exec(
         x.rowdb, f'DELETE FROM "{table_name(x.rowdb)}" WHERE rowid = 1'))
@@ -1198,15 +1388,248 @@ def composed_reference():
 def compact_result(resp):
     res = resp.get("result") if isinstance(resp, dict) else None
     if not isinstance(res, dict):
-        return {"ok": resp.get("ok") if isinstance(resp, dict) else None, "error": resp}
+        return {"ok": resp.get("ok") if isinstance(resp, dict) else None,
+                "error": resp.get("error") if isinstance(resp, dict) else resp}
     rows = res.get("rows")
     return {
         "ok": resp.get("ok"), "error": resp.get("error"), "rowCount": res.get("rowCount"),
         "rows": rows if isinstance(rows, list) else None,
-        "generation": res.get("generation"), "verification": res.get("verification"),
-        "data": res.get("data"),
+        "generation": res.get("generation"), "publishedAt": res.get("publishedAt"),
+        "verification": res.get("verification"), "data": res.get("data"),
     }
 
+
+def section_query_scoped(mad: Mad, work: Path):
+    """Query-scoped schema resolution for independent composition nodes."""
+    case = (work / "Q-scoped").resolve()
+    if case.exists():
+        shutil.rmtree(case)
+    case.mkdir(parents=True)
+    home = case / "home"
+    (home / "tmp").mkdir(parents=True)
+    (home / "Library" / "Caches").mkdir(parents=True)
+
+    def run_json(args):
+        return mad.json(args, case, home)
+
+    def make_leaf(name, source, amount_decl, rows):
+        db = case / f"{name}.sqlite3"
+        con = sqlite3.connect(db)
+        con.executescript(
+            f"CREATE TABLE amounts(id INTEGER PRIMARY KEY, amount {amount_decl} NOT NULL);")
+        con.executemany("INSERT INTO amounts VALUES (?,?)", rows)
+        con.commit(); con.close()
+        (case / f"{name}-bindings.json").write_text(
+            json.dumps({source: {"driver": "sqlite3", "file": db.name}}))
+        (case / f"{name}.madql").write_text(
+            f"MADQL 1;\nSOURCE {source};\nQUERY q ON {source} AS\n"
+            f"  SELECT a.id, a.amount FROM amounts AS a ORDER BY a.id ASC;\nROOT q;\n")
+        proc, _ = run_json(["sources", "capture", "--bindings", f"{name}-bindings.json",
+                            "--source", source, "--out", f"{name}.schema.json"])
+        if proc.returncode != 0:
+            raise RuntimeError(f"capture failed: {proc.stdout} {proc.stderr}")
+        proc, _ = run_json(["madql", "save", f"{name}.madql", "--bindings", f"{name}-bindings.json",
+                            "--snapshot", f"{name}.schema.json", "--out", f"{name}.mad"])
+        if proc.returncode != 0:
+            raise RuntimeError(f"madql save failed: {proc.stdout} {proc.stderr}")
+
+    make_leaf("invoices", "invoices", "TEXT MAD_DECIMAL(12,2)",
+              [(1, "120.00"), (2, "230.50"), (3, "50.25")])
+    make_leaf("rates", "rates", "TEXT MAD_DECIMAL(18,6)",
+              [(1, "1.123456"), (2, "2.000000"), (3, "3.500000")])
+    make_leaf("inventory", "inventory", "INTEGER", [(1, 5), (2, -2), (3, 10)])
+    manifest = {
+        "version": 1,
+        "inputs": {"invoices": "invoices.mad", "rates": "rates.mad", "inventory": "inventory.mad"},
+        "nodes": [
+            {"name": "invoice_rates", "left": "invoices", "right": "rates", "kind": "left",
+             "on": [{"leftKey": "id", "rightKey": "id"}],
+             "outputs": [
+                 {"input": "invoices", "key": "id", "as": "id"},
+                 {"input": "invoices", "key": "amount", "as": "invoice_amount"},
+                 {"input": "rates", "key": "amount", "as": "rate_amount"}]},
+            {"name": "joined", "left": "invoice_rates", "right": "inventory", "kind": "left",
+             "on": [{"leftKey": "id", "rightKey": "id"}],
+             "outputs": [
+                 {"input": "invoice_rates", "key": "id", "as": "id"},
+                 {"input": "invoice_rates", "key": "invoice_amount", "as": "invoice_amount"},
+                 {"input": "invoice_rates", "key": "rate_amount", "as": "rate_amount"},
+                 {"input": "inventory", "key": "amount", "as": "stock_amount"}]}],
+        "root": "joined"}
+    (case / "compose.json").write_text(json.dumps(manifest, indent=2))
+    for cmd in (["compose", "check", "compose.json"],
+                ["compose", "build", "compose.json", "--out", "Composed.mad"]):
+        proc, payload = run_json(cmd)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{cmd}: {proc.stdout} {proc.stderr}")
+    proc, payload = run_json(["refresh", "Composed.mad"])
+    if proc.returncode != 0 or not payload.get("ok"):
+        raise RuntimeError(f"refresh failed: {proc.stdout} {proc.stderr}")
+    proc, inspected = run_json(["inspect", "Composed.mad"])
+    if proc.returncode != 0:
+        raise RuntimeError(f"inspect failed: {proc.stdout} {proc.stderr}")
+    ids = {q["name"]: q["id"] for q in inspected["document"]["queries"]}
+    cache = Path(inspected["cache"]["path"]).parent
+    role_map = {
+        "invoices": cache / json.loads((cache / "generation.json").read_text())["nodes"][str(ids["invoices"])]["columnMapFile"],
+        "rates": cache / json.loads((cache / "generation.json").read_text())["nodes"][str(ids["rates"])]["columnMapFile"],
+        "inventory": cache / json.loads((cache / "generation.json").read_text())["nodes"][str(ids["inventory"])]["columnMapFile"],
+        "invoice_rates": cache / json.loads((cache / "generation.json").read_text())["nodes"][str(ids["invoice_rates"])]["columnMapFile"],
+    }
+    root_map = cache / json.loads((cache / "generation.json").read_text())["columnMapFile"]
+    rowdb_by_role = {
+        role: cache / json.loads((cache / "generation.json").read_text())["nodes"][str(ids[role])]["rowFile"]
+        for role in ("invoices", "rates", "inventory", "invoice_rates")
+    }
+    snapshot_paths = list(cache.glob("*.mdcache")) + [cache / "generation.json"]
+    snapshot = {str(path): path.read_bytes() for path in snapshot_paths if path.exists()}
+    receipt_snapshot = json.loads((cache / "generation.json").read_text())
+
+    def restore():
+        for path, raw in snapshot.items():
+            Path(path).write_bytes(raw)
+
+    def summary_for(query_id=None, role="root"):
+        args = ["result", "Composed.mad"]
+        if query_id is not None:
+            args += ["--query", str(query_id)]
+        args.append("--summary")
+        proc, payload = run_json(args)
+        view = summary_view(proc, payload)
+        return role, view
+
+    def probe_all():
+        result = {}
+        for role in ("root", "invoices", "rates", "inventory", "invoice_rates"):
+            qid = None if role == "root" else ids[role]
+            _, view = summary_for(qid, role)
+            result[role] = view
+        proc, payload = run_json(["inspect", "Composed.mad"])
+        result["inspect"] = inspect_view(proc, payload)
+        return result
+
+    def mutate_map_precision(path, fragment, precision):
+        data = plistlib.loads(path.read_bytes())
+        changed = False
+        for key in data["columnKeys"]:
+            col = data["columns"][key]
+            if fragment in (col.get("identifier") or ""):
+                col["dataPercision"] = precision
+                changed = True
+        if not changed:
+            raise RuntimeError(f"map {path.name} has no {fragment}")
+        path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+
+    healthy = probe_all()
+    check("Q healthy three-leaf same-alias composition verifies every query",
+          all(healthy[role]["exit"] == 0 and healthy[role]["ok"] is True
+              and healthy[role]["rowCount"] == 3
+              and has_verification(healthy[role]["verification"], "verified", "not-read")
+              for role in ("root", "invoices", "rates", "inventory", "invoice_rates"))
+          and healthy["inspect"]["available"] is True
+          and has_verification(healthy["inspect"]["verification"], "verified", "not-read"),
+          healthy)
+    def leaf_amount_meta(role):
+        data = plistlib.loads(role_map[role].read_bytes())
+        for key in data["columnKeys"]:
+            col = data["columns"][key]
+            if (col.get("identifier") or "").endswith('"amount"'):
+                return col.get("identifier"), col.get("type"), col.get("dataPercision")
+        return None
+    leaf_meta = {role: leaf_amount_meta(role) for role in ("invoices", "rates", "inventory")}
+    check("Q nodes share identical physical identifiers but distinct declarations",
+          leaf_meta["invoices"] == ('"amounts0"."amount"', 16, 2)
+          and leaf_meta["rates"] == ('"amounts0"."amount"', 16, 6)
+          and leaf_meta["inventory"] == ('"amounts0"."amount"', 8, 0), leaf_meta)
+
+    # One node's scale altered must refuse that node only; unrelated node/root stay verified.
+    mutate_map_precision(role_map["rates"], '"amount"', 0)
+    state = probe_all()
+    check("Q altered rates scale refuses only the rates node (query-scoped declaration)",
+          state["rates"]["exit"] == 4 and state["rates"]["code"] == "E_GENERATION"
+          and "records scale 0" in state["rates"]["message"]
+          and "declares scale 6" in state["rates"]["message"]
+          and all(state[role]["exit"] == 0 and has_verification(state[role]["verification"], "verified", "not-read")
+                  for role in ("root", "invoices", "inventory", "invoice_rates"))
+          and state["inspect"]["available"] is True
+          and has_verification(state["inspect"]["verification"], "verified", "not-read"),
+          state)
+    restore()
+
+    # Swap scale metadata between two nodes with identical identifiers.
+    mutate_map_precision(role_map["rates"], '"amount"', 2)
+    mutate_map_precision(role_map["invoices"], '"amount"', 6)
+    state = probe_all()
+    check("Q swapped scales between identical-identifier nodes refuse both nodes",
+          state["rates"]["exit"] == 4 and state["invoices"]["exit"] == 4
+          and state["rates"]["code"] == "E_GENERATION" and state["invoices"]["code"] == "E_GENERATION"
+          and all(state[role]["exit"] == 0 and has_verification(state[role]["verification"], "verified", "not-read")
+                  for role in ("root", "inventory", "invoice_rates")),
+          state)
+    restore()
+
+    # Wrong logical kind agreed across map, receipt and physical table in one node.
+    inv_id = ids["invoices"]
+    inv_map = role_map["invoices"]
+    map_data = plistlib.loads(inv_map.read_bytes())
+    amount_key = next(key for key in map_data["columnKeys"]
+                      if (map_data["columns"][key].get("identifier") or "").endswith('"amount"'))
+    for key in map_data["columnKeys"]:
+        col = map_data["columns"][key]
+        if (col.get("identifier") or "").endswith('"amount"'):
+            col["type"] = 9
+            col["dataPercision"] = 0
+    inv_map.write_bytes(plistlib.dumps(map_data, fmt=plistlib.FMT_BINARY))
+    receipt = json.loads((cache / "generation.json").read_text())
+    for col in receipt["nodes"][str(inv_id)]["columns"]:
+        if (col.get("key") or "").endswith('"amount"'):
+            col["type"] = "MADDataTypeNumber"
+            col["encoding"] = "decimal-string"
+    (cache / "generation.json").write_text(json.dumps(receipt, separators=(",", ":")))
+    inv_rowdb = rowdb_by_role["invoices"]
+    table = table_name(inv_rowdb)
+    con = sqlite3.connect(f"file:{inv_rowdb}?mode=ro", uri=True)
+    info = [(r[1], r[2]) for r in con.execute(f'PRAGMA table_info("{table}")')]
+    con.close()
+    rebuild_table(inv_rowdb, [(n, "NUMERIC" if n == amount_key else d) for n, d in info])
+    state = probe_all()
+    check("Q wrong-kind node agreeing across map/receipt/table is refused by its own declaration",
+          state["invoices"]["exit"] == 4 and state["invoices"]["code"] == "E_GENERATION"
+          and "MADDataTypeNumber" in state["invoices"]["message"]
+          and "MADDataTypeDecimal" in state["invoices"]["message"]
+          and all(state[role]["exit"] == 0 and has_verification(state[role]["verification"], "verified", "not-read")
+                  for role in ("root", "rates", "inventory", "invoice_rates"))
+          and state["inspect"]["available"] is True
+          and has_verification(state["inspect"]["verification"], "verified", "not-read"),
+          state)
+    restore()
+
+    # Composed root output uses its own query declaration and scale.
+    root_data = plistlib.loads(root_map.read_bytes())
+    for key in root_data["columnKeys"]:
+        col = root_data["columns"][key]
+        if col.get("identifier") == "invoice_amount":
+            col["dataPercision"] = 0
+    root_map.write_bytes(plistlib.dumps(root_data, fmt=plistlib.FMT_BINARY))
+    proc, payload = run_json(["result", "Composed.mad"])
+    root_full = summary_view(proc, payload)
+    proc, payload = run_json(["inspect", "Composed.mad"])
+    root_inspect = inspect_view(proc, payload)
+    check("Q composed root output scale is checked against the root query declaration",
+          root_full["exit"] == 4 and root_full["code"] == "E_GENERATION"
+          and "invoice_amount" in root_full["message"]
+          and "records scale 0" in root_full["message"]
+          and "declares scale 2" in root_full["message"]
+          and root_inspect["available"] is False
+          and has_verification(root_inspect["verification"], "invalid", "not-read"),
+          {"root": root_full, "inspect": root_inspect})
+    restore()
+    recovered = probe_all()
+    check("Q healthy composition recovers after restoring node and root maps",
+          all(recovered[role]["exit"] == 0 and recovered[role]["rowCount"] == 3
+              and has_verification(recovered[role]["verification"], "verified", "not-read")
+              for role in ("root", "invoices", "rates", "inventory", "invoice_rates")),
+          recovered)
 
 def section_composition(mad: Mad, work: Path):
     root_ref, orders_ref, adjs_ref = composed_reference()
@@ -1425,6 +1848,307 @@ def section_composition(mad: Mad, work: Path):
               {"reviewRoot": out_root_a[:80], "reviewNode": out_node_a[:80], "new": out_b[:80]})
 
 
+def section_serve_verification_states(mad: Mad, work: Path):
+    """Serve verification labels and reviewed-generation retention across races."""
+    # Ordinary publication: open, healthy in-session refresh, rows-capped preview.
+    f = build_fixture(mad, work, "S-ordinary-states")
+    old_generation = f.receipt["generation"]
+    old_published = f.receipt["publishedAt"]
+    with ServeSession(f) as serve:
+        opened = serve.open(f.doc)
+        handle = (opened.get("result") or {}).get("handle")
+        initial = compact_result(serve.node_result(handle, summary=True))
+        initial_full = compact_result(serve.node_result(handle))
+        check("S newly opened published result is verified with publication time",
+              opened.get("ok") is True and initial["ok"] is True
+              and initial["rowCount"] == 12
+              and initial["generation"] == old_generation
+              and initial["publishedAt"] == old_published
+              and has_verification(initial["verification"], "verified", "not-read")
+              and initial_full["ok"] is True and len(initial_full["rows"] or []) == 12
+              and has_verification(initial_full["verification"], "verified", "read"),
+              {"initial": initial, "full": initial_full})
+        refreshed = serve.request("refresh", {"handle": handle})
+        new_generation = (refreshed.get("result") or {}).get("generation")
+        new_receipt = json.loads((f.cache / "generation.json").read_text())
+        after_refresh = compact_result(serve.node_result(handle, summary=True))
+        after_refresh_full = compact_result(serve.node_result(handle))
+        check("S healthy in-session clean refresh is verified as its new generation",
+              refreshed.get("ok") is True and (refreshed.get("result") or {}).get("published") is True
+              and new_generation != old_generation and new_generation == new_receipt["generation"]
+              and after_refresh["ok"] is True and after_refresh["rowCount"] == 12
+              and after_refresh["generation"] == new_generation
+              and after_refresh["publishedAt"] == new_receipt["publishedAt"]
+              and has_verification(after_refresh["verification"], "verified", "not-read")
+              and after_refresh_full["ok"] is True
+              and has_verification(after_refresh_full["verification"], "verified", "read"),
+              {"refresh": refreshed, "summary": after_refresh})
+        preview = serve.request("refresh", {"handle": handle, "rows": 1})
+        preview_generation = (preview.get("result") or {}).get("generation")
+        preview_summary = compact_result(serve.node_result(handle, summary=True))
+        preview_full = compact_result(serve.node_result(handle))
+        check("S rows-capped preview is a session result, never invalid despite an on-disk receipt",
+              preview.get("ok") is True and (preview.get("result") or {}).get("published") is False
+              and preview_summary["ok"] is True and preview_summary["rowCount"] == 1
+              and preview_summary["generation"] == preview_generation
+              and preview_summary["publishedAt"] is None
+              and has_verification(preview_summary["verification"], "session", "not-read")
+              and preview_full["ok"] is True and len(preview_full["rows"] or []) == 1
+              and has_verification(preview_full["verification"], "session", "read"),
+              {"preview": preview, "summary": preview_summary, "full": preview_full})
+
+    # Dirty-definition session preview over an existing publication, then promotion.
+    pf = ComposedFixture(mad, work, "S-preview-existing")
+    pf.refresh()
+    published_root = pf.receipt["generation"]
+    with ServeSession(pf) as serve:
+        opened = serve.open(pf.doc)
+        handle = (opened.get("result") or {}).get("handle")
+        layout = serve.request("layout-model", {"handle": handle}).get("result") or {}
+        detail = next(section for section in layout.get("sections", [])
+                      if section.get("title") == "Report Detail")
+        edit = serve.request("set-section", {"handle": handle, "section": detail["id"],
+                                             "height": detail["height"] + 10})
+        preview = serve.request("refresh", {"handle": handle})
+        preview_generation = (preview.get("result") or {}).get("generation")
+        preview_summary = compact_result(serve.node_result(handle, summary=True))
+        preview_full = compact_result(serve.node_result(handle))
+        on_disk = json.loads((pf.cache / "generation.json").read_text())
+        check("S dirty preview over an existing publication is session-labelled; publication untouched",
+              edit.get("ok") is True and preview.get("ok") is True
+              and (preview.get("result") or {}).get("published") is False
+              and preview_summary["ok"] is True
+              and preview_summary["generation"] == preview_generation
+              and preview_summary["publishedAt"] is None
+              and has_verification(preview_summary["verification"], "session", "not-read")
+              and preview_full["ok"] is True
+              and has_verification(preview_full["verification"], "session", "read")
+              and on_disk["generation"] == published_root,
+              {"preview": preview, "summary": preview_summary, "onDisk": on_disk["generation"]})
+        saved = serve.request("write", {"handle": handle, "out": str(pf.doc)})
+        promoted_generation = (saved.get("result") or {}).get("generation")
+        after_promo = compact_result(serve.node_result(handle, summary=True))
+        after_promo_full = compact_result(serve.node_result(handle))
+        promoted_receipt = json.loads((pf.cache / "generation.json").read_text())
+        check("S promoted preview becomes a verified publication without misclassifying it",
+              saved.get("ok") is True and (saved.get("result") or {}).get("promoted") is True
+              and promoted_receipt["generation"] == preview_generation
+              and after_promo["ok"] is True and after_promo["rowCount"] == 7
+              and after_promo["generation"] == preview_generation
+              and after_promo["publishedAt"] == promoted_receipt["publishedAt"]
+              and has_verification(after_promo["verification"], "verified", "not-read")
+              and after_promo_full["ok"] is True
+              and has_verification(after_promo_full["verification"], "verified", "read"),
+              {"saved": saved, "summary": after_promo})
+
+    # Composed reviewed generations survive a competing refresh without becoming invalid.
+    cf = ComposedFixture(mad, work, "S-composed-competing")
+    cf.refresh()
+    inspect_proc, inspect_payload = cf.json(["inspect", cf.doc.name])
+    query_ids = {q["name"]: q["id"] for q in inspect_payload["document"]["queries"]}
+    orders_id = query_ids["orders"]
+    root_old = cf.receipt["generation"]
+    node_old = cf.receipt["nodes"][str(orders_id)]["generation"]
+    published_old = cf.receipt["publishedAt"]
+    node_rows = cf.receipt["nodes"][str(orders_id)]["rowCount"]
+    reader_a = ServeSession(cf).__enter__()
+    reader_a2 = ServeSession(cf).__enter__()
+    reader_b = ServeSession(cf).__enter__()
+    try:
+        opened_a = reader_a.open(cf.doc)
+        handle_a = (opened_a.get("result") or {}).get("handle")
+        root_a_before = compact_result(reader_a.node_result(handle_a, summary=True))
+        leaf_a_before = compact_result(reader_a.node_result(handle_a, query=orders_id, summary=True))
+        # A2 reads only the root before the competing publication; its node is not installed.
+        opened_a2 = reader_a2.open(cf.doc)
+        handle_a2 = (opened_a2.get("result") or {}).get("handle")
+        root_a2_before = compact_result(reader_a2.node_result(handle_a2, summary=True))
+        opened_b = reader_b.open(cf.doc)
+        handle_b = (opened_b.get("result") or {}).get("handle")
+        root_export_before = reader_a.export(handle_a, generation=root_old)
+        leaf_export_before = reader_a.export(handle_a, query=orders_id, generation=node_old)
+        con = sqlite3.connect(cf.orders_db)
+        con.execute("UPDATE orders SET amount = '777.77' WHERE id = 1")
+        con.commit(); con.close()
+        refreshed_b = reader_b.request("refresh", {"handle": handle_b})
+        root_new = (refreshed_b.get("result") or {}).get("generation")
+        new_receipt = json.loads((cf.cache / "generation.json").read_text())
+        node_new = new_receipt["nodes"][str(orders_id)]["generation"]
+        published_new = new_receipt["publishedAt"]
+        check("S competing session publishes a distinct root and node generation",
+              refreshed_b.get("ok") is True and root_new != root_old and node_new != node_old
+              and root_a_before["ok"] is True and leaf_a_before["ok"] is True
+              and root_a2_before["ok"] is True,
+              {"refresh": refreshed_b, "rootOld": root_old, "nodeOld": node_old,
+               "rootNew": root_new, "nodeNew": node_new})
+
+        for label, reader, handle, installed in (
+                ("installed", reader_a, handle_a, True),
+                ("not-installed", reader_a2, handle_a2, False)):
+            root_after = compact_result(reader.node_result(handle, summary=True))
+            leaf_after = compact_result(reader.node_result(handle, query=orders_id, summary=True))
+            root_full = compact_result(reader.node_result(handle))
+            leaf_full = compact_result(reader.node_result(handle, query=orders_id))
+            root_export_after = compact_result(reader.export(handle, generation=root_old))
+            leaf_export_after = compact_result(reader.export(handle, query=orders_id, generation=node_old))
+            root_text = json.dumps(root_full.get("rows")) if root_full.get("rows") else ""
+            leaf_text = json.dumps(leaf_full.get("rows")) if leaf_full.get("rows") else ""
+            check(f"S reviewed generation ({label}) stays verified with its old publication time after competing refresh",
+                  root_after["ok"] is True and root_after["generation"] == root_old
+                  and root_after["publishedAt"] == published_old
+                  and has_verification(root_after["verification"], "verified", "not-read")
+                  and leaf_after["ok"] is True and leaf_after["generation"] == node_old
+                  and leaf_after["rowCount"] == node_rows
+                  and leaf_after["publishedAt"] == published_old
+                  and has_verification(leaf_after["verification"], "verified", "not-read")
+                  and root_full["ok"] is True and "777.77" not in root_text
+                  and len(root_full["rows"] or []) == 7
+                  and has_verification(root_full["verification"], "verified", "read")
+                  and leaf_full["ok"] is True and "777.77" not in leaf_text
+                  and len(leaf_full["rows"] or []) == node_rows
+                  and has_verification(leaf_full["verification"], "verified", "read"),
+                  {"root": root_after, "leaf": leaf_after, "rootFull": root_text[:120], "leafFull": leaf_text[:120]})
+            check(f"S reviewed generation ({label}) old reviewed exports keep old bytes and publication time",
+                  root_export_after["ok"] is True and root_export_after["generation"] == root_old
+                  and root_export_after["publishedAt"] == published_old
+                  and "120.00" in (root_export_after.get("data") or "")
+                  and "777.77" not in (root_export_after.get("data") or "")
+                  and leaf_export_after["ok"] is True and leaf_export_after["generation"] == node_old
+                  and leaf_export_after["publishedAt"] == published_old
+                  and "120" in (leaf_export_after.get("data") or "")
+                  and "777.77" not in (leaf_export_after.get("data") or ""),
+                  {"root": root_export_after, "leaf": leaf_export_after})
+        b_root = compact_result(reader_b.node_result(handle_b))
+        b_leaf = compact_result(reader_b.node_result(handle_b, query=orders_id))
+        b_root_text = json.dumps(b_root.get("rows"))
+        b_leaf_text = json.dumps(b_leaf.get("rows"))
+        check("S competing session reads its new generations as verified and refuses old substitution",
+              b_root["ok"] is True and b_root["generation"] == root_new
+              and b_root["publishedAt"] == published_new
+              and has_verification(b_root["verification"], "verified", "read")
+              and "777.77" in b_root_text
+              and b_leaf["ok"] is True and b_leaf["generation"] == node_new
+              and b_leaf["publishedAt"] == published_new
+              and has_verification(b_leaf["verification"], "verified", "read")
+              and "777.77" in b_leaf_text,
+              {"root": b_root, "leaf": b_leaf})
+    finally:
+        reader_a.__exit__(None, None, None)
+        reader_a2.__exit__(None, None, None)
+        reader_b.__exit__(None, None, None)
+
+    # A replaced/corrupt current receipt does not invalidate an already reviewed/pinned
+    # session result, while a new session must fail closed instead of returning success.
+    rf = ComposedFixture(mad, work, "S-receipt-replaced")
+    rf.refresh()
+    _, rf_inspect = rf.json(["inspect", rf.doc.name])
+    rf_ids = {q["name"]: q["id"] for q in rf_inspect["document"]["queries"]}
+    rf_orders = rf_ids["orders"]
+    rf_root = rf.receipt["generation"]
+    rf_node = rf.receipt["nodes"][str(rf_orders)]["generation"]
+    rf_published = rf.receipt["publishedAt"]
+    with ServeSession(rf) as held:
+        opened = held.open(rf.doc)
+        held_handle = (opened.get("result") or {}).get("handle")
+        before_root = compact_result(held.node_result(held_handle, summary=True))
+        before_leaf = compact_result(held.node_result(held_handle, query=rf_orders, summary=True))
+        (rf.cache / "generation.json").write_text("{not valid json")
+        after_root = compact_result(held.node_result(held_handle, summary=True))
+        after_leaf = compact_result(held.node_result(held_handle, query=rf_orders, summary=True))
+        after_root_export = compact_result(held.export(held_handle, generation=rf_root))
+        after_leaf_export = compact_result(held.export(held_handle, query=rf_orders, generation=rf_node))
+        check("S held reviewed generations stay verified after the current receipt is replaced",
+              before_root["ok"] is True and before_leaf["ok"] is True
+              and after_root["ok"] is True and after_root["generation"] == rf_root
+              and after_root["publishedAt"] == rf_published
+              and has_verification(after_root["verification"], "verified", "not-read")
+              and after_leaf["ok"] is True and after_leaf["generation"] == rf_node
+              and after_leaf["publishedAt"] == rf_published
+              and has_verification(after_leaf["verification"], "verified", "not-read")
+              and after_root_export["ok"] is True and after_root_export["publishedAt"] == rf_published
+              and after_leaf_export["ok"] is True and after_leaf_export["publishedAt"] == rf_published,
+              {"root": after_root, "leaf": after_leaf})
+        with ServeSession(rf) as fresh:
+            fresh_open = fresh.open(rf.doc)
+            fresh_handle = (fresh_open.get("result") or {}).get("handle")
+            fresh_summary = compact_result(fresh.node_result(fresh_handle, summary=True))
+            fresh_full = compact_result(fresh.node_result(fresh_handle))
+            sentinel = rf.destination("S-receipt-replaced.out")
+            fresh_export = compact_result(fresh.export(fresh_handle, path=sentinel))
+            check("S new session with corrupt current receipt fails closed and preserves destination",
+                  fresh_open.get("ok") is True and fresh_summary["ok"] is False
+                  and fresh_full["ok"] is False and fresh_summary.get("error") is not None
+                  and fresh_export["ok"] is False and sentinel.read_bytes() == SENTINEL,
+                  {"summary": fresh_summary, "full": fresh_full, "export": fresh_export})
+
+    # Missing node generation association: healthy root verified; missing node refuses.
+    mf = ComposedFixture(mad, work, "S-missing-node")
+    mf.refresh()
+    _, mf_inspect = mf.json(["inspect", mf.doc.name])
+    mf_ids = {q["name"]: q["id"] for q in mf_inspect["document"]["queries"]}
+    receipt = json.loads((mf.cache / "generation.json").read_text())
+    receipt["nodes"] = {}
+    (mf.cache / "generation.json").write_text(json.dumps(receipt, separators=(",", ":")))
+    with ServeSession(mf) as serve:
+        opened = serve.open(mf.doc)
+        handle = (opened.get("result") or {}).get("handle")
+        root_summary = compact_result(serve.node_result(handle, summary=True))
+        leaf_summary = compact_result(serve.node_result(handle, query=mf_ids["orders"], summary=True))
+        leaf_full = compact_result(serve.node_result(handle, query=mf_ids["orders"]))
+        check("S missing node generation association: root verified, node refused without invalid success",
+              root_summary["ok"] is True
+              and has_verification(root_summary["verification"], "verified", "not-read")
+              and leaf_summary["ok"] is False and leaf_full["ok"] is False
+              and leaf_summary.get("error") is not None,
+              {"root": root_summary, "leaf": leaf_summary, "full": leaf_full})
+
+    # Confirmed invalid node generation: only that node refuses; root stays verified.
+    inf = ComposedFixture(mad, work, "S-invalid-node")
+    inf.refresh()
+    _, inf_inspect = inf.json(["inspect", inf.doc.name])
+    inf_ids = {q["name"]: q["id"] for q in inf_inspect["document"]["queries"]}
+    inf.mutate_map(inf.node_map(str(inf_ids["orders"])),
+                   lambda d: [d["columns"][key].__setitem__("dataPercision", 0)
+                              for key in d["columnKeys"]
+                              if "amount" in (d["columns"][key].get("identifier") or "")])
+    with ServeSession(inf) as serve:
+        opened = serve.open(inf.doc)
+        handle = (opened.get("result") or {}).get("handle")
+        root_summary = compact_result(serve.node_result(handle, summary=True))
+        leaf_summary = compact_result(serve.node_result(handle, query=inf_ids["orders"], summary=True))
+        check("S confirmed invalid node generation refuses with actionable error; root verified",
+              root_summary["ok"] is True
+              and has_verification(root_summary["verification"], "verified", "not-read")
+              and leaf_summary["ok"] is False
+              and (leaf_summary.get("error") or {}).get("code") == 4
+              and "scale 0" in str((leaf_summary.get("error") or {}).get("message", "")),
+              {"root": root_summary, "leaf": leaf_summary})
+
+    # Legacy compatibility cache followed by a newer modern publication stays legacy.
+    lf = build_fixture(mad, work, "S-legacy-competing", mutate=lambda x: x.strip_modern_metadata())
+    legacy_generation = lf.result(["--summary"]).get("generation")
+    with ServeSession(lf) as held:
+        opened = held.open(lf.doc)
+        handle = (opened.get("result") or {}).get("handle")
+        before = compact_result(held.node_result(handle, summary=True))
+        with ServeSession(lf) as publisher:
+            pub_opened = publisher.open(lf.doc)
+            pub_handle = (pub_opened.get("result") or {}).get("handle")
+            refreshed = publisher.request("refresh", {"handle": pub_handle})
+            after_b = compact_result(publisher.node_result(pub_handle, summary=True))
+            check("S publisher session publishes a verified modern generation over legacy cache",
+                  refreshed.get("ok") is True and (refreshed.get("result") or {}).get("published") is True
+                  and after_b["ok"] is True
+                  and has_verification(after_b["verification"], "verified", "not-read"),
+                  {"refresh": refreshed, "summary": after_b})
+        after = compact_result(held.node_result(handle, summary=True))
+        check("S held legacy result remains legacy, not invalid, after a newer publication",
+              before["ok"] is True and has_verification(before["verification"], "legacy", "not-read")
+              and after["ok"] is True and after["generation"] == before["generation"]
+              and after["publishedAt"] is None
+              and has_verification(after["verification"], "legacy", "not-read"),
+              {"before": before, "after": after})
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mad", default=os.environ.get("MAD_BIN") or
@@ -1439,9 +2163,12 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     section_healthy(mad, work)
     section_schema(mad, work)
+    section_physical(mad, work)
     section_r10a(mad, work)
     section_grouped(mad, work)
+    section_query_scoped(mad, work)
     section_composition(mad, work)
+    section_serve_verification_states(mad, work)
     print(f"\n{PASS} passed, {FAIL} failed")
     return 0 if FAIL == 0 else 1
 

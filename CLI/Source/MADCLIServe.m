@@ -328,6 +328,12 @@ static void MADCLIServeWriteMissingHandleError(id requestID, NSInteger handle) {
 /// publication with another parameter binding must not invalidate exports and
 /// node reads of the generation this session already reviewed.
 @property (nonatomic, copy, nullable) NSDictionary *loadedManifest;
+/// Generation tokens this session has actually verified through a receipt and
+/// retained-map installation (or a committed publication).  Node-result labels
+/// consult this set instead of inferring verification from an identifier match.
+@property (nonatomic, strong, nullable) NSMutableSet<NSString *> *verifiedGenerationTokens;
+/// Publication times from the manifests that verified each generation token.
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSString *, NSString *> *verifiedPublishedAtByGeneration;
 /// Parameter values supplied for this session and their canonical normalized
 /// form.  Values stay in memory; the receipt records only the keyed identity.
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *parameterValues;
@@ -351,6 +357,83 @@ static void MADCLIServeWriteMissingHandleError(id requestID, NSInteger handle) {
 }
 
 @end
+
+static void MADCLIServeMarkGenerationVerified(MADCLIServeDocument *entry,
+											  NSString *generation,
+											  NSDictionary *manifest) {
+	if (entry == nil || generation.length == 0) return;
+	if (entry.verifiedGenerationTokens == nil) {
+		entry.verifiedGenerationTokens = [NSMutableSet set];
+	}
+	[entry.verifiedGenerationTokens addObject: generation];
+	id publishedAt = manifest[@"publishedAt"];
+	if ([publishedAt isKindOfClass: [NSString class]] && [(NSString *)publishedAt length] > 0) {
+		if (entry.verifiedPublishedAtByGeneration == nil) {
+			entry.verifiedPublishedAtByGeneration = [NSMutableDictionary dictionary];
+		}
+		entry.verifiedPublishedAtByGeneration[generation] = publishedAt;
+	}
+}
+
+static void MADCLIServeClearVerifiedGenerations(MADCLIServeDocument *entry) {
+	if (entry == nil) return;
+	[entry.verifiedGenerationTokens removeAllObjects];
+	[entry.verifiedPublishedAtByGeneration removeAllObjects];
+}
+
+static BOOL MADCLIServePathIsInsideDirectory(NSString *path, NSString *directory) {
+	if (path.length == 0 || directory.length == 0) return NO;
+	NSString *standardPath = path.stringByStandardizingPath;
+	NSString *standardDirectory = directory.stringByStandardizingPath;
+	if ([standardPath isEqualToString: standardDirectory]) return NO;
+	NSString *prefix = [standardDirectory hasSuffix: @"/"]
+		? standardDirectory : [standardDirectory stringByAppendingString: @"/"];
+	return [standardPath hasPrefix: prefix];
+}
+
+static BOOL MADCLIServeResultIsSessionOwned(MADCLIServeDocument *entry, MADDataResult *result) {
+	if (entry.sessionCacheURL == nil || result == nil) return NO;
+	NSString *directory = entry.sessionCacheURL.path;
+	return MADCLIServePathIsInsideDirectory(result.columnMapURL.path, directory) ||
+		MADCLIServePathIsInsideDirectory(result.rowDatabaseURL.path, directory);
+}
+
+/// The verification state for a result that this session actually holds.  A
+/// published generation must have been verified through a receipt and retained
+/// map by this session; an identifier match alone is never enough.  Session
+/// results are recognized by their private cache ownership, and a pre-receipt
+/// stable-map result remains legacy.  Any other held result fails closed rather
+/// than being reported as a successful usable result.
+static NSString * _Nullable MADCLIServeVerificationStructureForResult(MADCLIServeDocument *entry,
+																	  id <MADDocumentDataProtocol> document,
+																	  MADDataResult *result,
+																	  id *publishedAtOut,
+																	  NSError **error) {
+	if (publishedAtOut != NULL) *publishedAtOut = [NSNull null];
+	if (result == nil) {
+		return entry.sessionCacheURL != nil ? @"session" : @"none";
+	}
+	if (MADCLIServeResultIsSessionOwned(entry, result)) {
+		return @"session";
+	}
+	NSString *identifier = result.identifier;
+	if (identifier.length > 0 && [entry.verifiedGenerationTokens containsObject: identifier]) {
+		NSString *publishedAt = entry.verifiedPublishedAtByGeneration[identifier];
+		if (publishedAt.length > 0 && publishedAtOut != NULL) *publishedAtOut = publishedAt;
+		return @"verified";
+	}
+	NSURL *stableMap = [document urlDataTableCache];
+	if (entry.loadedManifest == nil && stableMap != nil && result.columnMapURL != nil &&
+		[result.columnMapURL.path.stringByStandardizingPath isEqualToString: stableMap.path.stringByStandardizingPath]) {
+		return @"legacy";
+	}
+	if (error != NULL) {
+		*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+			@"The requested result is not a verified generation of this document; refresh the report before reading it.",
+			@"result", nil, nil);
+	}
+	return nil;
+}
 
 static void MADCLIServeSyncProtectedGenerationsLocked(MADCLIServeDocument *entry, BOOL alreadyLocked) {
 	if (entry == nil) return;
@@ -1312,6 +1395,7 @@ static void MADCLIServeClose(NSDictionary *params, NSMutableDictionary <NSNumber
 	[entry.pinnedGenerations removeAllObjects];
 	entry.manifestGenerationTokens = nil;
 	entry.loadedManifest = nil;
+	MADCLIServeClearVerifiedGenerations(entry);
 	if (entry.sessionCacheURL != nil) {
 		MADCLIRemoveSessionCache(entry.sessionCacheURL);
 		entry.sessionCacheURL = nil;
@@ -1823,6 +1907,7 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	BOOL transportOverride = transportConfiguration != nil;
 	BOOL sessionOnly = definitionDirty || endpointOverride || transportOverride || rowsPreview || parameterOverride;
 	if (sessionOnly && entry.sessionCacheURL == nil) {
+		MADCLIServeClearVerifiedGenerations(entry);
 		NSError *cacheError = nil;
 		NSURL *cache = MADCLICreateSessionCache(document, &cacheError);
 		if (cache == nil) {
@@ -1874,11 +1959,32 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	if (sessionOnly) {
 		entry.manifestGenerationTokens = nil;
 		entry.loadedManifest = nil;
+		MADCLIServeClearVerifiedGenerations(entry);
 	} else {
 		NSDictionary *publishedManifest = nil;
-		if (MADCLIReadReceipt(document, &publishedManifest, NULL) == MADCLIReceiptStateValid) {
+		NSError *receiptError = nil;
+		MADCLIServeClearVerifiedGenerations(entry);
+		if (MADCLIReadReceiptWithParameters(document, entry.parameterValues, &publishedManifest, &receiptError) ==
+			MADCLIReceiptStateValid) {
 			entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(publishedManifest);
 			entry.loadedManifest = publishedManifest;
+			id rootToken = publishedManifest[@"generation"];
+			MADDataResult *rootResult = document.currentResult;
+			if ([rootToken isKindOfClass: [NSString class]] && rootResult.identifier.length > 0 &&
+				[rootToken isEqualToString: rootResult.identifier]) {
+				MADCLIServeMarkGenerationVerified(entry, rootResult.identifier, publishedManifest);
+			}
+			NSDictionary *manifestNodes = [publishedManifest[@"nodes"] isKindOfClass: [NSDictionary class]]
+				? publishedManifest[@"nodes"] : @{};
+			for (NSNumber *key in document.nodeResults) {
+				MADDataResult *nodeResult = document.nodeResults[key];
+				id nodeEntry = manifestNodes[[NSString stringWithFormat: @"%lld", (long long)key.longLongValue]];
+				id token = [nodeEntry isKindOfClass: [NSDictionary class]] ? nodeEntry[@"generation"] : nil;
+				if ([token isKindOfClass: [NSString class]] && nodeResult.identifier.length > 0 &&
+					[token isEqualToString: nodeResult.identifier]) {
+					MADCLIServeMarkGenerationVerified(entry, nodeResult.identifier, publishedManifest);
+				}
+			}
 		} else {
 			entry.manifestGenerationTokens = nil;
 			entry.loadedManifest = nil;
@@ -1968,14 +2074,38 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 	__block NSError *loadError = nil;
 	BOOL wantsManifest = manifestOut != NULL;
 	BOOL ok = MADPublicationWithLock(cacheDirectory, -1, &loadError, ^BOOL(NSError **lockError) {
+		// A session preview owns a private unpublished cache.  It is self-contained
+		// and must never borrow the saved publication's receipt or node maps.
+		if (entry.sessionCacheURL != nil) {
+			MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
+			return YES;
+		}
 		if (document.currentResult != nil) {
-			// A result already installed from the shared publication (after a
-			// promotion or a clean refresh) still needs the receipt's manifest so a
-			// node read can install its retained generation.  A session preview is
-			// self-contained and must not borrow the saved receipt's nodes.
-			if (!wantsManifest || entry.sessionCacheURL != nil) {
+			if (!wantsManifest) {
 				MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
 				return YES;
+			}
+			NSString *installed = document.currentResult.identifier;
+			// A manifest this session already reviewed and verified remains the
+			// snapshot for its installed generation even after another publication
+			// replaces the on-disk receipt (same or different parameter binding).
+			NSDictionary *reviewed = entry.loadedManifest;
+			if (reviewed != nil) {
+				id reviewedRootToken = reviewed[@"generation"];
+				NSString *reviewedRoot = [reviewedRootToken isKindOfClass: [NSString class]]
+					? (NSString *)reviewedRootToken : nil;
+				if (reviewedRoot.length > 0 && [reviewedRoot isEqualToString: installed]) {
+					NSError *reviewedError = nil;
+					if (!MADPublicationVerifyGeneration(reviewed, document, installed, rawValues, &reviewedError)) {
+						if (lockError) *lockError = reviewedError;
+						return NO;
+					}
+					entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(reviewed);
+					MADCLIServeMarkGenerationVerified(entry, installed, reviewed);
+					selectedManifest = reviewed;
+					MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
+					return YES;
+				}
 			}
 			NSDictionary *structural = nil;
 			MADCLIReceiptState structuralState = MADCLIReadReceipt(document, &structural, lockError);
@@ -1985,21 +2115,48 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 				NSError *valueError = nil;
 				MADCLIReceiptState withValues = MADCLIReadReceiptWithParameters(document, rawValues, &manifest, &valueError);
 				if (withValues == MADCLIReceiptStateValid) {
-					entry.loadedManifest = manifest;
-					entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(manifest);
-					selectedManifest = manifest;
+					id manifestRootToken = manifest[@"generation"];
+					NSString *manifestRoot = [manifestRootToken isKindOfClass: [NSString class]]
+						? (NSString *)manifestRootToken : nil;
+					if (manifestRoot.length > 0 && [manifestRoot isEqualToString: installed]) {
+						// The current result claims the publication root but was not
+						// installed through this session's verification path (for
+						// example a stable-map reload after promotion).  Install the
+						// retained map so the served result is actually verified rather
+						// than accepted from an identifier match.
+						MADDataResult *previous = document.currentResult;
+						NSError *installError = nil;
+						if (!MADCLIInstallGeneration(document, manifest, manifestRoot, &installError)) {
+							if (lockError) *lockError = installError;
+							return NO;
+						}
+						if (previous != nil && previous.dataTable != document.currentResult.dataTable) {
+							MADCLIServeCloseResultConnections(previous, nil);
+						}
+						entry.loadedManifest = manifest;
+						entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(manifest);
+						MADCLIServeMarkGenerationVerified(entry, manifestRoot, manifest);
+						selectedManifest = manifest;
+					} else {
+						// A legacy/pre-receipt or otherwise unreviewed result stays in
+						// its compatibility state; a newer publication does not replace
+						// it or turn it into an invalid result.
+						entry.loadedManifest = nil;
+						entry.manifestGenerationTokens = nil;
+						selectedManifest = nil;
+					}
 				} else {
 					// The publication now on disk is a different binding/generation.
 					// If it still names the installed result, the receipt is unusable
 					// for that result and the read fails closed.  Otherwise this session
 					// keeps its already reviewed and pinned generation.
-					NSString *installed = document.currentResult.identifier;
-					BOOL samePublication = [structural[@"generation"] isEqualToString: installed];
+					NSString *installedGeneration = document.currentResult.identifier;
+					BOOL samePublication = [structural[@"generation"] isEqualToString: installedGeneration];
 					if (!samePublication) {
 						NSDictionary *nodes = structural[@"nodes"];
 						if ([nodes isKindOfClass: [NSDictionary class]]) {
 							for (NSString *key in nodes) {
-								if ([nodes[key][@"generation"] isEqualToString: installed]) {
+								if ([nodes[key][@"generation"] isEqualToString: installedGeneration]) {
 									samePublication = YES;
 									break;
 								}
@@ -2010,41 +2167,44 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 						if (lockError) *lockError = valueError;
 						return NO;
 					}
-					NSDictionary *reviewed = entry.loadedManifest;
-					if (reviewed != nil) {
-						NSString *reviewedToken = reviewed[@"generation"];
-						BOOL reviewedMatches = [reviewedToken isEqualToString: installed];
-						if (!reviewedMatches) {
-							NSDictionary *reviewedNodes = reviewed[@"nodes"];
-							if ([reviewedNodes isKindOfClass: [NSDictionary class]]) {
-								for (NSString *key in reviewedNodes) {
-									if ([reviewedNodes[key][@"generation"] isEqualToString: installed]) {
-										reviewedMatches = YES;
+					NSDictionary *reviewedManifest = entry.loadedManifest;
+					if (reviewedManifest != nil) {
+						NSString *tokenToVerify = nil;
+						id rootToken = reviewedManifest[@"generation"];
+						if ([rootToken isKindOfClass: [NSString class]] &&
+							[rootToken isEqualToString: installedGeneration]) {
+							tokenToVerify = rootToken;
+						}
+						if (tokenToVerify == nil) {
+							NSDictionary *nodes = reviewedManifest[@"nodes"];
+							if ([nodes isKindOfClass: [NSDictionary class]]) {
+								for (NSString *key in nodes) {
+									if ([nodes[key][@"generation"] isEqualToString: installedGeneration]) {
+										tokenToVerify = installedGeneration;
 										break;
 									}
 								}
 							}
 						}
-						if (reviewedMatches) {
+						if (tokenToVerify != nil) {
 							NSError *reviewedError = nil;
-							if (!MADPublicationVerifyGeneration(reviewed, document, installed, rawValues, &reviewedError)) {
+							if (!MADPublicationVerifyGeneration(reviewedManifest, document, tokenToVerify, rawValues, &reviewedError)) {
 								if (lockError) *lockError = reviewedError;
 								return NO;
 							}
-							entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(reviewed);
-							selectedManifest = reviewed;
-						} else {
-							entry.manifestGenerationTokens = nil;
-							selectedManifest = nil;
+							entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(reviewedManifest);
+							MADCLIServeMarkGenerationVerified(entry, tokenToVerify, reviewedManifest);
+							selectedManifest = reviewedManifest;
+							MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
+							return YES;
 						}
-					} else {
-						entry.manifestGenerationTokens = nil;
-						selectedManifest = nil;
 					}
+					entry.manifestGenerationTokens = nil;
+					selectedManifest = nil;
 				}
 			} else {
 				entry.manifestGenerationTokens = nil;
-				entry.loadedManifest = nil;
+				selectedManifest = nil;
 			}
 			MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
 			return YES;
@@ -2060,6 +2220,7 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 			}
 			entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(manifest);
 			entry.loadedManifest = manifest;
+			MADCLIServeMarkGenerationVerified(entry, generation, manifest);
 			selectedManifest = manifest;
 		} else {
 			[document resetCache];
@@ -2072,6 +2233,7 @@ static BOOL MADCLIServeLoadPublicationIfNeeded(MADCLIServeDocument *entry,
 			}
 			entry.manifestGenerationTokens = nil;
 			entry.loadedManifest = nil;
+			MADCLIServeClearVerifiedGenerations(entry);
 		}
 		// Pin every generation named by the receipt under the same lock that
 		// selected it: a competing publisher may prune only what is unpinned.
@@ -2170,6 +2332,7 @@ static BOOL MADCLIServeInstallNodeGeneration(MADCLIServeDocument *entry,
 				@"The node generation could not be verified; refresh the report.", @"result", nil, nil);
 			return NO;
 		}
+		MADCLIServeMarkGenerationVerified(entry, token, manifest);
 		MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
 		return YES;
 	});
@@ -2233,6 +2396,20 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 	}
 	if (!MADCLIServeResultIsCurrent(entry, &error)) {
 		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(error));
+		return;
+	}
+
+	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
+	MADDataResult *resultForQuery = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+	id publishedAt = [NSNull null];
+	NSError *verificationError = nil;
+	NSString *verificationStructure = MADCLIServeVerificationStructureForResult(entry, document,
+		resultForQuery, &publishedAt, &verificationError);
+	if (verificationStructure == nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+			MADCLIDescriptionForError(verificationError ?: MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+				@"The requested result is not a verified generation of this document; refresh the report before reading it.",
+				@"result", nil, nil)));
 		return;
 	}
 
@@ -2313,39 +2490,6 @@ static void MADCLIServeNodeResult(NSDictionary *params, NSMutableDictionary <NSN
 		}
 	}
 
-	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
-	MADDataResult *resultForQuery = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
-	// The publication time belongs only to a result the receipt names.  A fresh open
-	// already loaded the manifest; a session that refreshed has its result in memory,
-	// so read the receipt for metadata and match it to this node before reporting a
-	// publication time.  A preview or a competing generation reports none.
-	NSDictionary *publication = manifest;
-	if (publication == nil) {
-		NSDictionary *receipt = nil;
-		if (MADCLIReadReceiptWithParameters(document, entry.parameterValues, &receipt, NULL) == MADCLIReceiptStateValid) publication = receipt;
-	}
-	id publishedAt = [NSNull null];
-	NSString *verificationStructure = @"session";
-	if (resultForQuery.identifier.length > 0 && publication != nil) {
-		NSString *publishedGeneration = rootNode
-			? publication[@"generation"]
-			: publication[@"nodes"][@(query.identifier).stringValue][@"generation"];
-		if ([publishedGeneration isKindOfClass: [NSString class]] &&
-			[publishedGeneration isEqualToString: resultForQuery.identifier]) {
-			verificationStructure = @"verified";
-			if ([publication[@"publishedAt"] isKindOfClass: [NSString class]]) {
-				publishedAt = publication[@"publishedAt"];
-			}
-		} else {
-			verificationStructure = @"invalid";
-		}
-	} else if (publication != nil) {
-		verificationStructure = @"invalid";
-	} else if (entry.sessionCacheURL != nil) {
-		verificationStructure = @"session";
-	} else {
-		verificationStructure = resultForQuery != nil ? @"legacy" : @"none";
-	}
 	NSMutableDictionary *resultObject = [@{
 		@"query": @(query.identifier),
 		@"name": query.name ?: @"",
@@ -2588,6 +2732,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 							MADCLIDescriptionForError(manifestError));
 						return;
 					}
+					MADCLIServeMarkGenerationVerified(entry, requestedGeneration, storedManifest);
 					exportManifest = storedManifest;
 				}
 			}
@@ -2602,6 +2747,76 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				return;
 			}
 			MADCLIServeSyncProtectedGenerations(entry);
+		} else if (entry.loadedManifest != nil &&
+				   [MADPublicationManifestGenerationTokens(entry.loadedManifest) containsObject: requestedGeneration]) {
+			// A generation from the manifest this session already reviewed and
+			// pinned remains selectable after a newer publication replaces the
+			// on-disk receipt.  Verify, pin and install it from that retained
+			// manifest; never substitute the newer publication's generation.
+			NSDictionary<NSString *, id> *rawParameterValues = nil;
+			NSDictionary<NSString *, id> *normalizedParameterValues = nil;
+			NSArray<MADQLParameterDeclaration *> *parameterDeclarations = nil;
+			NSError *parameterError = nil;
+			if (!MADCLIServeResolveParameterValues(entry, params, YES, &rawParameterValues,
+												   &normalizedParameterValues, &parameterDeclarations, &parameterError)) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					MADCLIDescriptionForError(parameterError));
+				return;
+			}
+			if (entry.normalizedParameterValues != nil &&
+				![normalizedParameterValues isEqualToDictionary: entry.normalizedParameterValues]) {
+				NSError *mismatch = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The reviewed generation was produced with different parameter values.",
+					@"export", nil, nil);
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(mismatch));
+				return;
+			}
+			NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+			__block NSDictionary *selectedManifest = nil;
+			__block NSError *selectionError = nil;
+			NSDictionary *reviewedManifest = entry.loadedManifest;
+			BOOL selected = MADPublicationWithLock(cacheDirectory, -1, &cacheError, ^BOOL(NSError **lockError) {
+				if (!MADCLIVerifyGenerationWithParameters(reviewedManifest, document, requestedGeneration,
+														  rawParameterValues, lockError)) {
+					selectionError = lockError != nil ? *lockError : nil;
+					return NO;
+				}
+				int64_t tokenQuery = MADCLIQueryIdentifierForGeneration(reviewedManifest, requestedGeneration);
+				int64_t expectedQuery = rootNode ? 0 : query.identifier;
+				if (tokenQuery != expectedQuery) {
+					selectionError = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+						@"The reviewed generation belongs to a different query; refresh and review this node again.",
+						@"export", nil, nil);
+					if (lockError) *lockError = selectionError;
+					return NO;
+				}
+				entry.manifestGenerationTokens = MADCLIManifestGenerationTokens(reviewedManifest);
+				MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
+				if (!MADCLIInstallGeneration(document, reviewedManifest, requestedGeneration, lockError)) {
+					selectionError = lockError != nil ? *lockError : nil;
+					return NO;
+				}
+				MADCLIServeMarkGenerationVerified(entry, requestedGeneration, reviewedManifest);
+				MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
+				selectedManifest = reviewedManifest;
+				return YES;
+			});
+			if (!selected) {
+				NSError *failure = selectionError ?: cacheError ?:
+					MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+						@"The reviewed generation is no longer available.", @"export", nil, nil);
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					MADCLIDescriptionForError(failure));
+				return;
+			}
+			MADCLIServeAdoptParameterValues(entry, rawParameterValues, normalizedParameterValues, parameterDeclarations);
+			MADDataResult *reviewed = rootNode ? document.currentResult : document.nodeResults[@(query.identifier)];
+			if (![reviewed.identifier isEqualToString: requestedGeneration]) {
+				MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+					@"The reviewed generation could not be installed for this query.");
+				return;
+			}
+			exportManifest = selectedManifest;
 		} else {
 			NSDictionary<NSString *, id> *rawParameterValues = nil;
 			NSDictionary<NSString *, id> *normalizedParameterValues = nil;
@@ -2649,6 +2864,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 					selectionError = lockError != nil ? *lockError : nil;
 					return NO;
 				}
+				MADCLIServeMarkGenerationVerified(entry, requestedGeneration, manifest);
 				MADCLIServeSyncProtectedGenerationsLocked(entry, YES);
 				selectedManifest = manifest;
 				return YES;

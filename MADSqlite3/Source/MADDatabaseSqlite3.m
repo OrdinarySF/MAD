@@ -3104,7 +3104,9 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 			description, NSLocalizedString(@"The column map's column list and type list disagree.", @"Failure reason when a column map's names and logical types have different lengths."));
 		return NO;
 	}
-	char *pragmaSQL = sqlite3_mprintf("PRAGMA table_info(\"%w\");", tableName.UTF8String);
+	// table_xinfo includes generated and hidden columns that table_info omits.
+	// MAD result tables must contain only ordinary stored columns in map order.
+	char *pragmaSQL = sqlite3_mprintf("PRAGMA table_xinfo(\"%w\");", tableName.UTF8String);
 	if (pragmaSQL == NULL) {
 		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
 			description, NSLocalizedString(@"The result table schema could not be read.", @"Failure reason when the schema query cannot be allocated."));
@@ -3122,14 +3124,23 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 	}
 	NSMutableArray<NSString *> *actualNames = [NSMutableArray array];
 	NSMutableArray<NSString *> *actualTypes = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *actualHidden = [NSMutableArray array];
 	BOOL readOK = YES;
 	NSString *readReason = nil;
+	int columnCount = sqlite3_column_count(statement);
+	if (columnCount < 7) {
+		sqlite3_finalize(statement);
+		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+			description, NSLocalizedString(@"The result table schema did not report column visibility.", @"Failure reason when SQLite cannot report generated or hidden columns."));
+		return NO;
+	}
 	int stepResult = SQLITE_ROW;
 	while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
 		const unsigned char *nameBytes = sqlite3_column_text(statement, 1);
 		int nameLength = sqlite3_column_bytes(statement, 1);
 		const unsigned char *typeBytes = sqlite3_column_text(statement, 2);
 		int typeLength = sqlite3_column_bytes(statement, 2);
+		int hidden = sqlite3_column_int(statement, 6);
 		if (nameBytes == NULL || nameLength < 0) {
 			readOK = NO;
 			readReason = NSLocalizedString(@"The result table schema returned an unreadable column name.", @"Failure reason when SQLite cannot decode a column name from the schema.");
@@ -3152,6 +3163,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		}
 		[actualNames addObject: name];
 		[actualTypes addObject: declared];
+		[actualHidden addObject: @(hidden)];
 	}
 	if (readOK && stepResult != SQLITE_DONE) {
 		const char *message = sqlite3_errmsg(database);
@@ -3176,10 +3188,44 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 			[NSString stringWithFormat: @"no such table: %@", tableName]);
 		return NO;
 	}
-	// The expected result object must be an ordinary table, not a view or other
-	// schema object that imitates the table's column names.
+	// The expected result object must be an ordinary rowid table.  Views,
+	// virtual and shadow tables, and WITHOUT ROWID tables all fail the
+	// unqualified `WHERE rowid = ?` / `SELECT ..., rowid` reads MAD uses.
 	NSString *objectType = nil;
+	BOOL withoutRowID = NO;
+	BOOL tableKindKnown = NO;
+	BOOL tableListUnsupported = NO;
 	{
+		sqlite3_stmt *kindStatement = NULL;
+		int kindPrepare = sqlite3_prepare_v2(database,
+			"SELECT type, wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1;", -1, &kindStatement, NULL);
+		if (kindPrepare == SQLITE_OK && kindStatement != NULL) {
+			sqlite3_bind_text(kindStatement, 1, tableName.UTF8String, -1, SQLITE_TRANSIENT);
+			int kindStep = sqlite3_step(kindStatement);
+			if (kindStep == SQLITE_ROW) {
+				const unsigned char *typeBytes = sqlite3_column_text(kindStatement, 0);
+				int typeLength = sqlite3_column_bytes(kindStatement, 0);
+				if (typeBytes != NULL && typeLength > 0) {
+					objectType = [[NSString alloc] initWithBytes: typeBytes length: (NSUInteger)typeLength encoding: NSUTF8StringEncoding];
+				}
+				withoutRowID = sqlite3_column_int(kindStatement, 1) != 0;
+				tableKindKnown = objectType != nil;
+			}
+			int kindFinalize = sqlite3_finalize(kindStatement);
+			if ((kindStep != SQLITE_ROW && kindStep != SQLITE_DONE) || kindFinalize != SQLITE_OK) {
+				if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+					description, NSLocalizedString(@"The result table identity could not be verified.", @"Failure reason when the SQLite schema cannot be queried for the result table."));
+				return NO;
+			}
+		} else {
+			if (kindStatement != NULL) sqlite3_finalize(kindStatement);
+			tableListUnsupported = YES;
+		}
+	}
+	if (tableListUnsupported) {
+		// SQLite before 3.37 has no table_list; the shipped runtime is 3.53.3,
+		// but keep a conservative fallback that still refuses views and tables
+		// without an implicit rowid.
 		sqlite3_stmt *typeStatement = NULL;
 		if (sqlite3_prepare_v2(database, "SELECT type FROM sqlite_master WHERE name = ?1 AND type IN ('table','view');", -1, &typeStatement, NULL) != SQLITE_OK ||
 			typeStatement == NULL) {
@@ -3203,13 +3249,85 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 				description, NSLocalizedString(@"The result table identity could not be verified.", @"Failure reason when the SQLite schema cannot be queried for the result table."));
 			return NO;
 		}
+		tableKindKnown = objectType != nil;
+		if ([objectType isEqualToString: @"table"]) {
+			char *rowidSQL = sqlite3_mprintf("SELECT rowid FROM \"%w\" LIMIT 0;", tableName.UTF8String);
+			sqlite3_stmt *rowidStatement = NULL;
+			BOOL rowidOK = rowidSQL != NULL &&
+				sqlite3_prepare_v2(database, rowidSQL, -1, &rowidStatement, NULL) == SQLITE_OK &&
+				rowidStatement != NULL;
+			if (rowidStatement != NULL) sqlite3_finalize(rowidStatement);
+			sqlite3_free(rowidSQL);
+			if (!rowidOK) withoutRowID = YES;
+		}
 	}
-	if (![objectType isEqualToString: @"table"]) {
-		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
-			description, [NSString stringWithFormat:
+	if (!tableKindKnown || ![objectType isEqualToString: @"table"]) {
+		NSString *reason = nil;
+		if ([objectType isEqualToString: @"view"]) {
+			reason = [NSString stringWithFormat:
 				NSLocalizedString(@"The result object '%@' is not an ordinary table.", @"Failure reason when the expected result table name resolves to a view or other schema object; %@ is the table name."),
+				tableName];
+		} else if ([objectType isEqualToString: @"virtual"]) {
+			reason = [NSString stringWithFormat:
+				NSLocalizedString(@"The result object '%@' is not an ordinary table: virtual tables are not supported.", @"Failure reason when the result table name resolves to a virtual table; %@ is the table name."),
+				tableName];
+		} else if ([objectType isEqualToString: @"shadow"]) {
+			reason = [NSString stringWithFormat:
+				NSLocalizedString(@"The result object '%@' is not an ordinary table: shadow tables are not supported.", @"Failure reason when the result table name resolves to a virtual table shadow table; %@ is the table name."),
+				tableName];
+		} else if (objectType.length > 0) {
+			reason = [NSString stringWithFormat:
+				NSLocalizedString(@"The result object '%1$@' is not an ordinary table (%2$@).", @"Failure reason when the result table name resolves to another schema object kind; %1$@ table name, %2$@ kind."),
+				tableName, objectType];
+		} else {
+			reason = [NSString stringWithFormat:
+				NSLocalizedString(@"The result object '%@' is not an ordinary table.", @"Failure reason when the expected result table name resolves to a view or other schema object; %@ is the table name."),
+				tableName];
+		}
+		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+			description, reason);
+		return NO;
+	}
+	if (withoutRowID) {
+		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+			description,
+			[NSString stringWithFormat:
+				NSLocalizedString(@"The result object '%@' is not an ordinary table: WITHOUT ROWID tables have no rowid identity.", @"Failure reason when the result table is a WITHOUT ROWID table; %@ is the table name."),
 				tableName]);
 		return NO;
+	}
+	for (NSUInteger index = 0; index < actualNames.count; index++) {
+		NSInteger hidden = actualHidden[index].integerValue;
+		if (hidden == 0) continue;
+		NSString *kind = hidden == 1
+			? NSLocalizedString(@"hidden column", @"Failure reason when a result table contains a hidden virtual-table column.")
+			: (hidden == 2
+				? NSLocalizedString(@"generated virtual column", @"Failure reason when a result table contains a generated VIRTUAL column.")
+				: (hidden == 3
+					? NSLocalizedString(@"generated stored column", @"Failure reason when a result table contains a generated STORED column.")
+					: [NSString stringWithFormat: NSLocalizedString(@"hidden column (flag %ld)", @"Failure reason when a result table column reports an unknown hidden flag; %ld is the flag."), (long)hidden]));
+		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+			description,
+			[NSString stringWithFormat:
+				NSLocalizedString(@"The result table '%1$@' contains the %2$@ '%3$@'; generated and hidden columns are not part of the published result schema.",
+					@"Failure reason when a result table has a generated or hidden column; %1$@ table name, %2$@ column kind, %3$@ column name."),
+				tableName, kind, actualNames[index]]);
+		return NO;
+	}
+	// Explicit columns named rowid/_rowid_/oid shadow SQLite's implicit row
+	// identity aliases (ascii case-insensitive).  MAD row reads use unqualified
+	// rowid/ROWID, so such a physical table cannot address its rows reliably.
+	for (NSString *actualName in actualNames) {
+		NSString *lower = actualName.lowercaseString;
+		if ([lower isEqualToString: @"rowid"] || [lower isEqualToString: @"_rowid_"] || [lower isEqualToString: @"oid"]) {
+			if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+				description,
+				[NSString stringWithFormat:
+					NSLocalizedString(@"The result table '%1$@' defines an explicit column '%2$@' that shadows SQLite's rowid identity; MAD result tables must use the implicit rowid.",
+						@"Failure reason when a result table column shadows a SQLite rowid alias; %1$@ table name, %2$@ column name."),
+					tableName, actualName]);
+			return NO;
+		}
 	}
 	if (actualNames.count != columnNames.count) {
 		if (error != NULL) *error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,

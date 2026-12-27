@@ -2176,6 +2176,96 @@ static void testReadOnlyCacheLoadRefusesRowSchemaMismatch(void) {
 	MADSelectRemoveTempDirectory(directory);
 }
 
+static void testReadOnlyCacheLoadRefusesNonRowidGeneratedAndShadowedIdentitySchemas(void) {
+	NSURL *directory = MADSelectMakeTempDirectory();
+
+	NSArray<NSString *> *labels = @[@"WITHOUT ROWID", @"generated extra virtual", @"generated extra stored",
+		@"generated rowid", @"explicit rowid", @"explicit ROWID", @"explicit RoWiD",
+		@"explicit _rowid_", @"explicit oid", @"virtual FTS5 table"];
+	for (NSUInteger index = 0; index < labels.count; index++) {
+		NSString *label = labels[index];
+		NSUInteger tag = 810 + index;
+		NSError *error = nil;
+		MADDataTableFast *source = MADIntegrityCachedSchemaTable(directory, tag, &error);
+		if (source == nil) { MAD_PASS(source != nil, "%s fixture: %s", [label UTF8String], [[error description] UTF8String]); continue; }
+		NSDictionary *plist = [source copyPlist];
+		NSString *idKey = MADIntegrityColumnKeyForIdentifier(source, @"id");
+		NSString *amountKey = MADIntegrityColumnKeyForIdentifier(source, @"amount");
+		NSDictionary *plistToUse = plist;
+		NSString *expectedReason = @"";
+		BOOL mutated = NO;
+		if (index == 9) {
+			NSString *sql = [NSString stringWithFormat:
+				@"ALTER TABLE t%lu RENAME TO base_t%lu;"
+				@" CREATE VIRTUAL TABLE t%lu USING fts5(\"%@\", \"%@\");"
+				@" INSERT INTO t%lu (\"%@\", \"%@\") VALUES ('a', '12.50');",
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag, idKey, amountKey,
+				(unsigned long)tag, idKey, amountKey];
+			mutated = MADIntegrityRawExec(source, sql);
+			expectedReason = @"virtual tables are not supported";
+		} else if (index == 0) {
+			NSString *sql = [NSString stringWithFormat:
+				@"CREATE TABLE rebuild (\"%@\" TEXT, \"%@\" TEXT MAD_DECIMAL, PRIMARY KEY (\"%@\")) WITHOUT ROWID;"
+				@" INSERT INTO rebuild (\"%@\", \"%@\") SELECT \"%@\", \"%@\" FROM t%lu;"
+				@" DROP TABLE t%lu; ALTER TABLE rebuild RENAME TO t%lu;",
+				idKey, amountKey, idKey, idKey, amountKey, idKey, amountKey,
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+			expectedReason = @"WITHOUT ROWID";
+		} else if (index >= 4 && index <= 8) {
+			NSArray<NSString *> *aliases = @[@"rowid", @"ROWID", @"RoWiD", @"_rowid_", @"oid"];
+			NSString *alias = aliases[index - 4];
+			NSMutableDictionary *map = [plist mutableCopy];
+			NSMutableArray *keys = [plist[@"columnKeys"] mutableCopy];
+			NSMutableDictionary *columns = [plist[@"columns"] mutableCopy];
+			columns[alias] = columns[idKey];
+			[columns removeObjectForKey:idKey];
+			for (NSUInteger i = 0; i < keys.count; i++) {
+				if ([keys[i] isEqualToString:idKey]) keys[i] = alias;
+			}
+			map[@"columnKeys"] = keys;
+			map[@"columns"] = columns;
+			plistToUse = map;
+			NSString *sql = [NSString stringWithFormat:
+				@"CREATE TABLE rebuild (\"%@\" TEXT, \"%@\" TEXT MAD_DECIMAL);"
+				@" INSERT INTO rebuild (\"%@\", \"%@\") SELECT \"%@\", \"%@\" FROM t%lu;"
+				@" DROP TABLE t%lu; ALTER TABLE rebuild RENAME TO t%lu;",
+				alias, amountKey, alias, amountKey, idKey, amountKey,
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+			expectedReason = @"shadows SQLite's rowid identity";
+		} else {
+			BOOL stored = (index == 2);
+			NSString *extra = (index == 3)
+				? [NSString stringWithFormat:@"\"rowid\" INTEGER GENERATED ALWAYS AS (1) VIRTUAL"]
+				: [NSString stringWithFormat:@"\"generated_extra\" TEXT GENERATED ALWAYS AS ('x') %@",
+					stored ? @"STORED" : @"VIRTUAL"];
+			NSString *sql = [NSString stringWithFormat:
+				@"CREATE TABLE rebuild (\"%@\" TEXT, \"%@\" TEXT MAD_DECIMAL, %@);"
+				@" INSERT INTO rebuild (\"%@\", \"%@\") SELECT \"%@\", \"%@\" FROM t%lu;"
+				@" DROP TABLE t%lu; ALTER TABLE rebuild RENAME TO t%lu;",
+				idKey, amountKey, extra, idKey, amountKey, idKey, amountKey,
+				(unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
+			mutated = MADIntegrityRawExec(source, sql);
+			expectedReason = (index == 3) ? @"generated" : (stored ? @"generated stored" : @"generated virtual");
+		}
+		MAD_PASS(mutated, "%s mutation", [label UTF8String]);
+		[source closeConnections];
+		MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:tag cacheDirectory:directory];
+		error = nil;
+		BOOL loaded = [reloaded loadWithPlist:plistToUse error:&error];
+		MAD_PASS(!loaded, "%s must be refused", [label UTF8String]);
+		MAD_PASS(error != nil && [error.domain isEqualToString:MADDatabaseSqlite3ErrorDomain]
+				 && error.code == MADDatabaseSqlite3ErrorRowSchemaMismatch,
+				 "%s reports schema mismatch: %s", [label UTF8String], [[error description] UTF8String]);
+		NSString *reason = error.userInfo[NSLocalizedFailureReasonErrorKey] ?: error.localizedDescription ?: @"";
+		MAD_PASS([reason rangeOfString:expectedReason].location != NSNotFound,
+				 "%s reason: %s", [label UTF8String], [reason UTF8String]);
+	}
+
+	MADSelectRemoveTempDirectory(directory);
+}
+
 MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testGroupKeysProducePositionalColumnValuePairs),
 	MAD_TEST(testEmptyGroupKeysProduceAnEmptyClause),
@@ -2214,6 +2304,7 @@ MAD_TEST_MAIN("MADDataTableFastSelectTests",
 	MAD_TEST(testReadOnlyCacheLoadRefusesRowCountDisagreement),
 	MAD_TEST(testReadOnlyCacheLoadRefusesMissingTableAndMalformedCount),
 	MAD_TEST(testReadOnlyCacheLoadRefusesRowSchemaMismatch),
+	MAD_TEST(testReadOnlyCacheLoadRefusesNonRowidGeneratedAndShadowedIdentitySchemas),
 	MAD_TEST(testReadOnlyCacheLoadPreservesSqlNullEmptyZeroAndZeroRows),
 	MAD_TEST(testReadOnlyCacheRowReadFailuresCannotBecomeNullRows),
 	MAD_TEST(testLoadWithPlistRejectsMalformedRecordedRowCounts),

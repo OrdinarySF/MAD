@@ -154,6 +154,9 @@ typedef void (^MADHeadlessPublicationCommitObserver)(NSURL *cacheDirectory, NSSt
 /// reviewed publication without touching the latest one.
 - (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
 												 error:(NSError * _Nullable __autoreleasing *)error;
+- (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+									 queryIdentifier:(int64_t)queryIdentifier
+												 error:(NSError * _Nullable __autoreleasing *)error;
 
 /// Makes `result` the document's current generation for a pinned read.  The
 /// root replaces `currentResult`; a non-root node is installed in

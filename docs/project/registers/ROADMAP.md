@@ -72,12 +72,17 @@ and `TODO.md` is never edited by agents.
   evidence and remaining scope.
 - R1.0B result-schema integrity is an implementation candidate on
   `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6` and
-  `08e946f15` (not merged): shared logical map validation, SQLite result-table
-  identity/column/declared-type and cell storage-class validation, document
-  type/scale cross-checks, additive verification metadata, COUNT aggregate
-  typing and Apple/Linux/Windows/CLI regression coverage address `BUG-076`,
-  `BUG-077` and `BUG-078` within the current receipt format. Review, CI and
-  merge approval remain pending; receipt v3/content binding (`BUG-073`),
+  `08e946f15`, plus independent-review correction commits (not merged): shared
+  logical map validation, SQLite ordinary-rowid result-table
+  identity/column/declared-type and cell storage-class validation (generated/
+  hidden/virtual/shadow/`WITHOUT ROWID` and explicit rowid-alias protection),
+  query-scoped document type/scale cross-checks, actually-verified serve
+  generation state with reviewed-manifest/pin retention, additive verification
+  metadata, COUNT aggregate typing and Apple/Linux/Windows/CLI regression
+  coverage address `BUG-076`, `BUG-077` and `BUG-078` within the current
+  receipt format and documented unresolved-identifier/scale limits. Native UI
+  paths remain source-audited only (UI-095 direct-print gap retained). Review,
+  CI and merge approval remain pending; receipt v3/content binding (`BUG-073`),
   legacy policy (`BUG-079`) and derived layout identity (`BUG-080`) remain
   open.
 - Verified result publication, pinned/offline reads, private operation scratch and

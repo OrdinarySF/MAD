@@ -342,21 +342,27 @@ errors or treating normal exhaustion/early termination as failure. These
 corrections do not change the remaining R1.0B–R1.0E scope, persistent formats,
 field types or content-integrity claims.
 
-### R1.0B implementation status (2026-12-26, candidate on `fix/r10b-result-schema-integrity`)
+### R1.0B implementation status (2026-12-26, candidate on `fix/r10b-result-schema-integrity`, independent-review corrections)
 
 Implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and
-`08e946f15d73254049d24455f24951a2f4159a6f` (not yet merged) implement the
-approved R1.0B scope: schema/column/type validation and complete error
-propagation through result consumers. The follow-up `08e946f15` accepts
+`08e946f15d73254049d24455f24951a2f4159a6f`, followed by the independent-review
+correction commits on `fix/r10b-result-schema-integrity` (not yet merged),
+implement the approved R1.0B scope: schema/column/type validation and complete
+error propagation through result consumers. The follow-up `08e946f15` accepts
 canonical driver/representation type families in the document schema
 cross-check (for example a Date schema field over a published String column)
 while retaining refusal of Integer vs Decimal/Number/String and Decimal vs
-approximate/String contradictions. It corrects
+approximate/String contradictions. Independent-review corrections tighten
+physical SQLite row identity, scope document schema cross-checks to the query
+that produced each result, and make `serve` verification states reflect
+actually verified generations rather than identifier matches. They correct
 **BUG-076**, **BUG-077** and **BUG-078** within the current receipt v1/v2
-format; it does not add receipt v3 fields, row-content digests, new persistent
-formats, encryption/authenticity claims or UI redesign. **BUG-073** (same-count
-content binding), **BUG-079** (owner legacy/unverified surface policy) and
-**BUG-080** (derived layout cache content identity) remain open.
+format and the limits recorded below; they do not add receipt v3 fields,
+row-content digests, new persistent formats, encryption/authenticity claims or
+UI redesign. **BUG-073** (same-count content binding), **BUG-079** (owner
+legacy/unverified surface policy) and **BUG-080** (derived layout cache
+content identity) remain open. Native app UI error/printing paths were
+source-audited only, not runtime-exercised for R1.0B.
 
 #### Validation architecture and ownership
 
@@ -373,8 +379,8 @@ storage details:
   column object is constructed.
 - **Federated result acquisition (`MADDataTableFast.m`):** after the R1.0A
   physical row-file and observed-count checks, the expected row table
-  (`t<tag>`) must exist as an ordinary SQLite table (not a view), declare
-  exactly the mapped columns in order, and use a declared type compatible
+  (`t<tag>`) must exist as an ordinary rowid SQLite table, declare exactly
+  the mapped ordinary columns in order, and use a declared type compatible
   with each logical type. Column map identity/locator fields (`tag`, row
   database name) must be well-typed. A zero-column map with observed rows is
   refused. Empty historical zero-row row files remain accepted where the
@@ -382,52 +388,72 @@ storage details:
   inspect in that representation.
 - **SQLite physical schema and cell validation (`MADDatabaseSqlite3.h/.m`):**
   `+verifyResultTableSchema:tableName:columnNames:logicalColumnTypes:error:`
-  performs metadata-only `PRAGMA table_info` and `sqlite_master` inspection
-  (never row values); table/column/type failures map to
-  `MADDatabaseSqlite3ErrorRowSchemaMismatch` (4789); missing table remains
-  `MADDatabaseSqlite3ErrorExecuteFailed` with `no such table`. The shared
-  error-aware decoder checks each cell's SQLite storage class against the
-  logical type and refuses contradictions as
+  performs metadata-only `PRAGMA table_xinfo`, `PRAGMA table_list` and
+  `sqlite_master` inspection (never row values). MAD result readers address
+  rows through unqualified `rowid`/`ROWID`, so the object must be an ordinary
+  rowid table: views, virtual tables, shadow tables and `WITHOUT ROWID` tables
+  are refused; generated virtual/stored columns and hidden columns are refused
+  through `table_xinfo`; explicit physical columns named `rowid`, `_rowid_`
+  or `oid` (ASCII case-insensitive) are refused because they shadow SQLite's
+  identity aliases. An ordinary row table with `INTEGER PRIMARY KEY` (rowid
+  alias), non-integer/composite key, or `STRICT` remains supported, as do
+  historical declared-type representations and zero-row ordinary tables. A
+  legitimate user-facing logical column named `rowid` maps to a physical
+  `c<hash>` result column and is unaffected. Table/column/row-identity/type
+  failures map to `MADDatabaseSqlite3ErrorRowSchemaMismatch` (4789); missing
+  table remains `MADDatabaseSqlite3ErrorExecuteFailed` with `no such table`.
+  The shared error-aware decoder checks each cell's SQLite storage class
+  against the logical type and refuses contradictions as
   `MADDatabaseSqlite3ErrorValueUnrepresentable` (4786, CLI `E_OUTPUT`).
   Unknown/Null columns remain permissive; temporal values accept canonical
   TEXT and historical numeric epoch storage; binary accepts BLOB; Geometry
   accepts TEXT/BLOB; SQL NULL is valid for every logical type.
-- **Document cross-check (`MADDocumentExecution.m`,
-  `MADReportExportSource.m`):** loaded result metadata is compared with
-  unambiguous schema fields from the document's active model (including
-  composition outputs). A known schema logical type must be compatible with the
-  result column's logical type. Canonical driver/representation families are
-  accepted (temporal schema types with String/temporal columns; Bit with
+- **Query-scoped document cross-check (`MADDocumentExecution.m`,
+  `MADReportExportSource.m`):** loaded result metadata is compared only with
+  schema fields declared by the query that produced that result. Query
+  identity is explicit: generation root `0` resolves the report root query
+  (composed root or ordinary default query), and a positive node identifier
+  resolves that node query's declared fields. Composing query outputs resolve
+  by their output keys; ordinary/leaf query fields resolve by their exact
+  driver field identifiers (including driver dialect quoting and legacy forms).
+  A known schema logical type must be compatible with the result column's
+  logical type. Canonical driver/representation families are accepted
+  (temporal schema types with String/temporal columns; Bit with
   Bit/integer/Number; integer width families; Float/Double/Number approximate
   families; Decimal under legacy schema Number; text families String/VarChar/
   Set; Enum with text/integer; Geometry with String/binary; Blob/Image with
   binary), while Integer vs Decimal/Number/String, Decimal vs approximate/
-  String and unrelated families are refused. For Decimal and
-  Number columns whose schema field declares a positive `decimals` scale, the
-  map's `dataPercision` must equal it. Ambiguous output keys or undeclared
-  scale (`0`/unknown) are left to DESIGN-014/DESIGN-008 rather than guessed.
+  String and unrelated families are refused. For Decimal and Number columns
+  whose query schema field declares a positive `decimals` scale, the map's
+  `dataPercision` must equal it. Independent composition nodes with identical
+  physical identifiers/source aliases (for example two `amounts0.amount`
+  projections with different schemas) each resolve against their own query
+  declaration; a node identifier absent from the document definition fails
+  closed. Ambiguous identifiers within one query or undeclared scale
+  (`0`/unknown) are not guessed and remain DESIGN-014/DESIGN-008 gaps.
   Failure maps to `MADDocumentExecutionErrorNotVerified` and CLI
   `E_GENERATION`; the loaded table is closed and no result is installed.
-- **Consumers:** `inspect`, `result --summary`, `serve node-result`, and
-  reviewed-generation selection share the engine load path, so schema/scale
-  failures refuse before reporting availability or reading rows; exporters
-  and native viewers receive the same errors. No duplicate CLI/serve/export
-  schema validator was added.
+- **Consumers:** `inspect`, `result --summary`, `serve node-result`,
+  reviewed-generation selection and shared headless exporters use this engine
+  load path, so schema/scale failures refuse before reporting availability or
+  reading rows. Native viewer error/printing paths share the engine source but
+  were source-audited only for R1.0B, not runtime-exercised. No duplicate
+  CLI/serve/export schema validator was added.
 
 #### Authoritative metadata and verification matrix
 
 | Property | Authoritative source(s) | R1.0B verification | Remaining limitation / dependency |
 |---|---|---|---|
-| Expected result table identity | Map `urlFastCache` + `tag`; receipt `rowFile`/`columnMapFile`; SQLite `sqlite_master` | Map encodes a string row name and unsigned integer tag; receipt names/map locator must agree; the mapped table must exist as an ordinary table, not a view; row database path resolved read-only | Receipt v1/v2 does not bind the table `tag` independently; a tampered `tag` pointing to another same-schema table in the same file is not distinguishable without a receipt field (DESIGN-014) |
-| Column identity and order | Ordered `columnKeys` and per-column metadata; receipt column order; SQLite `PRAGMA table_info` | Non-empty unique keys; metadata count/key set equality; unique identifiers; physical names and order must match map exactly | Duplicate logical identifiers in a legacy cache are refused rather than repaired; no schema migration is attempted |
+| Expected result table identity | Map `urlFastCache` + `tag`; receipt `rowFile`/`columnMapFile`; SQLite `PRAGMA table_xinfo`/`pragma_table_list`/`sqlite_master` | Map encodes a string row name and unsigned integer tag; receipt names/map locator must agree; mapped object is an ordinary rowid table: views, virtual/shadow tables and `WITHOUT ROWID` rejected; generated/hidden columns rejected; explicit physical `rowid`/`_rowid_`/`oid` aliases (any case) rejected; `INTEGER PRIMARY KEY`/ordinary rowid tables accepted; row database path resolved read-only | Receipt v1/v2 does not bind the table `tag` independently; a tampered `tag` pointing to another same-schema table in the same file is not distinguishable without a receipt field (DESIGN-014) |
+| Column identity and order | Ordered `columnKeys` and per-column metadata; receipt column order; SQLite `PRAGMA table_xinfo` | Non-empty unique keys; metadata count/key set equality; unique identifiers; physical ordinary column names (`hidden` = 0) and order must match map exactly | Duplicate logical identifiers in a legacy cache are refused rather than repaired; no schema migration is attempted |
 | Names/identifiers and display metadata | Map `identifier`, `fieldName`, `caption`; document query outputs | Non-empty string identifier; optional string display names; unknown extra metadata keys refused; document output keys resolve unambiguous fields | Map `name` field and document display captions are informational; not compared for equality |
-| Logical types | Map `type`; receipt `type`/`encoding`; document schema field type | Known `MADDataType`; receipt↔map type/encoding agreement; physical declared type compatibility; document schema type-family cross-check (temporal/Bit/widths/approximate/text/enum/geometry/binary compatibility; Decimal under legacy Number allowed) | When a document output key cannot be resolved unambiguously to one schema field, logical type cannot be independently confirmed (DESIGN-014) |
+| Logical types | Map `type`; receipt `type`/`encoding`; query-scoped document schema field type | Known `MADDataType`; receipt↔map type/encoding agreement; physical declared type compatibility; query-scoped document schema type-family cross-check (temporal/Bit/widths/approximate/text/enum/geometry/binary compatibility; Decimal under legacy Number allowed) | When a result column identifier cannot be resolved to a declaration on its own query, or is ambiguous within that query, logical type cannot be independently confirmed (DESIGN-014) |
 | Physical SQLite storage/affinity | Writer `sqlite3NativeType` mapping; historical canonical types | Declared types accepted: Integer family `INTEGER`; String/temporal/Geometry/Unknown/Null `TEXT`; Blob/Image `NONE`, `BLOB` or empty; Float/Double `REAL`; Decimal `TEXT MAD_DECIMAL`, historical `TEXT` or `NUMERIC`; Number `NUMERIC`. Cell storage classes checked at decode (SQL NULL always valid; Integer→INTEGER; String→TEXT; binary→BLOB; Float/Double→REAL/INTEGER; Number→INTEGER/REAL; Decimal→TEXT/INTEGER/REAL; temporal→TEXT/REAL/INTEGER; Geometry→TEXT/BLOB) | SQLite dynamic typing permits text/real in Integer-affinity columns; cell checks are authoritative at read time and are not a byte-level scan. Zero-row legacy empty row files have no physical table to inspect |
 | Nullability | Map `isNotNull`/document schema (metadata only) | SQL NULL accepted for every logical type; no row-content nullability validation is claimed | Map nullability constraints are not enforced against stored rows; not a structural schema failure |
-| Numeric precision/scale and logical classification | Map `dataPercision`; document schema field `decimals`; logical type | Scale must be non-negative integer (≤38 for Decimal/Number); map scale must equal an unambiguous positive document scale; Integer vs Decimal/Number/String type changes refused even when map/receipt/table agree | Receipt v1/v2 contains no scale or precision field; a document scale of `0`/undeclared or ambiguous output cannot distinguish an alternative scale; NUMBER vs DECIMAL schema mapping for historical documents is limited to the documented revision-5 legacy allowance |
+| Numeric precision/scale and logical classification | Map `dataPercision`; query-scoped document schema field `decimals`; logical type | Scale must be non-negative integer (≤38 for Decimal/Number); map scale must equal the positive scale declared by that result query's schema field (independent composition nodes are checked separately); Integer vs Decimal/Number/String type changes refused even when map/receipt/table agree | Receipt v1/v2 contains no scale or precision field; a document scale of `0`/undeclared, an unresolved result identifier, or an ambiguous within-query key cannot distinguish an alternative scale; NUMBER vs DECIMAL schema mapping for historical documents is limited to the documented revision-5 legacy allowance |
 | Recorded/observed row counts | Receipt `rowCount`, map `rowCounter`, SQLite observed count | R1.0A count enforcement remains in force; receipt↔map agreement; empty-map/non-zero-row refusal | Count is not content; same-count row changes remain undetected (BUG-073) |
-| Composition root/node identity | Receipt root `generation` and per-node `generation`/map/row files; query identifier mapping | Reviewed generation selection verifies the token belongs to the requested root/node; wrong-node requests refuse and preserve destinations; schema/scale/cell checks apply per result | A node's table `tag` is not independently bound in the receipt; an invalid root refuses ordinary node selection (fail-closed publication unit) while a reviewed valid node can be exported independently |
-| Publication generation identity | Receipt v1/v2 fields, definition SHA-256, parameter bindings, map/row file agreement | Existing receipt checks; reviewed export verifies definition fingerprint and retained row file existence; failed validation never substitutes another generation or refreshes | Row content is not bound; in-memory pinned results are validated when selected, not revalidated against subsequent disk tampering (TOCTOU) until reselection (R1.0D/E) |
+| Composition root/node identity | Receipt root `generation` and per-node `generation`/map/row files; query identifier mapping | Reviewed generation selection verifies the token belongs to the requested root/node; wrong-node requests refuse and preserve destinations; schema/scale/cell checks resolve each result against its own node/root query; a receipt node identifier absent from the document definition fails closed | A node's table `tag` is not independently bound in the receipt; an invalid root refuses ordinary node selection (fail-closed publication unit) while a reviewed valid node can be exported independently |
+| Publication generation identity | Receipt v1/v2 fields, definition SHA-256, parameter bindings, map/row file agreement; serve verification provenance | Existing receipt checks; reviewed export verifies definition fingerprint and retained row file existence; serve labels `verified` only for generations this session actually verified through receipt/retained-map installation or a committed publication, retains the reviewed manifest/pins across a newer publication, labels session-owned results `session` and stable-map compatibility results `legacy`, and fails closed on unknown/unverified modern results instead of returning successful `invalid` data | Row content is not bound; in-memory pinned results are validated when selected, not revalidated against subsequent disk tampering (TOCTOU) until reselection (R1.0D/E); stable-map legacy results retain legacy policy (BUG-079) |
 | Content integrity | No receipt field | Never claimed: additive verification object always reports `content: "not-checked"` | Same-count modification, byte-level corruption inside an apparently valid row database, and authenticity remain BUG-073/DESIGN-014 scope |
 
 #### Verification-state contract
@@ -439,86 +465,107 @@ semantics and machine protocol versions are unchanged:
 "verification": { "structure": "verified", "rows": "not-read", "content": "not-checked" }
 ```
 
-`structure` is `verified` (modern receipt + map + physical schema agreement),
-`legacy` (pre-receipt compatibility read), `session` (session-only result),
-`invalid` (confirmed structural/schema/scale failure or invalid receipt),
-`unavailable` (parameterized/declaration failure preventing selection) or
-`none` (no result). `rows` is `read` only after required row reads complete,
-otherwise `not-read`. `content` is always `not-checked` until a receipt v3
-content-binding contract is approved. `inspect` and `result --summary` are
-metadata-only (`rows: not-read`); functional `result` reads imply rows were
-read; `serve node-result` distinguishes summary (`not-read`) from full rows
-(`read`); `export` output remains unchanged. A schema/structural failure never
-yields `available: true` or a usable `rowCount`; a lazy cell-conversion
-failure is reported as structurally verified metadata with rows not read, and
-the failed row read refuses with `E_OUTPUT` without claiming validation.
+`structure` is `verified` (modern receipt + retained map + physical schema
+agreement actually verified by this reader/session), `legacy` (pre-receipt
+compatibility read), `session` (session-only result owned by the private
+session cache), `invalid` (confirmed structural/schema/scale failure or
+invalid receipt), `unavailable` (parameterized/declaration failure preventing
+selection) or `none` (no result). A verification label is never inferred from
+an identifier match alone: `serve node-result` keeps a reviewed manifest and
+its pinned generations across a competing publication (including nodes not
+yet installed), reports the reviewed generation's publication time, recognizes
+session-owned previews even while an on-disk receipt exists, keeps legacy
+results `legacy` when a newer publication appears, and refuses unverified
+modern results instead of returning a successful response whose structure is
+`invalid`. `rows` is `read` only after required row reads complete, otherwise
+`not-read`. `content` is always `not-checked` until a receipt v3 content-binding
+contract is approved. `inspect` and `result --summary` are metadata-only
+(`rows: not-read`); functional `result` reads imply rows were read;
+`serve node-result` distinguishes summary (`not-read`) from full rows (`read`);
+`export` output remains unchanged. A schema/structural failure never yields
+`available: true` or a usable `rowCount`; a lazy cell-conversion failure is
+reported as structurally verified metadata with rows not read, and the failed
+row read refuses with `E_OUTPUT` without claiming validation.
 
 #### R1.0B verification evidence
 
-- **Fresh baseline before corrections:** on merged master `906a225be` (base
-  CLI) the controlled experiment matrix reproduced BUG-078 (C4-03b accepted;
+- **Fresh baseline before R1.0B (historical):** on merged master `906a225be`
+  the controlled experiment matrix reproduced BUG-078 (C4-03b accepted;
   cached CSV `1250` vs `1250.00`; C4-03c map scale accepted; declared REAL,
   missing/unexpected/reordered columns, legacy duplicate identity and unknown
   type accepted), BUG-077 (missing column and lazy invalid UTF-8 summary gave
   exit 0/`rowCount:12` with no verification state) and BUG-076 composition
   matrix accepted node scale/type corruption; healthy controls matched
-  independent values. The permanent CLI suite on the unchanged base binary
-  recorded **129 passed, 144 failed** (`logs/permanent-base.log`; all new
-  refusal/verification assertions fail while healthy value controls pass).
-- **After corrections:** `CLI/Tests/run-result-integrity-r10b-tests.py` on
-  implementation commits `8e02683c6`/`08e946f15` records **273 passed, 0
-  failed** on the clean macOS Release candidate and Linux runtime image
-  (unchanged base `906a225be`: **129 passed, 144 failed**). Healthy ordinary,
-  zero-row, all-NULL, mixed Number and exact edge outputs remain byte/value
-  identical to independent references; all schema/scale/type/storage
-  corruption cases refuse with `E_GENERATION`/`E_OUTPUT`, preserve
-  destinations, label legacy reads and keep offline/cache state unchanged.
-- **Platform and sanitizer verification (final code `08e946f15`):** Apple
-  simulator suites: `MADSqlite3` **204 tests, 5 skipped, 0 failures**,
-  `MADFoundation` **283 tests, 1 skipped, 0 failures**, `MAD` **1,038 tests,
-  0 failures**; targeted ASan+UBSan ran full `MADSqlite3` plus five focused
-  `MAD` tests with no sanitizer report. Linux clean source build passed
-  **135/135** ctest targets (134 MADTEST suites: 1,689 tests, 6 needs,
-  119 skips, 0 failures; ToolchainProbe 19 tests, 3 needs); runtime verify
-  passed **58/0** with MADSERVE **493/0**; runtime CLI acceptance **273/0**;
-  targeted Linux ASan+UBSan ran six suites (229 tests, 0 failures, LSan
-  disabled). Windows native build, targeted suites and compiled-CLI
-  acceptance are part of the platform verification recorded in the private
-  R1.0B engineering review and PR evidence.
-- **Performance (paired Release, clean base `906a225be` vs candidate
-  `08e946f15`, three alternating rounds, 331,603-row ledger):** metadata-only
-  ordinary operations added +0.8–1.1 ms (+3.1–3.9%); full CSV enumeration
-  +1.1% (composed node CSV +1.4%); cached CSV export +0.9%; deterministic HTML
-  export -0.6%; refresh +1.3% (composed +1.7%); composed root metadata
-  +3.4–4.3% (+0.9–1.1 ms). Base node summary/first-page rounds were noisy
-  (28.5–52.3 ms) with candidate values inside the base range; no speedup is
-  claimed. Peak RSS changed ≤0.3 MiB; all non-verification outputs and
-  CSV/HTML SHA-256 digests were identical. No performance budget was waived.
+  independent values. The original 273-check CLI suite on the unchanged base
+  binary recorded **129 passed, 144 failed** (`logs/permanent-base.log`; all
+  new refusal/verification assertions failed while healthy value controls
+  passed).
+- **Initial candidate implementation (`8e02683c6`/`08e946f15`, historical):**
+  the 273-check CLI suite recorded **273 passed, 0 failed** on the clean
+  macOS Release candidate and Linux runtime image; Apple `MADSqlite3` 204/5
+  skipped, `MADFoundation` 283/1 skipped, `MAD` 1,038; Linux build 135/135
+  and runtime verify 58/0 (MADSERVE 493/0); targeted Apple/Linux ASan+UBSan
+  clean; paired 331,603-row Release measurements showed metadata-only
+  +0.8–1.1 ms for ordinary operations and no material change to refresh,
+  export or SHA-256 outputs. These results predate the independent-review
+  corrections and do not verify them.
+- **Independent-review correction baseline (`7ce24f500`):** experiments on
+  the reviewed HEAD reproduced the non-ordinary SQLite row-identity bypasses
+  (WITHOUT ROWID, generated virtual/stored and explicit rowid-alias columns
+  accepted as verified; rendered detail/output inconsistency), the
+  document-wide same-alias composition bypass (wrong-scale/wrong-kind node
+  metadata accepted because ambiguous declarations were dropped), and the
+  `serve node-result` state defects (reviewed/legacy results mislabelled
+  `invalid` while returning success and rows; reviewed publication times lost
+  after a competing refresh). Healthy controls and independent expected values
+  passed before and after; raw logs are retained in the private R1.0B evidence
+  directory.
+- **Corrected verification (independent-review commits):**
+  `CLI/Tests/run-result-integrity-r10b-tests.py` now has **457 checks**
+  covering healthy/zero/all-NULL/mixed/exact-edge controls, legacy labels,
+  physical row-identity/generated/virtual/explicit-alias rejection and healthy
+  `INTEGER PRIMARY KEY`/historical/logical-`rowid` controls, query-scoped
+  same-alias three-leaf composition node mutations/swaps, and deterministic
+  `serve` verified/session/legacy/reviewed/competing/missing/invalid/
+  corrupt-receipt states with destination preservation; it passes **457/0**
+  locally on the corrected Apple CLI. Apple/Simulator framework suites,
+  Linux full source build/verify/runtime CLI, Windows native build/targeted
+  suites/compiled CLI, targeted ASan+UBSan and paired performance
+  measurements at the final corrected clean commit are recorded in the
+  private R1.0B engineering review and PR artifacts, including exact suite
+  totals, revisions and any skips/limitations. Native app UI error/printing
+  paths are source-audited only and were not runtime-exercised for R1.0B.
 - **Engine tests (Apple/Linux/Windows copies):** logical map validation
-  (`MADDataTableRegressionTests`), storage-class compatibility and physical
-  schema verification (`MADDatabaseSqlite3ResultValueTests`), load-time schema
-  mismatch/view refusal (`MADDataTableFastSelectTests`), COUNT aggregate type
-  correction (`MADQueryCacheAggregateFunctionTests`), and CLI process coverage
-  for grouped rendered aggregates/suppression/zero-row/late errors and composed
-  root/node/pins/offline recovery. Exact suite totals and platform results are
+  (`MADDataTableRegressionTests`), storage-class/schema/row-identity
+  verification including WITHOUT ROWID, generated/hidden columns, virtual/
+  shadow tables and explicit rowid aliases (`MADDatabaseSqlite3ResultValueTests`,
+  `MADDataTableFastSelectTests`), COUNT aggregate type correction
+  (`MADQueryCacheAggregateFunctionTests`), and CLI process coverage for
+  grouped rendered aggregates/suppression/zero-row/late errors, composed
+  root/node query-scoped schemas/pins/offline recovery and serve
+  verification-state provenance. Exact suite totals and platform results are
   recorded in the private R1.0B engineering review and PR evidence.
 
 #### Known limitations and design dependencies
 
 - Receipt v1/v2 records no precision/scale or nullability; scale validation is
-  bounded to unambiguous positive document schema fields. Receipt v3,
-  canonical content binding, pinned revalidation and TOCTOU policy remain
-  DESIGN-014/DESIGN-008 owner decisions.
+  bounded to positive scales declared by the result's own query schema field.
+  A result column identifier not resolvable to that query's declaration, or an
+  ambiguous key within one query, is not guessed and remains a documented
+  DESIGN-014/DESIGN-008 gap. Receipt v3, canonical content binding, pinned
+  revalidation and TOCTOU policy remain owner decisions.
 - The physical schema check is O(1) metadata plus the existing single count
   query; row storage-class validation is lazy per cell read and never adds an
   unconditional full row scan to `inspect`/`summary`. No performance budget
   was waived; paired measurements are recorded in the engineering review.
-- Native UIKit direct printing cannot abort a system print job once UIKit
-  starts drawing pages; the renderer records the error and reports it in the
-  print completion alert, while the share-sheet PDF provider buffers, checks
-  failure and removes the partial PDF. The exact UI gap is recorded in
-  `UI_COVERAGE.md` UI-095; macOS and Windows preview paths clear/refuse on
-  failure and print only rendered pages.
+- Native app UI paths were source-audited only, not runtime-exercised for
+  R1.0B. Native UIKit direct printing cannot abort a system print job once
+  UIKit starts drawing pages; the renderer records the error and reports it in
+  the print completion alert, while the source-audited share-sheet PDF
+  provider buffers, checks failure and removes the partial PDF. The exact UI
+  gap is recorded in `UI_COVERAGE.md` UI-095; source-audited macOS and Windows
+  preview paths clear/refuse on failure and print only rendered pages. No
+  broad native printing redesign is authorized.
 - Content integrity is not established; **BUG-073**, **BUG-079**, **BUG-080**,
   DESIGN-014 and stages R1.0C–R1.0E remain separate work.
 

@@ -38,9 +38,12 @@ static dependencies.
   to exports. Offline reads never contact a provider or acquire credentials. A modern
   integrity failure never falls back to a legacy cache. R1.0A (merged PR #140 at
   `906a225be`) enforces physical row-file/count integrity and error propagation;
-  R1.0B (candidate commits `8e02683c6` and `08e946f15`, not merged) adds logical column-map, SQLite
-  result-table/schema/declared-type, cell storage-class and document
-  type/scale validation plus additive verification state on metadata surfaces.
+  R1.0B (candidate commits `8e02683c6` and `08e946f15`, plus
+  independent-review correction commits, not merged) adds logical column-map,
+  SQLite ordinary-rowid result-table/schema/declared-type, cell storage-class
+  and query-scoped document type/scale validation plus additive verification
+  state on metadata surfaces and actually-verified serve generation labels.
+  Native UI paths were source-audited only.
   Identity/metadata validation does not yet bind row content (`BUG-073`,
   `BUG-079`, `BUG-080` remain open); the owner-approved failure behavior (D1),
   integrity objective (D3) and pending verification decisions are recorded in

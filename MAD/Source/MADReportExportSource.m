@@ -410,75 +410,137 @@ static NSString *MADReportExactDecimalText(id value, NSInteger scale, NSString *
 			query.name.length > 0 ? query.name : @"?"] }];
 }
 
-+ (NSDictionary<NSString *, RptqDatabaseSchemaField *> *)declaredSchemaFieldsByOutputKeyForDocument:(id<MADDocumentDataProtocol>)document {
-	if (document == nil) return @{};
+static NSString *MADSchemaDoubleQuotedIdentifier(NSString *value) {
+	NSString *escaped = [value stringByReplacingOccurrencesOfString:@"\"" withString:@"\"\""];
+	return [NSString stringWithFormat:@"\"%@\"", escaped];
+}
+
+static NSString *MADSchemaBacktickIdentifier(NSString *value) {
+	NSString *escaped = [value stringByReplacingOccurrencesOfString:@"`" withString:@"``"];
+	return [NSString stringWithFormat:@"`%@`", escaped];
+}
+
+static NSString *MADSchemaBracketIdentifier(NSString *value) {
+	NSString *escaped = [value stringByReplacingOccurrencesOfString:@"]" withString:@"]]"];
+	return [NSString stringWithFormat:@"[%@]", escaped];
+}
+
+static NSString *MADSchemaDotSplitIdentifier(NSString *value, NSString *(^component)(NSString *)) {
+	if ([value rangeOfString:@"."].location == NSNotFound) return component(value);
+	NSArray<NSString *> *parts = [value componentsSeparatedByString:@"."];
+	NSMutableArray<NSString *> *quotedParts = [NSMutableArray arrayWithCapacity:parts.count];
+	for (NSString *part in parts) {
+		if (part.length > 0) [quotedParts addObject:component(part)];
+	}
+	return [quotedParts componentsJoinedByString:@"."];
+}
+
+/// Mirrors the identifier each driver's query compiler writes for an active
+/// field alias.  The result column map records those exact strings.
+static NSString *MADSchemaDriverIdentifier(NSString *value, MADDatabaseType type) {
+	if (value.length == 0) return @"";
+	switch (type) {
+		case MADDatabaseTypeMySQL:
+			return [NSString stringWithFormat:@"`%@`", value];
+		case MADDatabaseTypeTDS:
+		case MADDatabaseTypeMicrosoftSqlAzure:
+			return MADSchemaDotSplitIdentifier(value, ^NSString *(NSString *part) {
+				return MADSchemaBracketIdentifier(part);
+			});
+		case MADDatabaseTypePostgres:
+			return MADSchemaDotSplitIdentifier(value, ^NSString *(NSString *part) {
+				return MADSchemaDoubleQuotedIdentifier(part);
+			});
+		case MADDatabaseTypeSqlite3:
+		default:
+			return MADSchemaDoubleQuotedIdentifier(value);
+	}
+}
+
+static void MADRecordQuerySchemaField(NSMutableDictionary<NSString *, RptqDatabaseSchemaField *> *fields,
+									 NSMutableSet<NSString *> *ambiguous,
+									 NSString *key,
+									 RptqDatabaseSchemaField *field) {
+	if (key.length == 0 || field == nil || [ambiguous containsObject:key]) return;
+	RptqDatabaseSchemaField *existing = fields[key];
+	if (existing != nil && existing != field &&
+		(existing.identifier != field.identifier ||
+		 existing.dataType != field.dataType ||
+		 existing.decimals != field.decimals)) {
+		[ambiguous addObject:key];
+		[fields removeObjectForKey:key];
+		return;
+	}
+	fields[key] = field;
+}
+
++ (nullable NSDictionary<NSString *, RptqDatabaseSchemaField *> *)
+	declaredSchemaFieldsForQueryIdentifier:(int64_t)queryIdentifier
+								 document:(id <MADDocumentDataProtocol>)document {
+	if (document == nil) return nil;
 	RptqDocument *model = document.activeDocumentModel;
-	if (model == nil) return @{};
+	if (model == nil) return nil;
+	RptqQuery *query = nil;
+	if (queryIdentifier == 0) {
+		query = model.rootQuery ?: model.defaultDatabase.defaultQuery;
+	} else {
+		for (RptqDatabase *database in model.hasDatabaseSchemas) {
+			for (RptqQuery *candidate in database.hasQueries) {
+				if (candidate.identifier == queryIdentifier) { query = candidate; break; }
+			}
+			if (query != nil) break;
+		}
+		if (query == nil && model.rootQuery.identifier == queryIdentifier) query = model.rootQuery;
+		if (query == nil && model.defaultDatabase.defaultQuery.identifier == queryIdentifier) {
+			query = model.defaultDatabase.defaultQuery;
+		}
+	}
+	if (query == nil) return nil;
+
 	NSMutableDictionary<NSString *, RptqDatabaseSchemaField *> *fields = [NSMutableDictionary dictionary];
 	NSMutableSet<NSString *> *ambiguous = [NSMutableSet set];
-	void (^record)(NSString *, RptqDatabaseSchemaField *) = ^(NSString *key, RptqDatabaseSchemaField *field) {
-		if (key.length == 0 || field == nil || [ambiguous containsObject:key]) return;
-		RptqDatabaseSchemaField *existing = fields[key];
-		if (existing != nil && existing.identifier != field.identifier) {
-			[ambiguous addObject:key];
-			[fields removeObjectForKey:key];
-			return;
-		}
-		if (existing != nil && existing.decimals != field.decimals &&
-			(existing.decimals > 0 || field.decimals > 0)) {
-			[ambiguous addObject:key];
-			[fields removeObjectForKey:key];
-			return;
-		}
-		fields[key] = field;
-	};
-	NSMutableArray<RptqQuery *> *queries = [NSMutableArray array];
-	NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
-	for (RptqDatabase *database in model.hasDatabaseSchemas) {
-		for (RptqQuery *query in database.hasQueries) {
-			if ([seen containsObject:@(query.identifier)]) continue;
-			[seen addObject:@(query.identifier)];
-			[queries addObject:query];
-		}
-	}
-	if (model.rootQuery != nil && ![seen containsObject:@(model.rootQuery.identifier)]) {
-		[seen addObject:@(model.rootQuery.identifier)];
-		[queries addObject:model.rootQuery];
-	}
-	RptqQuery *defaultQuery = model.defaultDatabase.defaultQuery;
-	if (defaultQuery != nil && ![seen containsObject:@(defaultQuery.identifier)]) {
-		[seen addObject:@(defaultQuery.identifier)];
-		[queries addObject:defaultQuery];
-	}
-	for (RptqQuery *query in queries) {
-		BOOL composing = [query isComposing] ||
-			[query.hasQueryTables.anyObject upstreamQuery] != nil;
-		if (composing) {
-			NSArray<RptqQueryField *> *outputs = [query orderedOutputFieldsWithError:NULL] ?: @[];
-			for (RptqQueryField *output in outputs) {
-				if (output.outputKey.length > 0 && output.databaseSchemaField != nil) {
-					record(output.outputKey, output.databaseSchemaField);
-				}
+	if ([query isComposing]) {
+		NSArray<RptqQueryField *> *outputs = [query orderedOutputFieldsWithError:NULL] ?: @[];
+		for (RptqQueryField *output in outputs) {
+			if (output.outputKey.length > 0 && output.databaseSchemaField != nil) {
+				MADRecordQuerySchemaField(fields, ambiguous, output.outputKey, output.databaseSchemaField);
 			}
 		}
-		for (RptqQueryTable *queryTable in query.hasQueryTables) {
-			NSString *alias = [queryTable queryAlias];
-			for (RptqQueryField *field in queryTable.hasQueryFields) {
-				RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
-				if (schemaField == nil) continue;
-				if (field.outputKey.length > 0) record(field.outputKey, schemaField);
-				NSString *name = schemaField.name ?: @"";
-				if (alias.length > 0 && name.length > 0) {
-					record([NSString stringWithFormat:@"\"%@\".\"%@\"", alias, name], schemaField);
-					record([NSString stringWithFormat:@"%@.%@", alias, name], schemaField);
-				}
-			}
-		}
+		return [fields copy];
 	}
-	NSArray<RptqQueryField *> *compositionOutputs = [model orderedCompositionOutputsWithError:NULL];
-	for (RptqQueryField *output in compositionOutputs ?: @[]) {
-		if (output.outputKey.length > 0 && output.databaseSchemaField != nil) {
-			record(output.outputKey, output.databaseSchemaField);
+
+	MADDatabaseType dialect = MADDatabaseTypeUnknown;
+	RptqDatabase *rptqDatabase = query.inDatabase;
+	if (rptqDatabase != nil) {
+		dialect = [rptqDatabase databaseType];
+	}
+	for (RptqQueryTable *queryTable in query.hasQueryTables) {
+		NSString *alias = [queryTable queryAlias];
+		if (alias.length == 0) alias = queryTable.alias;
+		if (alias.length == 0) alias = queryTable.databaseSchemaTable.name;
+		for (RptqQueryField *field in queryTable.hasQueryFields) {
+			RptqDatabaseSchemaField *schemaField = field.databaseSchemaField;
+			if (schemaField == nil) continue;
+			NSString *name = schemaField.name ?: @"";
+			if (alias.length > 0 && name.length > 0) {
+				MADRecordQuerySchemaField(fields, ambiguous,
+					[NSString stringWithFormat:@"%@.%@", alias, name], schemaField);
+				MADRecordQuerySchemaField(fields, ambiguous,
+					[NSString stringWithFormat:@"%@.%@",
+						MADSchemaDoubleQuotedIdentifier(alias), MADSchemaDoubleQuotedIdentifier(name)], schemaField);
+				MADRecordQuerySchemaField(fields, ambiguous,
+					[NSString stringWithFormat:@"%@.%@",
+						MADSchemaBacktickIdentifier(alias), MADSchemaBacktickIdentifier(name)], schemaField);
+				MADRecordQuerySchemaField(fields, ambiguous,
+					[NSString stringWithFormat:@"%@.%@",
+						MADSchemaBracketIdentifier(alias), MADSchemaBracketIdentifier(name)], schemaField);
+				MADRecordQuerySchemaField(fields, ambiguous,
+					[NSString stringWithFormat:@"%@.%@",
+						MADSchemaDriverIdentifier(alias, dialect), MADSchemaDriverIdentifier(name, dialect)], schemaField);
+			}
+			if (field.outputKey.length > 0) {
+				MADRecordQuerySchemaField(fields, ambiguous, field.outputKey, schemaField);
+			}
 		}
 	}
 	return [fields copy];

@@ -425,44 +425,44 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-076 — HTML rendered export reports success with incomplete output when row reads fail or the result table is missing
 - **Component:** MAD HTML exporter / page builder row enumeration and error propagation
-- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`; reviewed implementation corrected, merge approval and merge remain pending. R1.0 finding: silent incorrect success on the HTML rendered surface (C3-04, C3-05, D-06, D-07; other data surfaces correctly refused `E_OUTPUT`; macOS CLI, shared exporter/renderer source). Partly fixed in R1.0A (commits `e1e231e`, `83e382a`): the shared formatter/enumerator error propagation refuses rendered exports after a row-read failure; R1.0B adds complete schema/column validation and exhaustive rendered-surface regression/audit coverage.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Fixed scope is the shared headless engine/CLI/serve/exporter contract; native UI error/printing paths were source-audited only, not runtime-exercised, and the UIKit direct-print spooling gap remains UI-095. R1.0 finding: silent incorrect success on the HTML rendered surface (C3-04, C3-05, D-06, D-07; other data surfaces correctly refused `E_OUTPUT`; macOS CLI, shared exporter/renderer source). Partly fixed in R1.0A (commits `e1e231e`, `83e382a`): the shared formatter/enumerator error propagation refuses rendered exports after a row-read failure; R1.0B adds complete schema/column/row-identity validation and exhaustive rendered-surface regression/audit coverage.
 - **Where:** `MAD/Source/MADReportExporterHTML.m` (rendered HTML path), `MAD/Source/MADReportPageBuilder.m` / `MADReportFormatter` row enumeration (row-read failures not propagated to the export result), compared with CSV/JSON exporters that return `E_OUTPUT`.
 - **Evidence:** With bytes 100..4095 corrupted (C3-04/D-06) or the result table dropped (C3-05/D-07), `mad result`, a cached CSV/JSON/json-report export and `serve` refuse with exit 5 `E_OUTPUT`, but `mad export --cached --format html` exits 0 writing 1,995 bytes / 1 page / 7 line elements (static/host chrome only, no dynamic values) versus a healthy 15,210 bytes / 79 line elements. `inspect`/`summary` still report available rowCount 12 (`BUG-077`). D-08 (missing column) is refused by HTML as well. Other rendered exporters (`html-flow`, `json-report`, `pdf` and the Apple print path) were not individually fault-injected in R1.0.
 - **Impact:** A rendered report artifact silently loses all dynamic content while the CLI reports success, violating the export rule that print/PDF/HTML/JSON-report/CSV/flow exports emit complete verified values or fail explicitly without leaving a successful artifact.
 - **R1.0A progress:** The shared `MADReportFormatter` now detects enumerator row-read failures (`MADReportRenderErrorRowReadFailed`), aborts and rolls back the derived layout bulk build, and refuses `html`, `html-flow`, `json-report` and `pdf` exports without replacing an existing destination (`MADReportExporterTests testFormatterEnumerationErrorAfterGoodRowsPreservesDestination`; CLI `run-result-integrity-r10a-tests.py` corrupt-bytes, dropped-table and late-invalid-UTF-8 cases). Independent-review correction `28428bc7b` makes both result enumerators retain preparation/step/conversion errors across fast enumeration and close, treat normal exhaustion/early termination accurately, and carry preparation failures instead of discarding them; it does not add renderer-specific completeness validation.
 - **Next decision / missing proof:** R1.0B remains open for complete schema/column validation, a shared exporter-completeness check before atomic destination replacement, and exhaustive renderer-specific fault injection on every rendered surface including native print paths not individually exercised in R1.0A; no complete HTML/rendering redesign is included. Permanent tests in `DEBT-017`.
-- **R1.0B correction:** Result-table schema/identity/column/declared-type validation now refuses missing, extra, reordered or type-contradicting result tables and views at shared load; cell storage classes are validated at decode with errors propagated through error-aware enumerators, formatter rollback and all rendered/data exporters. The compiled-CLI R1.0B suite verifies healthy grouped aggregates (4 pages, 32 detail rows, exact group/report totals), hidden detail, zero-row reports, late invalid UTF-8 in detail/amount and incompatible group-key cells across `json-report`, `html`, `html-flow`, `pdf`, `csv`, `json`, exact JSON and `text`, always preserving pre-existing destinations and leaving no staging files; composed root/node failures are covered too. Native path audit: macOS Viewer clears the PDF/refuses print and shows the error when preview/export fails, and prints only a successfully rendered PDF; Windows Viewer clears the preview, sets error status and requires `PageCount > 0` before print using engine HTML; the UIKit share-sheet PDF provider buffers pages, detects formatter/page failures, removes the partial PDF and returns no item. UIKit direct printing still cannot return an error from its void draw callback or prevent UIKit from spooling pages once drawing begins; `reportPrintFailureWithError:renderer:` alerts on the recorded renderer error after completion (documented exact UI gap in `UI_COVERAGE.md` UI-095; no broad print redesign).
+- **R1.0B correction:** Result-table schema/identity/column/declared-type/row-identity validation now refuses missing, extra, reordered or type-contradicting result tables, views, virtual/shadow/`WITHOUT ROWID` tables, generated/hidden columns and explicit physical rowid aliases at shared load; cell storage classes are validated at decode with errors propagated through error-aware enumerators, formatter rollback and all rendered/data exporters. The compiled-CLI R1.0B suite verifies healthy grouped aggregates (4 pages, 32 detail rows, exact group/report totals), hidden detail, zero-row reports, late invalid UTF-8 in detail/amount and incompatible group-key cells across `json-report`, `html`, `html-flow`, `pdf`, `csv`, `json`, exact JSON and `text`, always preserving pre-existing destinations and leaving no staging files; composed root/node failures and physical row-identity variants are covered too. Independent-review correction: `serve node-result` no longer returns success with `verification.structure:"invalid"` (unverified/mismatched modern results fail closed; session/legacy/reviewed states remain successful only when correctly classified). Native path audit (source-audited only, not runtime-exercised in R1.0B): macOS Viewer clears the PDF/refuses print and shows the error when preview/export fails, and prints only a successfully rendered PDF; Windows Viewer clears the preview, sets error status and requires `PageCount > 0` before print using engine HTML; the UIKit share-sheet PDF provider buffers pages, detects formatter/page failures, removes the partial PDF and returns no item. UIKit direct printing still cannot return an error from its void draw callback or prevent UIKit from spooling pages once drawing begins; `reportPrintFailureWithError:renderer:` alerts on the recorded renderer error after completion (documented exact UI gap in `UI_COVERAGE.md` UI-095; no broad print redesign).
 - **Test:** CLI `run-result-integrity-r10b-tests.py` (grouped/aggregate rendered cases, late row/group-key failures, destination preservation, composed root/node, schema/scale/cell/type refusal, legacy labels, offline/retry), Apple/Linux/Windows `MADReportExporterTests` and `MADDataTableFastSelectTests` schema/load coverage, plus R1.0A `testFormatterEnumerationErrorAfterGoodRowsPreservesDestination` and `run-result-integrity-r10a-tests.py`.
-- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation) and `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) on branch `fix/r10b-result-schema-integrity`; independent review, CI and merge remain pending.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Next decision / missing proof:** Fixed within R1.0B on the branch; the UIKit direct-print spooling gap remains tracked in `UI_COVERAGE.md` UI-095. Same-count content binding (BUG-073), legacy/unverified policy (BUG-079), derived-layout identity (BUG-080) and R1.0C–R1.0E remain open.
 
 ### BUG-077 — `inspect` and `result --summary` report a cache available with a row count when row data cannot be read
 - **Component:** CLI report metadata reporting (`inspect`, `result --summary`) and the shared result-load path used by `serve`
-- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`; reviewed implementation corrected, merge approval and merge remain pending. R1.0 finding: inconsistent/misleading metadata (C3-04, C3-05, C3-06, D-06, D-07, D-08, Linux L-05, Windows W-05). Partly fixed in R1.0A (commits `e1e231e`, `83e382a`): load-time row-count and physical row-file inconsistencies are refused; R1.0B adds schema/column validation, honest lazy row-conversion reporting and the additive verification-state machine contract.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Fixed scope is the shared headless metadata surfaces; native presentation remains partial/source-audited as recorded in UI-104. R1.0 finding: inconsistent/misleading metadata (C3-04, C3-05, C3-06, D-06, D-07, D-08, Linux L-05, Windows W-05). Partly fixed in R1.0A (commits `e1e231e`, `83e382a`): load-time row-count and physical row-file inconsistencies are refused; R1.0B adds schema/column/row-identity/query-scoped validation, honest lazy row-conversion reporting and the additive verification-state machine contract.
 - **Where:** `CLI/Source/Commands/MADCLIReportCommands.m:2062-2212` (`inspect`), `:3186-3535` (`result --summary`); `MAD/Source/MADDocumentExecution.m` (installs result metadata without SQLite schema/read validation); `MAD/Source/MADPublicationReceipt.m` (existence/non-zero file checks only).
 - **Evidence:** With bytes 100..4095 corrupted, `ALTER TABLE DROP COLUMN amount`, or `DROP TABLE`, row-consuming surfaces later return `E_OUTPUT`, yet `mad inspect` exits 0 with `available:true, rowCount:12` and `result --summary` exits 0 with `rowCount:12` (macOS C3-04..C3-06, D-06..D-08; Linux L-05 and Windows W-05 result summary exit 0 report `rowCount:12` despite unreadable rows). For a valid-but-incomplete database (C3-07) or deleted rows (C2-06), summary/inspect report the recounted count without indicating disagreement with the receipt (`BUG-074`).
 - **Impact:** Scripts and users treating `inspect`/summary as a readiness/availability check can accept an unreadable or damaged result as available and correctly counted; failures surface later as `E_OUTPUT` during row access or not at all for HTML (`BUG-076`).
 - **R1.0A progress:** Deleted/inserted/incomplete row databases, receipt/map count disagreements, malformed recorded row-count representations (correction `28428bc7b` validates the original integer representation), a missing result table, malformed count query, corrupt header/root page and truncated row file are now refused at load; `mad result --summary` exits 4 `E_GENERATION` and `inspect` exits 0 with `available:false` and an actionable reason instead of reporting `rowCount:12` (CLI `run-result-integrity-r10a-tests.py` cases D–J/M/O). A failed source refresh caused by invalid UTF-8 in a non-NULL source cell now refuses and preserves the prior healthy publication (case N). Lazy row-conversion failures in a published row (invalid UTF-8 in a row, K/L) and schema damage that leaves `SELECT COUNT(*)` succeeding (for example a dropped column) are still reported as available metadata by `inspect`/`summary` while row-consuming surfaces refuse; metadata inspection is not yet a successful validation of a consumable result.
 - **Next decision / missing proof:** R1.0B remains open: validate the result table/columns/schema and row conversion at open/selection, report verification state accurately and never claim availability when rows cannot be validated, and distinguish successful metadata inspection from successful result validation; machine-contract additions per `DESIGN-014` (D7) with negative tests in `DEBT-017`. Related: `BUG-074`, `BUG-078`.
-- **R1.0B correction:** `inspect`, `result --summary` and `serve node-result` now share schema/column/declared-type and document type/scale validation at result load, so missing/unexpected/reordered columns, missing tables, wrong declared types, views, metadata disagreement and scale/type mismatches refuse before reporting availability (`inspect` exits 0 with `available:false`, `verification.structure:"invalid"` and actionable detail; `result --summary` exits 4 `E_GENERATION`; `serve` errors). Metadata-oriented outputs carry the additive `verification` object (`structure`: `verified`/`legacy`/`session`/`invalid`/`unavailable`/`none`; `rows`: `read`/`not-read`; `content`: `not-checked`). Lazy row-conversion failures (invalid UTF-8, incompatible cell storage class) are honestly reported as structurally verified metadata with rows not-read, while any slice/full read containing the bad cell refuses `E_OUTPUT`; early slices still succeed. No unconditional full row scan was added to metadata operations; only metadata schema inspection plus the existing single count query runs.
+- **R1.0B correction:** `inspect`, `result --summary` and `serve node-result` now share schema/column/declared-type/row-identity and query-scoped document type/scale validation at result load, so missing/unexpected/reordered columns, missing tables, wrong declared types, views, virtual/shadow/`WITHOUT ROWID` tables, generated/hidden columns, explicit rowid-alias columns, metadata disagreement and scale/type mismatches refuse before reporting availability (`inspect` exits 0 with `available:false`, `verification.structure:"invalid"` and actionable detail; `result --summary` exits 4 `E_GENERATION`; `serve` errors). Metadata-oriented outputs carry the additive `verification` object (`structure`: `verified`/`legacy`/`session`/`invalid`/`unavailable`/`none`; `rows`: `read`/`not-read`; `content`: `not-checked`). Independent-review correction: `serve node-result` records actually verified generations (receipt + retained map/schema or committed publication), preserves reviewed manifests/pins across competing publications, labels session-owned previews `session`, keeps legacy stable-map reads `legacy`, reports reviewed publication times, and refuses unverified/mismatched modern results instead of returning a successful response with `structure:"invalid"`; missing-node/invalid-node/corrupt-receipt/competing-refresh/legacy-competing cases are covered deterministically. Lazy row-conversion failures (invalid UTF-8, incompatible cell storage class) are honestly reported as structurally verified metadata with rows not read, while any slice/full read containing the bad cell refuses `E_OUTPUT`; early slices still succeed. No unconditional full row scan was added to metadata operations; only metadata schema inspection plus the existing single count query runs. Native UI presentation of verification state remains partial/source-audited (UI-104).
 - **Test:** CLI `run-result-integrity-r10b-tests.py` (healthy/legacy/zero-row/edge metadata states, missing/unexpected/reordered columns, missing table, declared-type/view failures, all-layer wrong type, scale, cell BLOB and lazy invalid UTF-8, composed root/node selection, offline/cache stability), `MADDataTableRegressionTests` logical map validation, `MADDatabaseSqlite3ResultValueTests` storage-class/schema verification, `MADDataTableFastSelectTests` load-time schema mismatch/view refusal, and R1.0A `run-result-integrity-r10a-tests.py`.
-- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation) and `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) on branch `fix/r10b-result-schema-integrity`; independent review, CI and merge remain pending.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Next decision / missing proof:** Fixed within R1.0B on the branch; `content` remains `not-checked` because same-count content binding is BUG-073/DESIGN-014 (R1.0C–R1.0E). Legacy surface policy remains BUG-079; native UI presentation gaps remain in `UI_COVERAGE.md` UI-104.
 
 ### BUG-078 — Consistent wrong column-kind metadata is accepted; CSV silently loses decimal scale and map precision is unvalidated
 - **Component:** MADSqlite3 column-map/receipt metadata consistency and format-specific value representation
-- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`; reviewed implementation corrected, merge approval and merge remain pending. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADPublicationReceipt.m` (`MADReceiptValidateColumn` compares receipt↔map only; receipt carries no scale; no SQLite schema/cell validation), `MADSqlite3/Source/MADDataTableFast.m` (loads map metadata), `MAD/Source/MADReportExporterCSV.m` / `MADReportExporterJSON.m` (representation derived from column kind/scale).
 - **Evidence:** C4-03b (**silent incorrect success**): receipt and map both declare the amount column Integer/number while stored cells remain TEXT decimals: exit 0; `result --json` and exact JSON still render `1250.00` while cached CSV emits `1250` (scale lost), with no diagnostic. C4-03c (**inconsistent metadata, no observed output change**): changing only the map `dataPercision` 2→0 passes validation (the receipt records no scale) and B1 surfaces are unchanged because the document schema scale dominates; the map metadata is unvalidated. C4-03a (receipt-only type mismatch) is a **correctly refused control** with `E_GENERATION` "mismatched column type".
 - **Impact:** Internally consistent metadata corruption can silently change exported representation (precision/scale) and make formats disagree (JSON vs CSV) without any surface refusing; fixing it needs schema-aware validation and the pending field-type contract (`DESIGN-008`).
 - **Next decision / missing proof:** Stage R1.0B validation of SQLite schema/columns/affinity and scale/precision against receipt/map; `DESIGN-008` contract; `DESIGN-014`; acceptance tests in `DEBT-017`.
-- **R1.0B correction:** Logical column-map validation checks ordered unique keys, unique non-empty identifiers, known logical types, integer scale bounds and well-typed display/native metadata (`MADDataTableErrorDomain -8`). Physical SQLite validation requires the expected ordinary result table, exact column names/order and declared types compatible with the map's logical types (accepting documented historical Decimal `TEXT MAD_DECIMAL`/`TEXT`/`NUMERIC` declarations and canonical storage classes; refusing contradictions and views). Cell storage classes are checked at decode. Document schema types and unambiguous positive decimal scales are cross-checked; receipt/map/table agreement on a wrong logical type is refused when the document declares the actual type. C4-03b now fails `E_GENERATION` naming the declared `TEXT MAD_DECIMAL` column versus required `INTEGER` (no CSV `1250` loss), C4-03c fails `E_GENERATION` naming scale `0` versus document scale `2`, and metadata-only surfaces report `invalid` instead of available. Integer vs Decimal/Number/String classification is refused when map, receipt and physical declaration agree but contradict the document schema. Healthy exact decimals, mixed Number, all-NULL, zero-row, Unicode/embedded-NUL/empty-text/binary edge values remain exact and byte/value consistent with independent references.
+- **R1.0B correction:** Logical column-map validation checks ordered unique keys, unique non-empty identifiers, known logical types, integer scale bounds and well-typed display/native metadata (`MADDataTableErrorDomain -8`). Physical SQLite validation requires the expected ordinary rowid result table (refusing views, virtual/shadow/`WITHOUT ROWID`, generated/hidden columns and explicit physical rowid aliases), exact column names/order and declared types compatible with the map's logical types (accepting `INTEGER PRIMARY KEY`/ordinary rowid tables, documented historical Decimal `TEXT MAD_DECIMAL`/`TEXT`/`NUMERIC` declarations and canonical storage classes; refusing contradictions). Cell storage classes are checked at decode. Document schema types and positive decimal scales are cross-checked against the query that produced the result: generation root `0` resolves the root/default query, node identifiers resolve their own query, and independent composition nodes sharing identical physical identifiers (for example `"amounts0"."amount"` with Decimal(12,2), Decimal(18,6) and Integer declarations) each use their own declaration, so mutating or swapping one node's map/receipt/table metadata cannot hide behind another node or silently bypass validation. Receipt/map/table agreement on a wrong logical type is refused when the query declaration names the actual type. C4-03b now fails `E_GENERATION` naming the declared `TEXT MAD_DECIMAL` column versus required `INTEGER` (no CSV `1250` loss), C4-03c fails `E_GENERATION` naming scale `0` versus document scale `2`, and metadata-only surfaces report `invalid` instead of available. Integer vs Decimal/Number/String classification is refused when map, receipt and physical declaration agree but contradict the document schema. Residual limitation: receipt v1/v2 records no scale, and a zero/undeclared scale, unknown schema type, or result identifier not resolvable to the producing query is not independently confirmable; those remain DESIGN-008/DESIGN-014 pending decisions (documented rather than guessed). Healthy exact decimals, mixed Number, all-NULL, zero-row, Unicode/embedded-NUL/empty-text/binary edge values remain exact and byte/value consistent with independent references.
 - **Test:** CLI `run-result-integrity-r10b-tests.py` (C4-03b, C4-03c, receipt-only mismatch control, all-layer wrong-type agreement, declared REAL, schema/view/storage-class/lazy-row cases, exact edges, mixed Number, grouped and composed cases, destination preservation), `MADDatabaseSqlite3ResultValueTests` (`testErrorAwareDecoderRefusesStorageClassContradictingLogicalType`, `testVerifyResultTableSchemaChecksIdentityColumnsOrderAndDeclaredTypes`), `MADDataTableRegressionTests` (`testColumnMapLogicalValidationRefusesMalformedMetadata`), `MADDataTableFastSelectTests` (`testReadOnlyCacheLoadRefusesRowSchemaMismatch`), plus Apple/Linux/Windows copies.
-- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation) and `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) on branch `fix/r10b-result-schema-integrity`; independent review, CI and merge remain pending.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Next decision / missing proof:** Fixed within the current receipt format on the branch. Receipt v1/v2 records no scale/precision or nullability and cannot independently confirm an undeclared/ambiguous document scale; receipt v3, canonical content binding and historical field-type compatibility remain DESIGN-014/DESIGN-008 (R1.0C–R1.0E). Same-count content changes remain BUG-073; stripped-cache labelling remains BUG-079; derived layout content identity remains BUG-080.
 
 ### `MADAlignment`'s coder read decoded bytes without checking the pointer or length
-- **Status:** Fixed 2026-11-30 (code commit `601a4b682`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `-initWithCoder:` decoded the `@"a"` blob with
   `-decodeBytesForKey:returnedLength:` and `memcpy`'d `sizeof(MADAlignment_t)` from the
   result without checking that the pointer was non-NULL or that the returned length was
@@ -481,7 +481,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Where:** `MAD/Source/MADAlignment.h`, `MAD/Source/MADAlignment.m`.
 
 ### The Apple print page walk's node substitution was inside a block comment
-- **Status:** Fixed 2026-11-30 (dead code removed; code commit `ca65e9af3`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADPrintPageRenderer.m`, the three block comments that held
   `-updateAccessibilityItems`, `-accessibilityDrawingObjectsOnPageAtIndex:inPageRect:`,
   and `+displayDrawingObject:forItem:inSectionRect:` (originally `:373` through `:492`).
@@ -505,7 +505,7 @@ reference to "BUGS.md, the X entry" still lands.
   recorded there.
 
 ### Decimal values rendered as integers because the formatter ignored the source field's scale
-- **Status:** Fixed 2026-11-27.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqDocumentElement+Extras.m`
   (`-formattedString:forValue:`), `MAD/Source/MADDocumentObjectDataReference.m`
   (`-formattedStringForValue:` on the dynamic label and aggregate references),
@@ -539,7 +539,7 @@ reference to "BUGS.md, the X entry" still lands.
   101.50.
 
 ### A newer store revision was opened and rewritten, and the container header was stripped without a version check
-- **Status:** Fixed 2026-11-23 (commits `da80ef09e`, `ea080c423`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/store/MADStore.m:77` (`-openWithError:`),
   `MAD/Source/MADArchiveManager.m:332` (`-unarchive`), `MAD/Source/MADConstants.m:15`,
   `CLI/Source/MADCLIContainer.m:95`.
@@ -565,7 +565,7 @@ reference to "BUGS.md, the X entry" still lands.
   2.0 exits 2 with the upgrade message, while `London.portable.mad` still inspects.
 
 ### `MADArchiveManager` kept writing archive members after the archive failed to open
-- **Status:** Fixed 2026-11-21 (commit `75f3411ac`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADArchiveManager.m` (`write_archive`: the format, filter and
   open setup and the member walk), `MAD/Source/madtar.m` (`mad_archive_write_file`).
 - **Behavior:** `write_archive` logged a failed `archive_write_open_filename` and then
@@ -590,7 +590,7 @@ reference to "BUGS.md, the X entry" still lands.
   before the save and asserts the clean failure.
 
 ### `+[MADDatabaseConnection newDatabaseConnection:documentURL:]` recursed until the stack ended for every non-SQLite driver
-- **Status:** Fixed 2026-11-04.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADDatabaseConnection+Constructor.m:53-72`; the optional
   two-argument message is implemented only by
   `MADSqlite3/Source/MADDatabaseConnectionSqlite3.m:168-176`.
@@ -613,7 +613,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testDocumentURLConstructionReachesTheFileDriver`.
 
 ### `RptqDocument -storeDatabaseConnectionDefination:forManagedObjectContext:` dropped `credentals.key`, `databaseDriverTypeEnum`, and TDS `host`, and `MADMacDocument` refresh neither supplied server credentials nor surfaced refresh errors
-- **Status:** Fixed 2026-10-31.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqDocument+Extras.m:208-235`, `MADFoundation/Source/MADKeyChain.m`,
   `Mac/Source/MADMacDocument.m` (`-refreshDataWithPassword:completion:`).
 - **Behavior:** Three related defects broke refreshing MySQL, PostgreSQL, and SQL Server
@@ -642,7 +642,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `mad-mac-smoke-test` Section 8 (`Mac/Tests/MADMacSmokeTest.m`).
 
 ### `MADDesignerLayout` multi-selection undo clobbers per-element previous values with a single scalar
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADDesignerLayout.m:157-555` (`-updateElements:setFontsize:`,
   `-updateElements:setFontname:`, `-updateElements:setVerticalAlignment:`,
   `-updateElements:setHorizontalAlignment:`, `-updateElements:setSizeWidth:`,
@@ -665,7 +665,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerViewerTests testDesignerLayoutMultiSelectionUndoRestoresPerElementValues`.
 
 ### `MADSQLParser` rejects schema-qualified table names (`schema.table`) in `FROM`, `JOIN`, and three-part column references
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/sql/MADSQLParser.m:242-267` (`-parseSelectItemReturningError:`),
   `:367-380` (`-parseFromItemReturningError:`), and `:630-655`
   (`-parseColumnReferenceReturningError:`).
@@ -703,7 +703,7 @@ reference to "BUGS.md, the X entry" still lands.
   testSchemaQualifiedTableApplyAndFixpointRoundTrip`, plus their Linux ports.
 
 ### MADReportFormatter compares untyped values through id
-- **Status:** Fixed 2026-10-18 (commit `483a77259`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `MADReportFormatter.m:219` and `:222` send `compare:` to a value held as `id`
   while several classes declare that selector with different argument types, so the
   compiler cannot bind it (`-Wstrict-selector-match`).  If the values being sorted are not
@@ -834,7 +834,7 @@ reference to "BUGS.md, the X entry" still lands.
   collation).
 
 ### MADSectionLayout reads CFNumbers at the wrong widths, corrupting adjacent ivars
-- **Status:** Fixed 2026-10-17.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADSectionLayout.m:52-67`.
 - **What:** `MAD/Source/MADSectionLayout.m` fills its ivars with `CFNumberGetValue` but
   passes widths that do not match the destinations.  `:55` writes a `double` (8 bytes)
@@ -857,10 +857,10 @@ reference to "BUGS.md, the X entry" still lands.
   double's high half.
 - **Test:** `MADDocumentTests testSectionLayoutReadsEachNumberAtItsDeclaredWidth`
   (`MAD/MADTests/MADDocumentTests.m`).
-- **Commit:** `062eea381`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### `digit_count_*_int`: `INT_MIN` collapsed onto `INT_MAX`
-- **Status:** Fixed 2026-10-17.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/MADTests/MADCoreLogicTests.m`
 - **Behavior:** `INT_MIN` is collapsed onto `INT_MAX` before counting digits.
   Both happen to have 10 digits, so the output is correct, but only by
@@ -873,10 +873,10 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADCoreLogicTests testDigitCountRecurIntBounds` and
   `testDigitCountIterativeIntBounds` (iOS), and the same bounds checks in
   `Linux/Tests/MADCoreLogicTests.m`.
-- **Commit:** `d2000e960`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### `MADSectionGroupLayout` segfaults on a group whose field has no query table
-- **Status:** Fixed 2026-10-17.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADSectionGroupLayout.m:43`, `:46`, `:49`, `:58`
 - **Behavior:** The initialiser lifts the group's `sort`, `weight` and
   `hasField.databaseSchemaField.dataType`, and the field's
@@ -918,10 +918,10 @@ reference to "BUGS.md, the X entry" still lands.
   `testQuerySortDescriptorsRejectGroupWithoutField`,
   `testQuerySortDescriptorsRejectGroupFieldWithoutQueryTable`
   (`MAD/MADTests/MADTestReportFormatter.m`).
-- **Commit:** `3fcd388d2`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### Rendered currency depended on the machine, not on the document
-- **Status:** Fixed 2026-10-17.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqDocumentElement+Extras.m` (`-formattedString:forValue:`
   and `-awakeFromInsert`), `MAD/Source/MADCurrencyFormatter.h` (the locale and
   decimalCount the model stores), `MAD/Source/rptq/autogen/RptqNumericFormat.h` (the
@@ -965,7 +965,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 
 ### `MADQueryActiveQueryFields`: the SELECT list's order is set order, and set order is not stable
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADQuerySelectExpressionActiveFields.m` (`MADActiveFieldAlias`
   and `MADActiveFieldsInOrder`), read by
   `MAD/Source/MADQuerySelectExpressionAllFields.m` (`MADAllFieldsInOrder`)
@@ -1006,7 +1006,7 @@ reference to "BUGS.md, the X entry" still lands.
   both platforms. Recorded in `MAD_CLI.md` §8 (the JSON export shape).
 
 ### The same document does not produce the same `.mad` on Linux and on Apple — and on Linux it cannot be written at all
-- **Status:** Fixed (2026-10-16): the Linux writer terminates, a reproducible mode pins
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
   the archive's inputs, and the two platforms' bytes are equal and pinned by tests.
 - **Where:** `MAD/Source/MADArchiveManager.m` (`-write_archive:`, the member walk, and
   `backup_file`), `MAD/Source/madtar.m` (`mad_archive_entry_set_attributes`,
@@ -1075,7 +1075,7 @@ reference to "BUGS.md, the X entry" still lands.
   opt-in -- and `testArchiveIsReproducibleWithTheModeOn` pins the mode itself.
 
 ### `objectsForEntity:` missed every subentity row
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/store/MADStoreGraph.m` (`-objectsForEntity:`) and
   the registry lookup in `MAD/Source/rptq/store/RptqStoreContext.m`
 - **Behavior:** Rows are keyed in the graph by their concrete kind
@@ -1098,7 +1098,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Found during the store migration.**
 
 ### Opening a large report and refreshing spikes memory to ~8 GB and never renders a page
-- **Status:** Fixed -- root cause found 2026-10-03, fixed 2026-10-03
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** the app's open+refresh on the user's custom MySQL report: the
   `employees` database, `departments` LEFT OUTER JOIN `dept_emp` -- about 331,603
   detail rows, i.e. thousands of pages at ~45 rows a page.  Two elements.  The
@@ -1198,7 +1198,7 @@ reference to "BUGS.md, the X entry" still lands.
   `dept_emp`, two elements).
 
 ### Page draws run one SQLite transaction per cell, so opening a large report pegs the CPU
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** `MADDataTableFast` caches the prepared select per column
   (`-selectStatementForColumn:database:error:`, keyed by column name; the SQL
   is `WHERE rowid = ?` and each call binds, steps, resets, and clears
@@ -1262,7 +1262,7 @@ reference to "BUGS.md, the X entry" still lands.
   during the peg (the stacks above are from exactly that).
 
 ### `insertObjectForEntity:` mints identifiers per entity, not per table
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** `RptqStoreContext -insertObjectForEntity:identifier:` mints over
   the table's owner entity -- `descriptor.parentName` when the requested
   entity is a subentity sharing a parent's table, the requested entity itself
@@ -1298,7 +1298,7 @@ reference to "BUGS.md, the X entry" still lands.
   store; allocation must be per table, not per entity.
 
 ### The milestone-(a) model rewrites dropped the schema sort orders
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** `MADModelTable -update` sorts the schema fields by `name`
   ascending and `MADModelDatabase -updateTables` sorts the schema tables by
   `name` ascending before building the model objects -- the same
@@ -1315,7 +1315,7 @@ reference to "BUGS.md, the X entry" still lands.
   the model objects.
 
 ### A NULL read from a source database printed as the text `<null>`, or as the epoch
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** the producer is
   `MAD/Source/rptq/RptqDocumentElement+Extras.m:973`
   (`-formattedString:forValue:`). The four callers that tried to undo it are
@@ -1354,7 +1354,7 @@ reference to "BUGS.md, the X entry" still lands.
   Eastern, which is 1970-01-01 UTC.
 
 ### `MADSectionLayout` computes no element height, so a report piles onto its first pages
-- **Status:** Fixed -- found 2026-10-03, reproduced from the shipped samples
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADSectionLayout.m:63-65` (the stub). Consumed by
   `MAD/Source/MADReportFormatter.m:517`, `:522`, `:580-594`, `:626`.
 - **Behavior:** `-initWithObject:managedObjectContext:` used to set `_displayHeight`
@@ -1394,7 +1394,7 @@ reference to "BUGS.md, the X entry" still lands.
   test's border edge immediately exposed.
 
 ### `MADocument -managedObjectContext` returns a `RptqStoreContext` under a Core Data type
-- **Status:** Fixed — 2026-10-06, in Phase D.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADocument.h` (`managedObjectContext` is declared there as
   `RptqStoreContext *`, next to `storeContext`, which it returns).
 - **Behavior:** `managedObjectContext` used to be inherited from `UIManagedDocument`
@@ -1406,7 +1406,7 @@ reference to "BUGS.md, the X entry" still lands.
   is gone with it).
 
 ### `MADReportTextRepresentation` `-characterCount` / `-elementCount` crash on non-empty input
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADReportTextRepresentation.m:64` and `:76`
 - **Behavior:** Both methods fast-enumerate the page map directly, which yields
   the `NSNumber *` **keys** rather than the page values. A non-empty
@@ -1421,7 +1421,7 @@ reference to "BUGS.md, the X entry" still lands.
   instead of asserting the throw.
 
 ### `RptqDirectionalAsymmetry +keyRight` returns `@"left"`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqDirectionalAsymmetry+Extras.m:18`
 - **Behavior:** `keyRight` delegates to `keyLeft`, returning `@"left"` instead of
   `@"right"`.
@@ -1439,7 +1439,7 @@ reference to "BUGS.md, the X entry" still lands.
   pin `@"left"`.
 
 ### `MADDatabaseTypeReuseIds` (10) vs `MADDatabaseTypeNames` (9) mismatch
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqDatabase+Extras.h:17`
 - **Behavior:** The reuse-id table has one more entry than the localized-name
   table, so "Microsoft SQL Server" is missing a name and the two tables are
@@ -1454,8 +1454,8 @@ reference to "BUGS.md, the X entry" still lands.
   pins index 5.
 
 ### `MADDataTableFast -allObjects` was unimplemented (FIXME)
-- **Status:** Fixed
-- **Commit:** `f25b53118`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MAD/MADTests/MADDataTableRegressionTests.m`
 - **Behavior:** Returned `nil` even when rows existed, from a method the header
   declares `nonnull`. It now returns the rows via `-objectAtRow:limit:`, and
@@ -1466,8 +1466,8 @@ reference to "BUGS.md, the X entry" still lands.
   `testFastTableAllObjectsIsEmptyWhenThereAreNoRows`.
 
 ### `MADQueryPredicate` and `MADQueryCacheSelectGroupKeys` quote string literals with double quotes
-- **Status:** Fixed
-- **Commit:** `0c187aca3`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MAD/Source/MADQueryPredicate.m:80-88`. The hook is
   `MADAPI/Source/MADDatabaseSQLProtocol.h` (`-newSafeLiteral:`), with the base
   implementation in `MADAPI/Source/MADDatabase.m` and overrides in
@@ -1548,7 +1548,7 @@ reference to "BUGS.md, the X entry" still lands.
   …` and `= "<null>"`.
 
 ### `MADocument -paperSize` reads the `_paper` ivar the lazy `-paper` accessor builds
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADocument.m`; the accessor is `-paper` in the same file
 - **Behavior:** `- (CGSize)paperSize { return _paper.paperSize; }` read the ivar
   directly, but `_paper` stays nil until something calls the lazy `-paper` accessor,
@@ -1570,7 +1570,7 @@ reference to "BUGS.md, the X entry" still lands.
   the ivar read before it was kept.
 
 ### `MTPaper -initWithType:` returned class objects for Legal and Government papers
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/paper/MTPaper.m`; the `MTPaperLegal`,
   `MTPaperGovernemntLetter`, and `MTPaperGovernemntLegal` branches of the factory
 - **Behavior:** `result = [MTPaperLegal init]` (and the two Government siblings)
@@ -1593,7 +1593,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testUnknownTypeFallsBackToLetter`.
 
 ### `MADArchiveManager -archive:` deleted its backup before it could restore it
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADArchiveManager.m`
 - **Behavior:** Two defects in the save path's failure recovery. The backup of the
   previous archive (written beside it with a `~` suffix) was removed *before* the
@@ -1615,7 +1615,7 @@ reference to "BUGS.md, the X entry" still lands.
   to fail in the harness is not worth the machinery.
 
 ### MADocument calls writeContents: with nil contents
-- **Status:** Fixed — 2026-10-04, in Phase D (`2bf9af919`), before this pass looked at it.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `saveToURL:forSaveOperation:completionHandler:` passed `nil` for both the
   contents and the attributes (`:598`, and again at `:624`) to
   `-writeContents:andAttributes:safelyToURL:forSaveOperation:error:`, whose parameters are
@@ -1636,7 +1636,7 @@ reference to "BUGS.md, the X entry" still lands.
   override itself, whose `id` parameter has no header annotation of its own.
 
 ### UIManagedDocument's resetPersistentStore is declared but never implemented
-- **Status:** Fixed — 2026-10-06, in Phase D.  The declaration was removed with the
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
   category's rename to `UIDocument (Extras)` (`UIDocument+Extras.h`); there is no
   `resetPersistentStore` anywhere in the tree now, so the unrecognized-selector risk
   is gone.
@@ -1646,7 +1646,7 @@ reference to "BUGS.md, the X entry" still lands.
   an `unrecognized selector` crash.
 
 ### MADModelQuery can insert a nil table into its dictionary
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `[_tables setObject:queryTable forKey:qtidn]` (`:301`) assumes `queryTable` was
   built earlier in the loop (`:289`), but the assignment only happens when
   `resultCounter == 0`, so a path that reaches `:301` with an unset `queryTable` sends nil
@@ -1663,7 +1663,7 @@ reference to "BUGS.md, the X entry" still lands.
   which is also why the analyzer could only warn.
 
 ### The installed accessor blocks re-read a weak store context
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** the four accessor blocks in `RptqObject.m` read the weak `storeContext` once
   into a strong local at the top of the block, and the block parameter that used to be
   named `self` is `target` (it shadowed the enclosing class method's `self`).  The
@@ -1677,7 +1677,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Where:** `MAD/Source/rptq/store/RptqObject.m:233-254`.
 
 ### MADDataTableFast returns nil from methods declared non-null
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** Five `return nil` / possibly-nil returns sat on paths of methods the
   declarations said always return a value: `:964`, `:973`, `:987`, `:1280`, `:1416`.
   Callers that trust the declaration will not nil-check.
@@ -1707,7 +1707,7 @@ reference to "BUGS.md, the X entry" still lands.
   enumerator.
 
 ### Image elements do not survive a save
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqDocument+Extras.m:559-562` (the factory assigns a
   `UIImage`), `MAD/Source/rptq/store/MADStoreSchema.m:563-565` (the attribute is a
   `BlobOpt`), `MAD/Source/rptq/store/MADStore.m:483-485` (the Blob binder accepts only
@@ -1742,7 +1742,7 @@ reference to "BUGS.md, the X entry" still lands.
   testImageDataSurvivesSaveAndReopen` (renamed from `testImageDoesNotSurviveSaveAndReopen`).
 
 ### `MADImageThumbnail` draws page 1, so a one-page document's thumbnail is blank
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADImageThumbnail.m:102`
 - **Behavior:** The renderer-based path called
   `[printPageRenderer drawPageAtIndex:1 inRect:rect withTransparentBackground:YES]`.
@@ -1767,7 +1767,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testAMultiPageDocumentsThumbnailShowsTheFirstPage` for the other direction.
 
 ### `MADPrintPageRenderer` ignores `withTransparentBackground:`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADPrintPageRenderer.m:289-295`
 - **Behavior:** `-drawPageAtIndex:inRect:withTransparentBackground:` never reads the
   flag; it always paints the opaque white canvas and then draws the page.  The header
@@ -1784,7 +1784,7 @@ reference to "BUGS.md, the X entry" still lands.
   which replaces `testDrawPageDrawsTheWhiteCanvasEvenWithTransparentBackground`.
 
 ### `MADSectionLayoutAttributes +movePlacedItem:` teleports an isolated item to the origin
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADSectionLayoutAttributes.m:62-82`
 - **Behavior:** The candidate drop point started as `CGPointZero` with its distance
   measured from the item's own origin, so when there is no *other* item to snap
@@ -1805,7 +1805,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### MAD's document fixtures shared one store across test runs
 
-- **Status:** Fixed (tests); the underlying name-keying noted below
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/MADTests/MADOperationCreateDocument*Tests.m`,
   `MADOperationDocumentCloseDocumentTests.m`, `MADOperationDeleteFileTests.m`,
   `MADDocumentTests.m` -- fixtures created documents with fixed names
@@ -1831,7 +1831,7 @@ reference to "BUGS.md, the X entry" still lands.
   old leftovers still on the simulator.
 
 ### The store's colour columns have no reader, and the model's colour properties have no column
-- **Status:** Fixed 2026-10-21.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/store/MADStoreSchema.m:496-503` (the columns),
   `MAD/Source/rptq/autogen/RptqDocumentElement.h:30-31` (`backgroundColor`,
   `foregroundColor` as `UIColor *`), `MAD/Source/rptq/store/RptqObject.m:63-92`
@@ -1870,7 +1870,7 @@ reference to "BUGS.md, the X entry" still lands.
   `+barcodeWithMtBarcode:...` (the former crash site) and reads both colours back.
 
 ### `RptqStoreContext -setRelationship:value:onObject:` does not unlink old inverse targets when replacing or clearing a relationship
-- **Status:** Fixed (2026-11-28, commit `90d11b5de`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/store/RptqStoreContext.m:335-440`
 - **Behavior:** Two related omissions in `-setRelationship:value:onObject:`:
   1. In the to-one branch (`!relationship.isToMany`, `:324-342`), when `value` is `nil`
@@ -1910,53 +1910,53 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-001 — Cairo PDF image drawing scales image pixels by the frame size instead of contain-fit
 - **Component:** MAD / Cairo PDF exporter
-- **Status:** Fixed 2026-12-17 (merged PR #119; merge commit `6ba0385f5`, reviewed head `5c742ad4e`; merged tree matches the reviewed head)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADReportExporterPDFCairo.m -drawImageData:frame:cr:` (lines 742-755), called for static images and barcodes.
 - **Evidence:** The code computes `scale = fmin(frameWidth / imageWidth, frameHeight / imageHeight)` and `drawnWidth`/`drawnHeight`, but then calls `cairo_scale(cr, drawnWidth, drawnHeight)` while painting a pixel-sized image surface rather than scaling a unit square. A 64x64 image in a 20x20 frame gets `drawnWidth = drawnHeight = 20` and paints a 1280x1280 image clipped by the page. `scripts/bench/image_workload.py` rejects the clean baseline's PDF geometry with this result; `Linux/Tests/MADPDFExportTests.m testThePDFCarriesTheBarcodeAndThePictureAsImages` only checks XObject pixel dimensions, so it misses the defect.
 - **Impact:** Cairo PDF exports (Linux/Windows headless PDF) silently draw images and barcodes at the wrong size, clipping them and corrupting report layout while reporting success.
 - **Next decision / missing proof:** Merge the reviewed PR #119 correction, which uses the shared contain-fit helper with uniform `cairo_scale(cr, scale, scale)` and pins real barcode and picture matrices. After the target revision contains the fix and tests, move this entry to `BUGS_FIXED.md` with the merged commit and test names; do not mark it fixed before merge.
 - **Now:** The merged Cairo exporter uses the shared contain-fit helper (`-drawImageSurface:pixelWidth:pixelHeight:frame:cr:`): uniform `cairo_scale(cr, scale, scale)` on both axes plus centered translation, used for static images and barcodes. Merged source hash on `origin/master` `6ba0385f5` matches reviewed head `5c742ad4e`.
 - **Test:** `Linux/Tests/MADPDFExportTests.m testThePDFCarriesTheBarcodeAndThePictureAsImages` pins the real 224×96 barcode at 112×48 centered in its 160×48 frame and the 1×1 picture at 64×64 centered in 96×64 for every walked placement; full Linux suite 135/135, `MADPDFExportTests` 6 tests/1,480 checks.
-- **Commit:** `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` (merge of PR #119; correction `d201ff5fb54f9a2bd4c9e54e2f7e84ee6d42b606`).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-002 — Apple byte-consuming exports omit static images because renderedImageData returns nil
 - **Component:** MAD / image elements / Apple exporters
-- **Status:** Fixed 2026-12-17 (merged PR #119; merge commit `6ba0385f5`, reviewed head `5c742ad4e`; merged tree matches the reviewed head)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADPrintPageElement.m -renderedImageData` (lines 186-195), `MAD/Source/MADReportLineRepresentation.m -imageData`, `MAD/Source/MADReportExporterHTML.m -appendLine:toHTML:` and `MAD/Source/MADReportExporterJSONReport.m -appendLineToJSON:line:`.
 - **Evidence:** On `__APPLE__`, `MADPrintPageElementImage -renderedImageData` unconditionally returns `nil`; the line representation therefore exposes no image bytes, so HTML/html-flow embed no data URI and json-report emits no image token even when the element has a decoded picture. The existing Apple test `testInvalidImageBytesReadAsNoImage` checks `reference.image`, not the byte-consumer path.
 - **Impact:** Reports with images exported from Apple apps to HTML or json-report silently lose their image content while still reporting a successful export; byte outputs differ between Apple and headless platforms.
 - **Next decision / missing proof:** Merge PR #119, which exposes validated original PNG bytes on every platform (`resource.encodedData`) and covers HTML/json-report on Apple. After the target revision supports and tests it, move this entry to `BUGS_FIXED.md` with the merged commit and tests.
 - **Now:** Merged `MADPrintPageElementImage -renderedImageData` returns `self.staticImageResource.encodedData` on every platform: validated original PNG bytes, while Apple native drawing still uses the decoded native image. iPhone simulator full suite and macOS focused tests passed at the reviewed head; merged tree `6ba0385f5` matches `5c742ad4e`.
 - **Test:** `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testValidatedOriginalPNGBytesAreExposedToBytesConsumers`; `MAD/MADTests/MADReportExporterTests.m testElementBaselineImageDrawPlacement` asserts Apple HTML data URIs and json-report image tokens; Linux `MADReportExporterTests.m testElementBaselineImagesReusePlacementAndMissingControl` and `testImageMixedSectionsOverlapTransparencyAndPages` cover the same byte/export seams on headless.
-- **Commit:** `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` (merge of PR #119; implementation `acbfee979a092dacef8b0662b4229376c93dd742` and `d201ff5fb54f9a2bd4c9e54e2f7e84ee6d42b606`).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-003 — Malformed present static-image bytes silently degrade instead of failing explicitly
 - **Component:** MAD / image elements / Cairo PDF and Apple image decoding
-- **Status:** Fixed 2026-12-17 (merged PR #119; merge commit `6ba0385f5`, reviewed head `5c742ad4e`; merged tree matches the reviewed head)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADPrintPageElement.m -initWithDefinition:` and `-renderedImageData` (171-195), `MAD/Source/MADReportExporterPDFCairo.m -drawImageData:frame:cr:` (718-733, silent return after decode failure), and `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testInvalidImageBytesReadAsNoImage` (218-228).
 - **Evidence:** Present non-PNG or corrupt bytes are accepted through the element and byte path without structural validation; Cairo's `drawImageData:` destroys a failed surface and returns void, so a present but undecodable image produces a successful PDF with no image. On Apple, `UIImage imageWithData:` returns nil and the existing characterization test pins `reference.image == nil` for `"not a PNG image"`, making a malformed present value indistinguishable from an intentional blank placeholder.
 - **Impact:** Corrupt/truncated/unsupported image data can silently disappear from rendered output or produce broken byte exports; export succeeds with no structured error or element/page context, so users cannot tell a malformed image from a blank placeholder.
 - **Next decision / missing proof:** Merge PR #119's structural/PNG validation, explicit placeholder-versus-malformed errors (`MADImageResourceErrorDomain`), page element error wrapping and malformed/truncated tests; its corrected branch also adds structured failure for a missing required Cairo surface. After merge, move this entry to `BUGS_FIXED.md` with the merged commit and tests. Preserve intentional nil/zero-length placeholders blank.
 - **Now:** Merged `MADInspectPNGData` and platform decoders reject non-PNG, malformed, truncated, CRC-corrupt, unsupported and unsafe-dimension present data with `MADImageResourceErrorDomain` wrapped in `MADReportRenderErrorDomain`/`MADReportRenderErrorPageBuildFailed` with element identifier, page index and operation `image`; nil/zero-length bytes remain intentional blank placeholders. A present static resource with a missing Cairo surface fails with structured `ResourceUnavailable` rather than exporting a blank, preserving destination and reviewed generation. The reviewed correction also removed alias retention and the production diagnostics writer; merged tree `6ba0385f5` matches `5c742ad4e`.
 - **Test:** `Linux/Tests/MADImageElementTests.m testInvalidTruncatedAndCorruptImagesFailExplicitly`, `testImagePlaceholdersAreBlankWithoutError`, `testResourceStoreDoesNotRetainEqualSourceAliases`, `testResourceStoreDoesNotWriteEnvironmentDiagnostics`; `Linux/Tests/MADReportExporterTests.m testPDFMissingCairoSurfaceFailsStructuredAndPreservesDestination`, `testImageDecodeFailureAfterGoodRowsPreservesDestination`; `MAD/MADTests/MADDocumentObjectDataReferenceImageTests.m testPlaceholderAndMalformedImagesOnApple`.
-- **Commit:** `6ba0385f5583fa0176f0e854cfdf82a75b75e93b` (merge of PR #119; implementation `acbfee979a092dacef8b0662b4229376c93dd742` and `d201ff5fb54f9a2bd4c9e54e2f7e84ee6d42b606`).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-006 — SIGINT during a Cairo PDF export leaves a `.mad-pdf-*.part` staging file
 - **Component:** MAD / Cairo PDF exporter / process cancellation
-- **Status:** Fixed (merged in PR #121, merge commit `d2112ee79`; verified present at base `36e0b2612`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADReportExporterPDFCairo.m` (`MADReportPDFStagingPath`, staging write and cleanup), `MAD/Source/MADReportExporting.h` / `MADReportExportWriter.m` (`MADReportExportCancellation`, `MADReportExportErrorCancelled`), `CLI/Source/Commands/MADCLIReportCommands.m` (`MADCLIExportSignalMonitor`, `MADCLIExportSignalState`, `MADCLIReraiseExportInterrupt`), and the Apple/HTML/JSON/CSV/text exporters sharing the writer boundary.
 - **Evidence:** Process-level sentinel check against the merged production Linux binary (long rotating PDF export, `SIGINT` sent during export): the export process terminated and left a `.mad-pdf-<uuid>.part` staging file in the destination directory; the existing destination sentinel remained byte-identical. On `feat/mad-elements-3e2b`, cooperative cancellation is polled before staging creation, per PDF page and immediately before the atomic rename. The CLI installs `SIGINT`/`SIGTERM` GCD dispatch sources on a serial queue whose handlers retain operation-owned `MADCLIExportSignalState` (not a stack pointer); delivery runs on the dispatch queue, never in raw signal context, and records the first signal/cancels the token without file I/O. `MADCLIExportSignalMonitor` enters a `dispatch_group` before resuming each source, leaves it from the source cancel handler, and on every exit path drains submitted handlers, restores the previous dispositions, drains again, cancels both sources, waits for the completion group off the signal queue, and reads the recorded signal. Failed source creation restores the previous disposition so SIGINT/SIGTERM are not swallowed. Before the publish rename, cancellation removes only this operation's staging path and leaves the destination untouched; once the rename commits, the complete destination remains and the observed signal is still re-raised. Regression coverage: `Linux/Tests/MADPDFExportTests.m`, `CLI/Tests/run-export-interrupt-tests.py` (29 checks), `CLI/Tests/run-concurrent-export-tests.py` (17 checks), and `CLI/Tests/run-signal-lifetime-tests.py` (28 checks on the opt-in build: deterministic delayed SIGINT/SIGTERM handlers proving handler state outlives export completion with commit-won complete output and signal death, SIGTERM near staging cancellation preserving the sentinel/staging/retry, repeated delivery, post-commit teardown delivery for SIGINT/SIGTERM with complete output, startup delivery not swallowed, failed source-creation hooks restoring dispositions, ordinary export with hooks unavailable, source guard, exclusive marker and outside-temp refusal). Destination bytes, reviewed generation and unrelated similarly named files are asserted unchanged on cancellation, failure, retry and success. Final corrective pass (`098ef8de6`): `finish` no longer calls `dispatch_source_get_data` outside its event handler (already undefined by libdispatch `source.h`); handlers alone record delivery, teardown drains submitted handlers before and after restoring dispositions and cancels/waits off the signal queue, so late signals either reach the handler and re-raise or terminate under the restored disposition; post-commit delivery still leaves complete committed output and is never treated as rollback. All four signal test hooks plus formatter/array-cache injection seams are compiled only under opt-in `MAD_TEST_HOOKS`; the marker hook exclusive-creates inside `TMPDIR` and preserves existing paths. Review follow-up: `finish` blocks SIGINT/SIGTERM across disposition restoration and cancellation and records any pending signal before unblocking; the source-failure helper is compiled only under `MAD_TEST_HOOKS`; marker containment resolves real paths and rejects symlink escapes. Production verification (`run-signal-production-tests.py`, 17 checks on Linux and macOS) proves the hooks inert with pre-existing/absent markers, normal and interrupted exports, delay/teardown/source-failure variables, real post-commit teardown stress, source guard and strings/symbol checks; the opt-in build (`run-signal-lifetime-tests.py`, 30 checks on Linux and macOS, run through `run-instrumented-hook-tests.sh`) exercises every injection including the blocked ownership-transition window, symlink containment and marker preservation.
-- **Commit:** `098ef8de6eec081c4992cfe15b6c169a6e2824f9` (merged in PR #121)
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Test:** `CLI/Tests/run-signal-production-tests.py` (17), `CLI/Tests/run-signal-lifetime-tests.py` (28), `CLI/Tests/run-export-interrupt-tests.py` (29), `CLI/Tests/run-concurrent-export-tests.py` (17)
 - **Impact:** An interrupted long export previously could leave a stale hidden staging file beside the destination until manually removed; the documented destination stayed protected. Cooperative cancellation now unwinds through the normal failure path and removes only the operation's owned staging path; the lifetime fix removes the risk that an in-flight handler accesses stack storage after export teardown. `SIGKILL`, power loss and other backends/platforms not sharing the changed code remain outside this claim (stale files are still never cleaned up by wildcard).
 - **Next decision / missing proof:** Reconciled after merge of PR #121; no additional product decision is required for the cooperative cancellation boundary. Linux ASan was unavailable in the phase-b image (missing `libclang_rt.asan_static-aarch64.a`) and no debugger is installed; macOS signal tests are run through the native CLI scripts. See the [Stage 3E.2B implementation record](../design/MAD_ELEMENTS_AND_EXTENSIONS.md#stage-3e2b-implemented-elements-cancellation-and-payload-policy).
 
 ### BUG-009 — Concurrent cached exports of the same document crash or fail intermittently
 - **Component:** MAD / report formatter transient layout cache during concurrent cached exports
-- **Status:** Fixed (merged in PR #121, merge commit `d2112ee79`; verified present at base `36e0b2612`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADReportFormatter.m` (`MADReportFormatterScratchCache`, `discardScratchCaches`), `MAD/Source/MADReportPageBuilder.m` (`prepareDocumentForRender`), `CLI/Source/Commands/MADCLIReportCommands.m` (export cleanup), `CLI/Source/MADCLIServe.m` (serve cleanup), and checked-in regression `CLI/Tests/run-concurrent-export-tests.py` (registered in `Linux/verify-cli.sh`).
 - **Evidence:** Original pre-fix Release binary `997ca89a…` (actual `a86ab311d` product source) on a disposable refreshed fixture in one shared work directory/home/cache, serial oracle checked first and stable: 6 simultaneous processes × 15 rounds of same-document cached HTML export produced 82/90 successes, 6 `SIGSEGV` (`-11`, stderr stopping after `MADDataTableFast logging initialized`) and 2 exit-2 failures (`database is locked` / `MADArrayCaching addObject:` assertion). A separate-document control (six separate refreshed copies in the same work directory/home, each with its own serial oracle) produced 90/90 successes with overlap peak 6 in all 15 rounds on that same pre-fix binary, isolating the fault to per-document shared state rather than the shared result store/publication. Root cause: `MADReportPageBuilder prepareDocumentForRender` sets `reportFormatter.didRefresh = YES`, so every cached export reformats and wrote page-layout/page-index SQLite cache files (`*ih*.madac` / `*lh*.madac`) into the document's shared `cachedFilesDirectory`; concurrent processes opened and bulk-rewrote those same SQLite files into lock/assertion failures and crashes. Persistent `.maddb` result caches, receipts, publication locks and generation pins were not conflicting and remain shared read-only where appropriate. Fix: formatters with a render/preview `overrideIdentifier` use an operation-scoped `0700` temporary `MADReportFormatterScratchCache` directory; `prepareDocumentForRender` discards prior scratch, starts a new layout scratch and restores the caller's override namespace; CLI export and `mad serve` export discard scratch at operation end; `dealloc`/`atexit` registry retries deferred removal. Final review-fixed Release `3321d143…`: 90/90 same-document HTML results match the serial oracle (0 signals, 0 lock errors, 0 other/timeout/wrong output, overlap peak 6 in all 15 rounds); separate-document control 90/90 stable; checked-in regression `run-concurrent-export-tests.py` 17/0 covers synchronized same-document SIGINT cancellation with surviving exact PDF, six concurrent PDFs, pinned-generation reader during competing publication (exact reviewed bytes or explicit `E_GENERATION` refusal, never mixed rows), `0700` active scratch directories and no staging/scratch leftovers. No global serialization, report copy, silent refresh, whole-export retry, relaxed verification or unbounded wait is used. Final corrective pass (`098ef8de6`): `loadLayoutAndIndexesFromCache` now requires the private operation scratch or a structured `renderError` (`MADReportRenderErrorScratchUnavailable` / `MADReportRenderErrorCacheInitializationFailed`) before any shared cache initialization; it never falls back to `self.cachedDelegate` when `overrideIdentifier` is set. `MADArrayCaching initializeDatabaseWithError:` reports open/schema/statement failures; `MADReportPageBuilder`, PDF/HTML/html-flow/json-report exporters, `mad serve`, `MADActivityItemProviderPdf` and paper reformat propagate the failure instead of zero-page success; failure discards or retains deferred scratch ownership for retry. Review follow-up: `MADArrayCaching` schema/statement initialization no longer asserts on failure (returns NO with error), `finalizeDatabase` closes its handle so scratch removal succeeds on Windows, `loadFromCache:` returns BOOL for the viewer caller, and the UIKit preview provider checks both local and document formatter render errors. `run-scratch-failure-tests.py` proves 26 production checks on Linux/macOS (unusable/missing temp, shared `.madac`/destination/unrelated untouched, concurrent healthy sibling, pinned generation, interruption, serve failure/retry) and 58 opt-in checks on Linux including injected scratch-directory, index, layout, both-database and exception failures, deferred removal, serve retry and clean retry.
-- **Commit:** `098ef8de6eec081c4992cfe15b6c169a6e2824f9` (merged in PR #121)
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Test:** `CLI/Tests/run-scratch-failure-tests.py` (26 production / 58 opt-in), `CLI/Tests/run-concurrent-export-tests.py` (17), Apple `testOverrideIdentifierUsesPrivateScratchAndNeverSharedCache`, `testArrayCachingInitializationFailureReportsErrorWithoutHandle`
 - **Impact:** Concurrent cached exports of one document no longer race on transient `.madac` layout scratch; persistent publications remain coherent and exact. The fix is present at base `36e0b2612` after the PR #121 merge. `SIGKILL`/power-loss scratch cleanup is not claimed.
 - **Next decision / missing proof:** Reconciled after merge of PR #121; no further product decision required for the proven shared-layout-cache race. Resource-failure behavior now fails structurally rather than falling back to the shared cache; acquisition-vs-decode limits for selected BLOB values remain recorded as open follow-up `DEBT-005`. Linux ASan/backtrace was unavailable in the phase-b image (missing ARM ASan runtime, no debugger), so crash evidence is from captured signal/return codes and stderr.
@@ -1964,7 +1964,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-014 — Apple print path swallows report render errors
 - **Component:** MAD print page renderer / iOS print dialog error reporting
-- **Status:** Fixed (merged PR #123; verified present at base `9f5a887b9a2db48339014a47cce067028ee9a268`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADPrintPageRenderer.m` (`-drawPageAtIndex:inRect:withTransparentBackground:error:`, void `-drawPageAtIndex:inRect:withTransparentBackground:`, and the `UIPrintPageRenderer` override `-drawPageAtIndex:(NSInteger)index inRect:`), `MADDesigner/Source/MADViewerController+PrintingAndExport.m` (`-showPrintDialog`).
 - **Evidence:** The error-returning renderer path exists (`-drawPageAtIndex:inRect:withTransparentBackground:error:` returns NO on context/build failure and `MADReportExporterPDF` uses it), but UIKit printing calls the `UIPrintPageRenderer` override `-drawPageAtIndex:(NSInteger)index inRect:`, which forwards to the void `-drawPageAtIndex:inRect:withTransparentBackground:` that only calls `os_log_error` and returns. `-showPrintDialog` installs `MADPrintPageRenderer` on `UIPrintInteractionController` and its completion handler declares `NSError *__unused error`, only restoring the page slider and tab bar; no renderer/delegate error is surfaced or used to cancel/alert. A page-build or element failure during print preview/printing can therefore leave a partially drawn/blank page with no user-visible error.
 - **Reproducer (source-level):** Present `MADPrintPageRenderer` through `UIPrintInteractionController` as `-showPrintDialog` does; a failing page build takes the void bridge and completion handler discards `error`. No runtime execution was performed for this record.
@@ -1972,11 +1972,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Decide how the print path reports failure (renderer delegate/state observed by `showPrintDialog`, alert/cancel, or disabling print when renderError is populated), and add a test with a failing element/page; no fix is authorized by this record.
 - **Now:** Fixed in merged PR #123: the print path routes renderer errors through the print dialog instead of swallowing them; the fix and its regression coverage are present at base `9f5a887b9a2db48339014a47cce067028ee9a268`.
 - **Test:** `CLI/Tests/run-element-integrity-tests.py`, `MAD/MADTests/MADPrintPageRendererTests.m`, Linux/Windows `MADPrintPageRendererTests`
-- **Commit:** PR #123 merged at `9f5a887b9a2db48339014a47cce067028ee9a268`; fix implementation `40be2c74a6c947d0b0e8a27c69f9b72e14ba9027`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-017 — Incremental store writes omit a cleared to-one relationship
 - **Component:** MAD store incremental write / relationship persistence
-- **Status:** Fixed (merged PR #123; verified present at base `9f5a887b9a2db48339014a47cce067028ee9a268`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/store/MADStore.m` (`-writeRowForObject:error:`), `Linux/Tests/RptqStoreContextTests.m`, `MAD/MADTests/RptqStoreContextTests.m`, `Windows/Engine/Tests/RptqStoreContextTests.m`.
 - **Evidence:** Before this branch, the owning-foreign-key loop in `-writeRowForObject:error:` skipped relationships whose `referenceForName:` was nil, so the incremental UPSERT statement omitted that column entirely. An existing row whose relationship was cleared therefore kept its previous target when the graph was saved incrementally, even though the in-memory object had no relationship; the full-rewrite path did not have this defect. The new test `testClearingAToOneRelationshipIsWrittenIncrementally` (Linux, Apple, Windows) sets then clears an owning to-one relationship across incremental saves. The candidate write always includes the foreign-key column and binds `[NSNull null]` when the target is nil.
 - **Reproducer:** In a store graph, set an owning to-one relationship on an object, save incrementally, clear the relationship, save incrementally, and reopen the store; the pre-fix store retains the old foreign-key value. Observed while exercising duplicate/remove/undo relationship clearing for aggregate inputs and field image/barcode bindings (`BUG-013`, `BUG-015`, `BUG-016`).
@@ -1984,24 +1984,24 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Candidate fix is on `feat/mad-element-integrity-refresh-lab`; pending PR review/merge. No further product decision is required for the incremental UPSERT omission.
 - **Now:** Fixed in merged PR #123: incremental writes include the cleared owning to-one column and bind SQL NULL; the fix and regression coverage are present at base `9f5a887b9a2db48339014a47cce067028ee9a268`.
 - **Test:** `RptqStoreContextTests.m` (`testClearingAToOneRelationshipIsWrittenIncrementally`, Linux/Apple/Windows), `CLI/Tests/run-element-integrity-tests.py`
-- **Commit:** PR #123 merged at `9f5a887b9a2db48339014a47cce067028ee9a268`; fix implementation `40be2c74a6c947d0b0e8a27c69f9b72e14ba9027`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 
 
 ### BUG-051 — Revision-5 MADQL document schema writes exact Decimal fields as Number and renderer/aggregates lose final digits
 - **Component:** MADQL document authoring schema, report value resolution and aggregate formatting
-- **Status:** Fixed (verified on PR head `23e93f1ad11a9ba42b71b7eb606e0608003347a2`; pending merge)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** revision-5 `madql save` document schema emission; `RptqDocumentElement+Extras.m` / report aggregate SQL selecting formatting/aggregate path from the document schema field type; compare cache receipt `MADDataTypeDecimal` in `generation.json`.
 - **Reproducer:** A `ledger` table with `TEXT MAD_DECIMAL(18,4)` amount (`12345678901234.5678`) and ordinary/modern layout: ordinary classic document schema type `Decimal` renders detail `…5678`, South total `12345678901243.9478`, report `12345678901271.2483`; a saved revision-5 MADQL document writes document schema field type `Number` while its cache receipt records `MADDataTypeDecimal` and `mad result`/CSV remain exact `…5678`. The modern report renders detail `12345678901234.5664`, South total `…9473`, report `…2461`. Mac Viewer of the modern document shows `.9473`; the same report's machine export/CSV is exact. Stage 3E.3A evidence package: `out/ordinary_ledger_grouped.mad`, `out/modern_ledger_grouped.mad`, `out/ledger-render-summary.json`, `out/cache/`, `native/screenshots/mac-viewer-modern-ledger.png`, `REPORT.md` §3.
 - **Impact:** Printed, on-screen and rendered exports of a modern exact-decimal report differ from its verified result and from the ordinary document; financial totals lose final digits silently while machine exports appear correct.
 - **Next decision / missing proof:** Owner decides the schema-kind canonicalization and rendering contract in `DESIGN-008`; preserve exact decimals on all render/aggregate paths without changing legacy document display until approved. Add a regression matrix using the independent ledger oracle before implementation. Related: `DESIGN-003`, `DESIGN-008`.
 - **Now:** Fixed on the PR head: revision-5 authoring/persistence maps exact numeric kinds to `MADDataTypeDecimal`; value resolution promotes only schema `Number` fields whose materialized result column proves `Decimal`, preserving approximate `Number` otherwise without rewriting saved bytes or promoting receipts, and exact currency formatting inserts canonical scaled digits into a locale-derived template. The independent ledger suite verifies `12345678901234.5678`, South subtotal `12345678901243.9478` and grand total `12345678901271.2483` across typed result, CSV, rendered HTML/PDF/page content, ordinary and revision-5 documents, offline reopen, negative/scale/NULL/overflow cases and combined folded-group high precision; Apple and GNUstep formatting tests cover exact currency and metadata proof.
 - **Test:** `MAD/MADTests/MADDocumentObjectDataReferenceLabelDynamicTests.m`, `MAD/MADTests/MADDocumentObjectDataReferenceAggregateTests.m`, `MAD/MADTests/MADDocumentTests.m` and Linux/Windows `MADDocumentObjectDataReference*Tests.m`; `CLI/Tests/run-data-integrity-3e3b-tests.py` (macOS 81 passed 0 skipped; Linux 79 passed 2 skipped where `pdftotext`/Node are absent). Apple MAD suite 974 passed 0 skipped.
-- **Commit:** `23e93f1ad11a9ba42b71b7eb606e0608003347a2` (PR head code commit).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-052 — Report JSON and serve node-result lose exact decimals/64-bit integers and crash on binary values
 - **Component:** Report JSON exporter, `mad serve` node-result JSON writer, JS/.NET/WPF consumers
-- **Status:** Fixed (verified on PR head `a48d1da2eb461690ffcb5625fc2295b23a8a9776`; pending merge)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADReportExporterJSONReport.m` bare numeric emission; `CLI/Source/MADCLIServe.m` node-result JSON conversion (decimal through `double`, `NSData` passed to `JSONSerialization`); `Windows/App/.../MadReport.cs` and `NodeResult.cs` `ConvertValue` (`JsonValueKind.Number => GetDecimal()`).
 - **Reproducer:** `exact_values` fixture via `mad run`/`mad result --format json` preserves exact decimals and `i64` values as strings and binary as base64. Report `export --format json` writes exact decimals and `9223372036854775807` as bare JSON numbers; JavaScript `JSON.parse` yields `9223372036854776000`, `9007199254740992`, `1.2345678901234569e+27` and `12345678901234.568`. `mad serve` node-result without blob yields the same two double losses for `dec_38_10`/`dec_18_4`; with a binary column the whole response fails with `engine error: Invalid type in JSON write (_NSInlineData)`. WPF-mirroring `ConvertValue` parses export `dec_38_10` to `1234567890123456789012345678.1` and serve values to `1234567890123456900000000000`/`12345678901234.568`. Stage 3E.3A evidence: `out/serve-exact-probe.json`, `out/serve-exact-noblob.json`, `out/javascript-json-parse-probe.txt`, `windows/ParseProbe.cs`, `REPORT.md` §5.
 - **Impact:** Consumers of report/serve JSON can silently receive rounded or truncated financial values or unsafe integers; a binary field makes the entire serve result unreadable; WPF displays a different value than the engine has.
@@ -2009,23 +2009,23 @@ reference to "BUGS.md, the X entry" still lands.
 - **Now:** Fixed on the PR head: capability-negotiated exact report export (`--exact` / serve `export` with `exact: true` for `json` and `json-report`) emits `mad.report/2` with per-column `encoding` metadata, canonical decimal strings, safe numbers or quoted unsafe integers, base64 binary and explicit string text without reinterpreting numeric-looking text; legacy `mad.report/1` bytes are unchanged. `engine-info` advertises `exact-values`; exact `node-result` adds `valueEncoding: "exact"` and column encodings, while legacy node-result with binary refuses explicitly rather than emitting malformed JSON. The production .NET/WPF client negotiates the capability, verifies exact responses, decodes `decimal-string` to `ExactDecimal` with exact comparison/sorting for the grid, and rejects malformed or unsupported payloads without silent downgrade. Round trips cover `9007199254740993`, int64 extrema, the 38-digit decimal, the ledger fixture, embedded NUL, empty/NULL binary and text, false/zero and pinned generations; a JavaScript consumer and .NET tests pass.
 - **Review follow-up:** The exact transport contract was tightened to the contiguous safe-integer range ±9007199254740991 (quoting ±2^53, `INT64_MIN/MAX` and larger values); exact report/node-result consumers reject duplicate/missing columns or row members, type/encoding mismatches, malformed canonical decimal/base64/number encodings and row-count mismatches; `ExactDecimal` equality/ordering/hash normalize all accepted spellings and scales; legacy `mad.report/1` numeric decoding keeps `System.Decimal` only when value and scale are faithfully representable and otherwise preserves the raw token as `ExactDecimal` (it cannot recover digits lost before an older engine serialized JSON). The production client maps malformed protocol lines (including the pinned Windows CI engine `f645c14d` malformed legacy binary node-result) to a payload-free structured `MadEngineException` while consuming the bad line and retaining session usability, and verifies a bounded prefix (`mad.report/2`) for exact `path` exports. Tests cover both pinned and freshly built Windows engines, candidate and baseline iOS/CLI/cross-platform behavior.
 - **Test:** `MAD/MADTests/MADReportExporterTests.m`; `CLI/Tests/run-data-integrity-3e3b-tests.py`, `OutputWriterTests.m`; `Windows/App/Mad.Designer.Windows.Tests/ExactValueTests.cs`, `ExactEngineTests.cs`, `CompositionAcceptanceTests.cs`, `SmokeTests.cs`; `Windows/Client/Mad.Client.Tests/MadEngineClientTests.cs`; full Windows solution passed against both the candidate engine and the pinned CI engine (client plus exact/pinned compatibility tests).
-- **Commit:** `a48d1da2eb461690ffcb5625fc2295b23a8a9776` (original PR head code commit); review-correction commits on the same PR branch follow the exact-transport review.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-053 — Group-scoped aggregate and group-key lookups use SQLite binary equality instead of the report group collation
 - **Component:** MAD report group-scoped aggregates/lookups and cache predicates (`MADDataTableFast -whereClauseForGroupKeys:`, `MADQueryCacheAggregateFunction`, `MADQuerySelectItemsForGroup`)
-- **Status:** Fixed (verified on PR head `8213a06016fd1ee4c7f7c4ee2c013ab011061bf3`; pending merge)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m` (`-whereClauseForGroupKeys:` constructs `MADQueryKeyPredicateColumn`/`Value` pairs), `MADSqlite3/Source/MADQuery+Sqlite3.m` (`-whereClauseWithParameters:` emits `column = ?`/`column = literal` without the column collation), `MAD/Source/MADQueryCacheAggregateFunction.m` (`-getSql:`), `MADSqlite3/Source/MADQuerySelectItemsForGroup.m`, and `MAD/Source/MADQueryCacheSelectGroupKeys.m`; compare `MADReportFormatter +compareValue:withValue:forDataType:`/`LSASC` and `MADSqlite3/Source/MADDatabaseSqlite3.m` `compare_string_utf8_localized_asc_collation`.
 - **Reproducer:** Stage 3E.3A `probes/grouping_probe.py` fixture `nested` (18 rows, two report group levels `outer_key`/`inner_key`, duplicate keys, NULL, empty string, case/accent variants) with `nested_grouped.mad`. Formatter group boundaries and cache sort use the same `MADStringOrderedCompareUTF8` / `LSASC` fold, and the probe confirms equal folded keys remain contiguous with no group reopened within a parent (outer groups `NULL(blank)`, `''(blank)`, `A/a`, `B/b`, `C`, `Á/á`, `Å/å`; inner groups within each parent; 18 detail rows once). However group footers compute their scope from `whereClauseForGroupKeys:` using the last detail row's exact key bytes and SQLite binary `=`/no `COLLATE`. Observed totals: outer `A/a` group (ids 1,2,3,18; exact sum `24.0000`) renders `22.0000`; inner `x/X` group (ids 1,2,3; `6.0000`) renders `4.0000`; outer `B/b` group (ids 4,17,16,5; `42.0000`) renders `22.0000`; outer `Á/á` group (ids 11,10; `21.0000`) renders `10.0000`; inner `Z/z` group (`13.0000`) renders `6.0000`. Rows whose spelling differs from the last row are omitted by the associative lookup. Relational SQL `GROUP BY` groups byte-distinct values (`A` and `a` separate) and returns the exact per-value totals. Stage 3E.3A evidence: `probes/grouping_probe.py`, `probes/grouping/grouping-results.json`, private `REPORT.md` §4.
 - **Impact:** Group-scoped SUM/AVG/MIN/MAX/COUNT/FIRST/LAST and group-key lookups can omit detail rows and display wrong totals while the group headers/details show a wider group; the error depends on which spelling of a collation-equal key happens to be last. Query-result order versus report traversal order (including NULL placement and relational `GROUP BY` byte grouping) is intentional architecture from the owner clarification and is not part of this defect; canonical report ordering/detail ordering/`REPORT GROUP BY` are tracked in `DESIGN-011`.
 - **Next decision / missing proof:** Owner decides the canonical report ordering/group semantics in `DESIGN-011`; fix group-scoped predicates/aggregates to use the same typed collation/equality (or row-id scoping) as the formatter, add case/accent/NULL/empty/duplicate-key regression tests across Apple/GNUstep/Windows, and preserve exact typed comparisons. No production change is authorized in this research pass. Related: `DESIGN-008`, `DESIGN-011`, `BUG-040`.
 - **Now:** Fixed on the PR head: shared `+[MADDatabaseSqlite3 collationForColumnType:]` drives both sort descriptors and `MADQuery+Sqlite3` group predicates: `Decimal` uses `COLLATE MAD_DECIMAL`, TEXT-affinity uses `COLLATE LSASC`, numeric/blob keeps plain equality, and SQL NULL emits `IS NULL` with no binding. Group-scoped aggregates and key lookups now consume exactly the displayed group's rows, preserve NULL versus empty and exact decimals, keep query-result order and relational `GROUP BY` untouched, and use index `i1` (`SEARCH ... USING INDEX i1`) instead of a scan. The 18-row nested fixture renders details 1-18 once with outer totals 24/42/21 and outer/inner footer sums 171 independently checked across ascending/descending, page break, duplicates, all-NULL/zero/empty, non-SUM and persisted MADQL reports; `REPORT GROUP BY` remains metadata without bands.
 - **Test:** `MADSqlite3/MADSqlite3Tests/MADDatabaseSqlite3Tests.m`, `MADSqlite3/MADSqlite3Tests/MADDataTableFastSelectTests.m`, `MAD/MADTests/MADQueryCacheAggregateFunctionTests.m` plus identical Linux/Windows test copies; `CLI/Tests/run-data-integrity-3e3b-tests.py` nested 18-row oracle and combined folded/high-precision cases.
-- **Commit:** `8213a06016fd1ee4c7f7c4ee2c013ab011061bf3` (PR head code commit).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ## MADFoundation
 
 ### `MADURLFactory +newURLForLocalApplicationSupportDirectory` threw `NSInvalidArgumentException` without a bundle identifier, and `+groupRootURLForIdentifier:` targeted `~/Library/Group Containers` on macOS
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFoundation/Source/MADURLFactory.m:190` (`+groupRootURLForIdentifier:`)
   and `:302-310` (`+newURLForLocalApplicationSupportDirectory`).
 - **Behavior:** Two related issues surfaced when running `MADFoundationTests` and
@@ -2050,7 +2050,7 @@ reference to "BUGS.md, the X entry" still lands.
   and `testApplicationDirectoryFallsBackToUserDirectoriesWhenGroupContainerIsUnavailable`.
 
 ### `MADDataTable -cacheWithUrl:error:` passed `NSDataWritingFileProtectionCompleteUnlessOpen` on macOS, failing unentitled cache writes
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFoundation/Source/MADDataTable.m:218`.
 - **Behavior:** `-cacheWithUrl:error:` called
   `[plistData writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUnlessOpen error:&writeError]`.
@@ -2063,7 +2063,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDataTableRegressionTests testVirtualTableCacheAndReloadFromDisk`.
 
 ### `MADKeyChain` leaks every `CFDataRef` returned by `SecItemCopyMatching` in existence checks and mutating helpers
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFoundation/Source/MADKeyChain.m:155-159` (`+credentialsExist:`),
   `:204-205` (`+saveToken:forKey:withDescription:`), `:221-223` (`+deleteKey:`), and
   `:235-247` (`+deleteSavedPasswordForKey:error:`).
@@ -2082,7 +2082,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADKeyChainTests testSaveCheckAndDeleteCredentialsRoundTrip`.
 
 ### MADDataTable's cache loader dereferenced a null error pointer
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** both writes to `outError` in `-loadFromCacheWithUrl:error:` are guarded with
   `if (outError)`, matching the three other failure paths in the same method that already
   checked it.  A caller passing NULL -- the convention the parameter's `_Nullable`
@@ -2103,7 +2103,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### `MADOperationConditionResultTests`: the async-path assertion raced the dispatch_group
 
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFoundation/MADFoundationTests/MADOperationConditionResultTests.m`,
   `-testCompletionIsNotCalledBeforeTheMethodReturnsForTheAsyncPath` (formerly the
   `XCTAssertFalse(calledBack, ...)` at :265).
@@ -2128,7 +2128,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### Framework targets dropped `$(inherited)`, so `DEBUG` never reached framework code
 
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** the `GCC_PREPROCESSOR_DEFINITIONS` of every target that sets
   `MADLOG_ACCESSOR` -- `MADFoundation`, `MAD`, `MADAPI`, `MADCocoaExtensions`,
   `MADFileManager`, `MADSqlite3`, `MADMySQL`, `MADTds`, `MADExplorer`, and the
@@ -2151,7 +2151,7 @@ reference to "BUGS.md, the X entry" still lands.
   build re-run green afterwards.
 
 ### `BDHost +addressForHostname:` crashes when the name resolves to no IPv4 address
-- **Status:** Fixed (2026-11-28, commit `0e5176df6`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFoundation/Source/BDHost.m:27`
 - **Behavior:** The guard is `addresses.class > 0 ? addresses[0] : nil`.  `[NSArray class]`
   is never 0, so the test only rejects nil; `+addressesForHostname:` answers an *empty*
@@ -2169,7 +2169,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## MADCocoaExtensions
 
 ### `MADColorEverydayApps` header colors bypass the 8-bit-to-unit conversion
-- **Status:** Fixed (2026-11-28, commit `f35d7c4c6`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADCocoaExtensions/Source/UIColor+EverydayApps.m:30`
   (`-newColorHeaderColor`) and `:40` (`-blueHeaderSecondaryColor`)
 - **Behavior:** Every other palette member builds its color through
@@ -2194,7 +2194,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## MADFileManager
 
 ### `MADMetaData -fileSystemFileCreationDate` / `-fileSystemContentChangeDate` return `NSData` not `NSDate`
-- **Status:** Fixed (type lie)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADMetaData.m`, `MADMetaDataLocal.m`, `MADMetaDataCloud.m`
 - **Behavior:** The header declares both as `@property (readonly) NSDate *`, but the
   accessor implementations are typed `- (NSData *)...`. The object that actually
@@ -2208,7 +2208,7 @@ reference to "BUGS.md, the X entry" still lands.
   in the header. The returned object is unchanged.
 
 ### `MADMetaDataLocal` downloading-status reports "current" but the derived flag says NO
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADMetaDataLocal.m:125`
 - **Behavior:** `-ubiquitousItemDownloadingStatus` returns
   `NSMetadataUbiquitousItemDownloadingStatusCurrent`, yet
@@ -2221,7 +2221,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testLocalDownloadingStatusInconsistency`) asserts it is YES.
 
 ### `MADFileInfo -isEqual:` has no matching `-hash` override
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADFileInfo.m:72`
 - **Behavior:** `-isEqual:` compares `URL.absoluteURL`, but `-hash` is left to
   `NSObject`'s identity hash. Two `MADFileInfo` objects for the same file compare
@@ -2233,7 +2233,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testEqualObjectsHaveDifferentHashes`) pins it.
 
 ### `MADDirectoryMonitor`'s cancel handler dereferences a nil owner — SIGSEGV on dealloc
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADDirectoryMonitor.m:99-104`
 - **Behavior:** Both handlers load their owner weakly
   (`MADDirectoryMonitor __weak *weakself = self;` at `.m:70`) and then use it
@@ -2275,7 +2275,7 @@ reference to "BUGS.md, the X entry" still lands.
   is no longer load-bearing; it is left as it was.)
 
 ### `MADLocalFileCoordinator -removeFileAtURL:` reports the removal as an update
-- **Status:** Fixed (2026-11-28, commit `f35d7c4c6`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADLocalFileCoordinator.m:112-119`
 - **Behavior:** The success branch builds `removes = @[URL]` and then calls
   `fileCoordinatorDidUpdateContentsWithInsertedURLs: removedURLs:updates
@@ -2295,7 +2295,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADLocalFileCoordinatorTests -testRemoveReportsTheURLAsRemoved`.
 
 ### `MADLocalFileCoordinator -documentsDirectory` has no setter
-- **Status:** Fixed (2026-11-28, commit `f35d7c4c6`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADLocalFileCoordinator.m:38` (`@dynamic`)
   against `MADFileCoordinatorProtocol.h:18-19` (`readwrite, copy`)
 - **Behavior:** The class declares the property `@dynamic` and implements only
@@ -2312,7 +2312,7 @@ reference to "BUGS.md, the X entry" still lands.
   (`-respondsToSelector:` plus the round trip).
 
 ### `MADFilesController` gates the renaming failure on the removing callback
-- **Status:** Fixed (2026-11-28, commit `f35d7c4c6`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFileManager/Source/MADFilesController.m:405-416`
 - **Behavior:** `-fileCoordinatorDidFailRenamingFileAtURL:withError:` puts
   `@selector(filesController:didFailRemovingFileInfo:withError:)` in the
@@ -2330,7 +2330,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## MADExplorer
 
 ### The document-browser thumbnail stayed blank after the viewer rewrote it
-- **Status:** Fixed 2026-10-17.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADExplorer/MADExplorer/MADExplorer/MADThumbnailView.m`
   (`-setThumbnailPath:`), `MADDesigner/Source/MADReportPageView.m` (the write).
 - **Behavior:** The viewer rewrites `Caches/<hash>/Name@2x.png` after every refresh.  The
@@ -2345,10 +2345,10 @@ reference to "BUGS.md, the X entry" still lands.
   skips the write when encoding fails.
 - **Test:** `MADExplorerTests testSamePathRewriteReloadsTheImage`
   (`MADExplorer/MADExplorerTests/MADExplorerTests.m`).
-- **Commit:** `7dff3b42b`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### `MADStandard -standardStringForFileSize:` has dead code with a latent throw
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADExplorer/MADExplorer/MADStandard.mm`
 - **Behavior:** The guard `if (filesize_str.length() <= range_end) { filesize_str.append(zero, range_end); }`
   is never taken for a `double` (the formatted string is always `dec_pos + 7`
@@ -2362,7 +2362,7 @@ reference to "BUGS.md, the X entry" still lands.
   and cannot throw. The unused `zero` constant is gone.
 
 ### `MADStandard` hides `+standardStringForDouble:` / `+standardStringForUnsignedLong:`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADExplorer/MADExplorer/MADStandard.mm` (vs `MADStandard.h`)
 - **Behavior:** Both class methods are implemented but not declared in the public
   header; the tests reach them via a test-only category.
@@ -2371,7 +2371,7 @@ reference to "BUGS.md, the X entry" still lands.
   `MADStandardTests.m`'s test-only category is gone.
 
 ### `MADOpenDocumentManager -removeDocumentWithUrl:` removed `self.openUrl` instead of `url`
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADExplorer/MADExplorer/MADExplorer/MADOpenDocumentManager.m:58-67`.
 - **Behavior:** `-removeDocumentWithUrl:` computed `absoluteString` from `self.openUrl.absoluteURL`
   instead of `url.absoluteURL`, so calling it with a URL other than `self.openUrl` removed the
@@ -2385,7 +2385,7 @@ reference to "BUGS.md, the X entry" still lands.
   (`MADExplorer/MADExplorerTests/MADExplorerTests.m`).
 
 ### `MADThumbnailView` loaded thumbnails at `DISPATCH_QUEUE_PRIORITY_BACKGROUND` and blocked on `dispatch_sync(dispatch_get_main_queue(), …)`
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADExplorer/MADExplorer/MADExplorer/MADThumbnailView.m:42-92`.
 - **Behavior:** `-setThumbnailToDefault` and `-setThumbnailPath:` dispatched image decoding onto
   `dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0)` (`QOS_CLASS_BACKGROUND`) and
@@ -2401,17 +2401,17 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-062 — Exact decimal AVG at the 38-digit limit can lose digits instead of refusing
 - **Component:** MADSqlite3 exact-decimal aggregate UDF (`mad_decimal_avg`)
-- **Status:** Fixed 2026-12-20; merged PR #129 at master `b6f5afdb9d893a010b3338f6af211b1c2230a9d1` (fix commit(s) `83596746323239d3d672082182044ae8ec5dea07`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`MADSQLiteDecimalAvgFinal`, `MADSQLiteDecimalRoundedAverage`).
 - **Reproducer:** With two rows `9999999999999999999999999999999999.9999` and `0.0000`, the exact half is `4999999999999999999999999999999999.99995` (39 significant digits at scale six), but `mad_decimal_avg` returned `4999999999999999999999999999999999.9999`; the handler divided within the 38-digit NSDecimal precision and the final `MADDecimalCanonicalString` check accepted the already-truncated 38-digit result. The review oracle script (`scripts/decimal_oracle.py`) with the added BUG-062 cases returns the truncated value on the `46cafd059` build and refuses on the corrected build. The accumulator already holds an exact sum and count; AVG now computes the scale-six half-away-from-zero quotient with fixed unsigned decimal limbs from the exact quotient and remainder, round once, and validates the rounded canonical text through the existing contract (no floating-point arithmetic). SUM accumulation and its overflow protections are unchanged.
 - **Impact:** A near-limit average could silently differ from the exact rounded at scale six value rather than refusing as unrepresentable. Unrepresentable rounded averages now fail with the existing not-representable error; representable near-limit neighbors, exact 38-digit fractions, carries, ties either side, negative values, repeating values, zeros/NULL/empty sets and intermediate overflow behave per the exact-decimal contract on Apple and GNUstep.
 - **Next decision / missing proof:** Fixed in merged PR #129 at master `b6f5afdb9d893a010b3338f6af211b1c2230a9d1`. Verified with `MADDataTableFastSelectTests` (Apple and GNUstep Linux), `CLI/Tests/run-aggregate-render-tests.py` including provider-free rendered refusal and preserved export destination, and the independent 45-case Decimal oracle.
 - **Test:** `MADDataTableFastSelectTests testDecimalAggregateContractBoundaries` (Apple/Linux/Windows copies) — BUG-062 reproducer, negative, representable neighbors, exact 38-digit fractions, carries, ties either side, repeating, zeros/NULL/empty, intermediate overflow; `CLI/Tests/run-aggregate-render-tests.py build_decimal_average_limit` — representable neighbor rendered from cache, unrepresentable export refusal, sentinel destination preserved.
-- **Commit:** `83596746323239d3d672082182044ae8ec5dea07`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-063 — GNUstep exact-decimal AVG ignored the declared scale-six NSRoundPlain rounding
 - **Component:** MADSqlite3 exact-decimal aggregate UDF (`mad_decimal_avg`) on GNUstep/Linux/Windows
-- **Status:** Fixed 2026-12-20; merged PR #129 at master `b6f5afdb9d893a010b3338f6af211b1c2230a9d1` (fix commit(s) `d94970932fcdf39086301c9e82753eb2db7e5c06`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`MADSQLiteDecimalAvgFinal`).
 - **Reproducer:** The new portable `MADDataTableFastSelectTests` boundary cases for AVG of `1,0,0`, `2,0,0`, `-1,0,0` and `-2,0,0` passed on Apple (returning `0.333333`, `0.666667`, `-0.333333`, `-0.666667`) but failed in the first GNUstep Linux build: GNUstep's `decimalNumberByDividingBy:withBehavior:` returned the raw repeating quotient `3.3333333333333333333333333333333333E-1` (and corresponding raw values) instead of applying the handler's scale-six rounding. The finalizer now applies `NSDecimalRound(..., 6, NSRoundPlain)` to the quotient explicitly after division; Apple's handler result is already at that scale, and the Linux boundary suite now exercises the same rounded results.
 - **Impact:** AVG values on GNUstep/Linux/Windows could carry an unrounded repeating quotient (38-ish significant digits) while Apple and the CLI/rendered contract expected the scale-six rounded value. This is a cross-platform implementation discrepancy, not a new rounding policy; near-limit 38-digit AVG loss was separately recorded in `BUG-062`, now corrected by the exact integer quotient in commit `835967463`.
@@ -2419,22 +2419,22 @@ reference to "BUGS.md, the X entry" still lands.
 
 * BUG-064 — fixed 2026-12-20: see [BUGS_FIXED.md](BUGS_FIXED.md) (MADSqlite3).
 - **Test:** `MADDataTableFastSelectTests testDecimalAggregateContractBoundaries` (Apple/Linux/Windows copies).
-- **Commit:** `d94970932fcdf39086301c9e82753eb2db7e5c06`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-064 — Single-column and whole-row MADDataTableFast reads report ROWID 0 instead of the actual row id
 - **Component:** MADSqlite3 cached row reader (`MADDataTableFast`)
-- **Status:** Fixed 2026-12-20 on Stage 3E.3B.3 production branch (`fix/3e3b3-rowid-fields`, commit `6aa85aea7`); merged to master in PR #132 at `66e75c637b06fa0658786ff45d70f49caf6b4c8a` (master commits `f650a1dfa`, `120c2e49f`, `74d7a55ed`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m`, `MADSqlite3/Source/MADDataTableObjectEnumerator.m`, `MADSqlite3/Source/MADQuery+Sqlite3.m`, `MADSqlite3/Source/MADQueryCacheSelectRowId.m`: `MADDataTableFast.m` — `-selectStatementForColumn:database:error:` builds `SELECT <column> FROM <table> WHERE rowid = ?` (one result column) while `-newCurrentObject:fieldKey:` reads `sqlite3_column_int(statement, 1)` and boxes it with `initWithInt:`; `-dataForRow:error:` builds `SELECT <columns> FROM <table> WHERE rowid = N` via `MADQueryCacheSelectRowId` (no ROWID projection) while `-newCurrentObject:error:` tests `sqlite3_column_count(statement) >= columnCounter` (true when equal) and reads `sqlite3_column_int(statement, columnCounter)` with `initWithInt:`. `-newCurrentObjectForGroupLookup:error:` shares the same `>=`/`int` pattern.
 - **Reproducer:** A synthetic `MADDataTableFast` table (`t77`, one string column) with its single row's SQLite rowid updated to `9007199254740993`; direct SQLite selection reported `sqlite_select_columns=2 sqlite_rowid=9007199254740993 stored_value=value`, while `-dataForRow:column:error:` returned `{field = value; ROWID = 0}` and `-dataForRow:error:` returned `ROWID = 0`. The out-of-range column read yields 0 on SQLite; the `int` boxing would also truncate any rowid above 32 bits. Evidence: `measurements/rowid-mismatch-reproducer.log` in the 3E.3B.2 execution evidence directory (probe linked to `0803e337d` frameworks).
 - **Impact:** Public `MADDataTableFast`/document `dataForRow:` callers that read `MADIdentifierROWID` from these dictionaries receive 0 instead of the row's real rowid. Current in-tree render consumers do not rely on it: `MADDocumentObjectDataReference` resolves the single-column dictionary by `fieldKey` (`MADResolveRowValue`), grouped page walks use the rowid-only enumerator or `MADDataTableObjectEnumerator`, and `MADReportFormatter` reads `MADIdentifierROWID` only from enumerated dictionaries. Raw row-dictionary consumers, tests and future code reading ROWID from single-column/whole-row reads are affected.
 - **Now:** `MADDataTableFast` projects `rowid` explicitly as an additional validated column, reads it with `sqlite3_column_int64`, and boxes it losslessly (`numberWithLongLong:`); single-column, full-row and group-lookup paths validate the exact result-column count and explicit column positions. `MADDataTableObjectEnumerator` reads the explicit rowid position as signed 64-bit. `MADQueryCacheSelectRowId` projects rowid explicitly and `MADQuery+Sqlite3` formats signed rowid predicates with `%lld` on all platforms. Field values keep precedence over a column whose identifier collides with the rowid key; rowid is written first, then projected field keys. No schema or index change.
 - **Test:** Apple MADSqlite3 `MADDataTableFastSelectTests` (`testRowIDReadsReturnExactSigned64BitValues`, `testRowIDReadsPreserveSignedBoundariesAndNegativeIDs`, `testRowIDReadsPreserveNullErrorAndRepeatedReadSemantics`, `testRowIDReadsDoNotConfuseRowidLikeColumnNames`; 2^53+1, ordinary/sparse, 32-bit boundaries, signed extrema and negative rowids, NULL/error/repeated reads, rowid-like names) and `MADDatabaseSqlite3Tests` (`testSelectRowIdPreservesSigned64BitValues`); Linux and Windows mirrored suites plus `CLI/Tests/run-rowid-3e3b3-tests.py` (33 checks; classic Chinook and revision-5 `orders` JSON-report/HTML byte-identical after sparse/boundary/negative/extreme rowid rewrite with First/Last and SQL SUM/COUNT/page membership intact). Evidence: `CLI/Tests/run-authoring-tests.sh` hooks the script; paired baseline probe reproduced `ROWID=0` before the fix.
-- **Commit:** `6aa85aea7`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Next decision / missing proof:** None; the explicit projection/64-bit read is merged and verified on Apple and GNUstep Linux, with Windows coverage verified for the candidate.
 
 
 ### `MADDatabaseSqlite3` opened source databases with `SQLITE_OPEN_CREATE` and tripped `NSAssert` on a missing directory, or created a 0-byte `.sqlite3` file with no tables
-- **Status:** Fixed 2026-10-31.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`-connectWithConnection:credentals:connectionError:`),
   `MAD/Source/MADDatabase+Constructor.m` (`+newDatabaseWithConnection:`),
   `MADSqlite3/Source/MADDatabaseConnectionSqlite3.m` (`+resolvedDatabaseURLForCredentials:documentURL:`).
@@ -2466,7 +2466,7 @@ reference to "BUGS.md, the X entry" still lands.
   plus `mad-mac-smoke-test` Section 8.
 
 ### `MADDatabaseSqlite3` called `-endBulkInsert` unconditionally on zero-row `SELECT`s, raising `cannot commit - no transaction is active`
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m:545-605`
   (`-executeSQL:fieldKeys:onConnection:intoResultTable:transactionSet:returnsResults:binaryBindings:withError:`).
 - **Behavior:** Inside the `if (returnsResults && dataTable != nil)` block,
@@ -2482,7 +2482,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDatabaseSqlite3DatabaseTests testDriverZeroRowSelectDoesNotCallUnpairedEndBulkInsert`.
 
 ### The cache's ORDER BY ignores column types, so text keys sort binary
-- **Status:** Fixed 2026-10-18 (commit `483a77259`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADQueryCacheSelectLimitOffset.m`'s ORDER BY block; the
   report enumerators passed `columns:nil` in `MADDataTableFast.m`; the same
   `nativeType`-as-`MADDataType` cast sat at `MADQuery+Sqlite3.m`,
@@ -2514,7 +2514,7 @@ reference to "BUGS.md, the X entry" still lands.
   comparator uses the cache column's type, and this ORDER BY fix was the prerequisite.
 
 ### `fieldsForTable:` ran the tables query and returned tables as fields
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`-fieldsForTable:connection:error:`)
 - **Behavior:** The method ran the same `sqlite_master` query as
   `-getTablesFromConnection:`, wrapped each row in a `MADDatabaseTable`, and
@@ -2529,7 +2529,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Found during the store migration.**
 
 ### `connectWithConnection:credentals:connectionError:` returned nil after connecting
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDatabaseSqlite3.m` (`-connectWithConnection:credentals:connectionError:`)
 - **Behavior:** The driver opened the database and returned nil.  The create
   chain treats a nil connection object as a failed connection, so schema import
@@ -2542,8 +2542,8 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### `MADDataTableFast` stored an absolute cache URL that a container change invalidates
 
-- **Status:** Fixed
-- **Commit:** `d8de8ece0`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:304` (`-loadWithPlist:`), written at
   `:244` (`-copyPlist:`), `:226` (`-encodeWithCoder:`), `:206` (`-initWithCoder:`)
 - **Behavior:** The `.mdcache` plist records `urlFastCache` as an absolute URL —
@@ -2591,8 +2591,8 @@ reference to "BUGS.md, the X entry" still lands.
   survive. Both were confirmed to fail against the old write before being kept.
 
 ### `MADDataTableFast` left its row counter stale after an in-memory drop or delete
-- **Status:** Fixed
-- **Commit:** `850c32f51`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:799`, `:804`, `:818`, `:789`
 - **Behavior:** `rowCounter` is the only thing `-count` and `-numberOfRows`
   consult (`:1216`, `:1222`), and none of `-dropTable`, `-dropTableName:`,
@@ -2618,8 +2618,8 @@ reference to "BUGS.md, the X entry" still lands.
   does.
 
 ### `MADDataTableFast -deleteAll` built its query with the wrong initializer
-- **Status:** Fixed
-- **Commit:** `850c32f51`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:818`
 - **Behavior:** `-deleteAll` sent `[[MADQueryCacheDeleteAllFromTable alloc]
   initWithObject:tableName]`. `-initWithObject:` expects the parameters
@@ -2633,8 +2633,8 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `testFastTableDeleteAllZeroesRowCount`.
 
 ### The bulk-insert row loop held the whole result set in autoreleased memory
-- **Status:** Fixed
-- **Commit:** `94a8d2068`, `3fbfb800b`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:618`,
   `MADSqlite3/Source/MADQueryCacheAddRow.m:51`
 - **Behavior:** `-addRowWithDataForFieldKeys:` is the write port's per-row entry,
@@ -2670,8 +2670,8 @@ reference to "BUGS.md, the X entry" still lands.
   growth for a second table of 200000 more rows.
 
 ### The SQLite engine was compiled with one of the twenty options the build script declared
-- **Status:** Fixed
-- **Commit:** `26ca18ff7`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `Compressor/build_sqlite3.sh:25`,
   `MADSqlite3/MADSqlite3.xcodeproj/project.pbxproj:571`, `:630`
 - **Behavior:** `build_sqlite3.sh` declared twenty compile options for SQLite — FTS5,
@@ -2728,7 +2728,7 @@ reference to "BUGS.md, the X entry" still lands.
   core since 3.38, and `-DNOMINMAX` as a Visual C++ artifact.
 
 ### `MADArrayCaching -isEmpty` and `-count` were wrong for an empty cache
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADArrayCaching.m`
 - **Behavior:** `-isEmpty` returned `_numberOfRows > 0` — YES when the cache had rows,
   the inverse of its name. `-count` computed `max(ci) + 1`, but on an empty table the
@@ -2750,7 +2750,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testArrayCachingRepeatedReadsReturnTheCachedObject`.
 
 ### `MADDataTableFast`'s read transactions crash without a selects database
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:1062-1082`
 - **Behavior:** `-beginReadTransaction` and `-commitReadTransaction` guard on
   `self.databaseForSelects->_database == NULL`, but a table built without a cache
@@ -2776,7 +2776,7 @@ reference to "BUGS.md, the X entry" still lands.
   do anything at all, so none is reached on a table that has none.
 
 ### `MADDataTableFast -whereClauseForGroupKeys:` indexes past the sort descriptors
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:1167-1182`
 - **Behavior:** The loop walks the group keys and reads `self.sortDescriptors[i]` at the
   same index; with fewer sort descriptors than group keys it walks off the end of the
@@ -2796,7 +2796,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testGroupKeysProducePositionalColumnValuePairs`, unchanged.
 
 ### `MADArrayCaching` could build a cache URL from an empty identifier
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADArrayCaching.h:53-57`,
   `MADSqlite3/Source/MADArrayCaching.m:121`, `:284-290`
 - **Behavior:** `-url` appended `"madac"` to `self.identifier` and passed the result
@@ -2815,7 +2815,7 @@ reference to "BUGS.md, the X entry" still lands.
   initializer; the full suite passes 89/89 (5 benchmarks skipped).
 
 ### `MADDataTableFast` passed possibly-nil values into paths that raise
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m:447`, `:562`, `:1132`
 - **Behavior:** Three nullable values crossed a nonnull boundary and would raise when nil:
   - `url.URLByDeletingLastPathComponent.path` was passed to `-fileExistsAtPath:`;
@@ -2837,7 +2837,7 @@ reference to "BUGS.md, the X entry" still lands.
   `MADDataTableFastSelectTests` and the database suite.
 
 ### `MADQueryCacheAddRow` built its placeholder list with `strcat`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADQueryCacheAddRow.m:100-112`
 - **Behavior:** The `?` list for the bulk insert was built with `strcat(buf, ", ?")`
   into a fixed-size stack buffer, while the write position was tracked separately in
@@ -2854,7 +2854,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## MADBarcodes
 
 ### `MADBarcode -drawInRect:` doubles `rect.origin` when `self.center` is `YES`
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADBarcodes/MADBarcodes/MADBarcodes/MADBarcode.m:566-571`
 - **Behavior:** `-drawInRect:` initializes `CGFloat x = rect.origin.x;` and
   `CGFloat y = rect.origin.y;`, and then inside `if (self.center)` executes:
@@ -2873,7 +2873,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADBarcodeTests testCenteredDrawWithNonZeroOriginPaintsInsideTargetRect`.
 
 ### MADBarcode's type-name dictionary has a duplicate key
-- **Status:** Fixed 2026-10-20.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** The dictionary literal built in `MADBarcode.m` uses both
   `@(MADBarcodeTypeEan14)` (`:693`) and `@BARCODE_EAN14` (`:719`); the enum aliases the zint
   macro, so both box the value 72 and the second entry silently replaces the first --
@@ -2885,7 +2885,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADBarcodeTests testDictionaryNamesAreWellFormed`.
 
 ### Two symbology classes initialize with another class's type
-- **Status:** Fixed 2026-10-20.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADBarcodes/MADBarcodes/MADBarcodes/MADBarcodeQrCodeIso18004.m` (init and
   `+type` both return `MADBarcodeTypeOneCode`) and
   `MADBarcodes/MADBarcodes/MADBarcodes/MADBarcodeCode128Iso15417.m:145-161`
@@ -2912,7 +2912,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testEveryMappedTypeRoundTrips`, which now covers all 65 mapped types.
 
 ### `MADBarcodeInternationalStandardBookNumberIsbn +type` calls itself
-- **Status:** Fixed 2026-10-20.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADBarcodes/MADBarcodes/MADBarcodes/MADBarcodeInternationalStandardBookNumberIsbn.m`
 - **Behavior:** The class method's body is
   `return [MADBarcodeInternationalStandardBookNumberIsbn type];` -- itself, so any call
@@ -2928,7 +2928,7 @@ reference to "BUGS.md, the X entry" still lands.
   directly.
 
 ### `MADBarcode`'s NSCoding round trip loses everything
-- **Status:** Fixed 2026-10-20.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADBarcodes/MADBarcodes/MADBarcodes/MADBarcode.m:376-408`
 - **Behavior:** `-encodeWithCoder:` writes every property under the same empty key
   (`@""`), so only the last value survives in the archive; `-initWithCoder:` ignores the
@@ -2951,7 +2951,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testNSCodingRoundTripPreservesTheState`.
 
 ### `MADBarcode -drawInRect:` copies user input into `primary[128]` unchecked
-- **Status:** Fixed 2026-10-20.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADBarcodes/MADBarcodes/MADBarcodes/MADBarcode.m:492`
   (`strcpy(barcode->primary, primaryData)`), against
   `Compressor/library/zint/include/zint.h:121` (`char primary[128]`)
@@ -2971,7 +2971,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## MADMySQL
 
 ### The fetch corrected a column's type from its first row
-- **Status:** Fixed 2026-10-18 (commit `483a77259`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** was `MADMySQL/Source/MADMySQLFetch+DataTable.m`, the `MYSQL_TYPE_*_BLOB` fetch
   branch: on the first row it decoded the bytes, and when they read as UTF-8 it mutated the
   cache column's `type` to String (a dead NSNumber branch mutated it to Integer).
@@ -2991,7 +2991,7 @@ reference to "BUGS.md, the X entry" still lands.
   bind-path contract tests in `MADSqlite3Tests/MADDatabaseSqlite3BindingTests.m` instead.
 
 ### `MADMySQLFetch+DataTable`: no non-SELECT statement could ever execute
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m`
 - **Behavior:** `mysql_stmt_bind_result` was called unconditionally. For any
   statement with `field_count == 0` — every `INSERT`, `UPDATE`, `DELETE`,
@@ -3003,7 +3003,7 @@ reference to "BUGS.md, the X entry" still lands.
   through this path, so the whole write side of the MySQL driver was dead.
 
 ### `MADMySQLFetch+DataTable`: row loop spun forever on a fetch error
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m`
 - **Behavior:** The row loop terminated only on `MYSQL_NO_DATA`. `mysql_stmt_fetch`
   returns `1` (`stmt_read_row_no_result_set` → `set_stmt_error`) rather than
@@ -3013,7 +3013,7 @@ reference to "BUGS.md, the X entry" still lands.
   way out. The loop now ends on any result that is neither a row nor a truncation.
 
 ### `MADMySQLFetch+DataTable`: `MYSQL_TYPE_INT24` (MEDIUMINT) read 4 bytes as 8
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m`, `-fetchResultsFromConnection:`
 - **Behavior:** The `MYSQL_TYPE_INT24` case had no `break` and fell through into
   the `MYSQL_TYPE_DECIMAL`/`MYSQL_TYPE_DOUBLE` case, which re-read the 4-byte
@@ -3023,7 +3023,7 @@ reference to "BUGS.md, the X entry" still lands.
   round-trip through a probe table.
 
 ### `MADMySQLFetch+DataTable`: bind and execute failures were never reported
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m`, `-fetchWithCommand:...`
 - **Behavior:** Both failure branches built an `NSError` but never assigned it to
   the caller's `*error` out-parameter, so a failed bind or execute was
@@ -3032,7 +3032,7 @@ reference to "BUGS.md, the X entry" still lands.
   the statement did not run, and nothing said so.
 
 ### `MADMySQLFetch+DataTable`: `MYSQL_TYPE_NULL` left its out-parameters uninitialized
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m`, `-bindDataForStatement:andField:`
 - **Behavior:** The `MYSQL_TYPE_NULL` case set only `buffer_type` and `buffer`,
   then fell through into `default:` and fired `NSAssert(NO, ...)`. The `length`,
@@ -3042,7 +3042,7 @@ reference to "BUGS.md, the X entry" still lands.
   asserted in debug builds and dereferenced a wild pointer in release.
 
 ### `MADMySQLFetch+DataTable`: bindings and statement leaked on the error paths
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m`, `-fetchWithCommand:...`
 - **Behavior:** The `free()` calls and `mysql_stmt_close` sat inside the
   success-only branch, so a failed bind or execute leaked the `calloc`'d binding
@@ -3051,7 +3051,7 @@ reference to "BUGS.md, the X entry" still lands.
   DML was able to run at all.
 
 ### `MADMySQLFetch`: `mySQLTypeForType` returned wrong names for three types
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch.m`
 - **Behavior:** `MYSQL_TYPE_MEDIUM_BLOB` and `MYSQL_TYPE_LONG_BLOB` both returned
   `"MYSQL_TYPE_DECIMAL"` (copy-paste), and `MYSQL_TYPE_LONGLONG` had no case at
@@ -3060,7 +3060,7 @@ reference to "BUGS.md, the X entry" still lands.
   `NSAssert` message for unmapped types, so it actively misleads debugging.
 
 ### `MADDataTypeMySQL` mapping is lossy for three types
-- **Status:** Fixed (all three decided — two corrected, one kept on purpose)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADDataTypeMySQL.m`
 - **Behavior:** `MYSQL_TYPE_TIME` mapped to `MADDataTypeDateTime` (not the dedicated
   `MADDataTypeTime`); `MYSQL_TYPE_NULL` maps to `MADDataTypeNumber` (not
@@ -3094,7 +3094,7 @@ reference to "BUGS.md, the X entry" still lands.
     deferral. Pinned by `MADMySQLTests.m` `-testDataTypeForNativeTypeMapsNullToNumber`.
 
 ### `MADMySQLFetch+DataTable` comment claims SMALLINT/MEDIUMINT/BIT are unsupported
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m:139`
 - **Behavior:** The comment block above the binding loop says these types are
   "not handled currently - exception will occur if used", but all three have
@@ -3105,7 +3105,7 @@ reference to "BUGS.md, the X entry" still lands.
   comment's own style for the entries above them.
 
 ### A backslash in a MySQL literal is an escape character, so ANSI quoting alone is wrong
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADDatabaseMySQL.m` (`-newSafeLiteral:`, and the
   connection lifetime in `-connectWithConnection:credentals:connectionError:`,
   `-executeSQL:fieldKeys:onConnection:intoResultTable:withError:`,
@@ -3146,7 +3146,7 @@ reference to "BUGS.md, the X entry" still lands.
   no-session path, backslash and all, so the limitation is stated rather than implied.
 
 ### `MADMySQLUpdate -execute` raises an out-of-bounds string exception instead of its own error
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLUpdate.m:56-62` (the three guards in `-execute`)
 - **Behavior:** Both buffers are built with a leading separator and then trimmed with
   `deleteCharactersInRange:NSMakeRange(0, 2)` / `NSMakeRange(0, 4)`.  Nothing forces
@@ -3184,7 +3184,7 @@ reference to "BUGS.md, the X entry" still lands.
   Both Linux ports carry the same tests.
 
 ### `MADMySQLConnection +connectToServer:error:` wrote through a NULL error pointer
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLConnection.m:56-64` (`+connectToServer:error:`)
 - **Behavior:** After `internal_connectToServer:outError:` returned a non-nil
   `connectionError`, the method did `*error = [connectionError copy]` without checking
@@ -3201,7 +3201,7 @@ reference to "BUGS.md, the X entry" still lands.
   for the non-NULL path.
 
 ### `MADMySQLConnection`'s transaction toggles crashed on a connection with no handle
-- **Status:** Fixed by the first-party connector rewrite (2026-10-25, `c46201465`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLConnection.m:157-186` (`enableTransactions`,
   `disableTransactions`, and the commit/rollback pair beside them)
 - **Behavior:** The old class left its handle NULL after `-init`, and the toggles called
@@ -3225,7 +3225,7 @@ reference to "BUGS.md, the X entry" still lands.
   asserted — it terminated the test process, so there is nothing to catch.
 
 ### `MADMySQLFetch+DataTable` read an uninitialised `MYSQL_BIND` in its default case
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADMySQLFetch+DataTable.m:499`, `:668`
   (`+bindDataForStatement:andField:`)
 - **Behavior:** `MYSQL_BIND binding;` was uninitialised, and the `default:` case evaluated
@@ -3242,7 +3242,7 @@ reference to "BUGS.md, the X entry" still lands.
   unreachable with the SQL types the driver supports.
 
 ### `MADDatabaseMySQL -closeConnection:` and `MADMySQLConnection -dealloc` both `mysql_close` the handle
-- **Status:** Fixed (2026-11-28, commit `0e5176df6`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/Source/MADDatabaseMySQL.m:397-403` and `MADMySQL/Source/MADMySQLConnection.m:79-85`
 - **Behavior:** `-closeConnection:` calls `mysql_close` on the connection's handle, and the
   connection's own `-dealloc` calls `mysql_close` on the same handle again when the object
@@ -3268,7 +3268,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-018 — Documented flat MADQL source-local ORDER BY is refused on MySQL
 - **Component:** MADQL flat query execution / MySQL source-local ordering
-- **Status:** Fixed (verified on PR head `23d15f2fd3aacdb138a3a90130c4d9e033273c1c`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADQL/MADQLExecutor.m` (source-local ordering equivalence guard near lines 5079 and 7641), `docs/project/design/MADQL_STAGE3D.md` (documented conservative `null_ordering_unavailable` note), and the flat pipe/file example path (`mad madql run - --bindings ...`).
 - **Evidence:** A single-source flat query with `ORDER BY e.emp_no ASC` against the live disposable MySQL Employees database fails in both piped-stdin and file forms with `E_UNSUPPORTED` reason `null_ordering_unavailable` ("A source-local order with NULLS placement is not shown equivalent for this driver; lower with a derived query or use SQLite/PostgreSQL"). The identical program succeeds with exact native comparison on SQLite (pipe and file) and on live PostgreSQL (flat and join), where source-local ordering is accepted. A derived-query wrapper with local `ORDER BY` on the same MySQL source publishes and matches the independent native digest for 303,576 rows (Stage 3E.2D D2). The refusal is explicitly documented as conservative in `MADQL_STAGE3D.md`, but the simple documented flat form therefore does not work on MySQL without rewriting.
 - **Reproducer:** Create a MySQL binding `hr` and run `printf 'SELECT e.emp_no, e.first_name FROM hr.employees AS e ORDER BY e.emp_no ASC;\n' | mad madql run - --bindings live-mysql-sources.json --json`; it exits with `E_UNSUPPORTED` / `null_ordering_unavailable`. The same program from a file produces the identical refusal.
@@ -3276,13 +3276,13 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Decide whether MySQL (and SQL Server) should implement equivalent NULLS-placement lowering or whether the limitation should remain and be made prominent in the flat-query documentation/examples; add a compact SQLite/native parity regression and retain the live MySQL reproducer. Related: `MADQL_STAGE3D.md`; no production change authorized by the Stage 3E.2D diagnostic scope.
 - **Now:** Fixed on the PR head: one shared ordering strategy/terms drives planning, validation and SQL generation; MySQL/SQL Server use native direction when placement matches implicit NULL-lowest order and otherwise a deterministic null-rank CASE term before the directed value, with output aliases resolved to bound dialect-quoted source fields and hidden keys projected before LIMIT/TOP. SQLite/PostgreSQL keep native clauses; unsupported drivers/expressions still refuse `null_ordering_unavailable`.
 - **Test:** `MAD/MADTests/MADQLTests.m`, `Linux/Tests/MADQLTests.m`, `Windows/Engine/Tests/MADQLTests.m` (`testSourceOrderLoweringAcrossDrivers`), `CLI/Tests/run-flat-pipe-regression.py`; live Stage 3E.2E matrix in private evidence (MySQL Employees 300,024 rows native digest parity, deterministic SQLite/MySQL/SQL Server fixture, PostgreSQL control).
-- **Commit:** Commit `23d15f2fd3aacdb138a3a90130c4d9e033273c1c` (PR head).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 
 ## MADTdsClient
 
 ### `-getTables:` passed the process wrapper to freetds as if it were a `DBPROCESS`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:241`
 - **Behavior:** `-connectWithConnection:credentals:connectionError:` returns a
   `MADDatabaseProcessSQLServer` that wraps the `DBPROCESS`, but the code
@@ -3296,7 +3296,7 @@ reference to "BUGS.md, the X entry" still lands.
   the one place it is called.
 
 ### Every `DECIMAL` / `NUMERIC` value is lost or corrupted
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1043`
   (`case SYBDECIMAL: case SYBNUMERIC:`)
 - **Behavior:** The separator-detection block derives a "separator" by trimming
@@ -3333,7 +3333,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testTypeConversionRoundTrip`.
 
 ### `-fieldsForTable:connection:error:` feeds sybdb type codes into a table of SQL Server type ids
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1993`
 - **Behavior:** The query selects `sys.columns.system_type_id` and passes it to
   `+dataTypeForNativeType:`, which is written against sybdb (`SYB*`) codes. The
@@ -3351,7 +3351,7 @@ reference to "BUGS.md, the X entry" still lands.
   `+dataTypeForSystemTypeId:` cases in `MADTdsClientTests.m`.
 
 ### `+dataTypeForNativeType:` has no case for several live SQL Server types
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:156`
 - **Behavior:** `SYBDECIMAL` (106), `SYBDATE` (49), `SYBTIME` (51), `SYBMONEY4`
   (122), `SYBMSDATE` (40), `SYBMSTIME` (41), `SYBMSDATETIME2` (42),
@@ -3384,7 +3384,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testSelectModernDateTimeTypesNull` (NULLs) live.
 
 ### Every SQL `DATETIME` reads back one month late
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1330` and `:1354`
   (`case SYBDATETIME` and `case SYBDATETIMEN` in the row conversion)
 - **Behavior:** both cases did `comps.month = dateinfo.datemonth + 1`. The record
@@ -3408,7 +3408,7 @@ reference to "BUGS.md, the X entry" still lands.
   staying January and December staying in its own year.
 
 ### `-connectWithConnection:credentals:connectionError:` never reports its error
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1593`
 - **Behavior:** `error = &dberror;` rebound the parameter to a local, so the
   caller's out-parameter was never written. It also meant the surrounding
@@ -3425,7 +3425,7 @@ reference to "BUGS.md, the X entry" still lands.
   now asserting the error is non-nil and in the `MTDatabaseTds` domain.
 
 ### `-connect:andPassword:error:` dereferences `*error` without a NULL check
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1602`
 - **Behavior:** The first statement of the failure path is
   `if (*error != NULL)`, and several later paths assign `*error` directly. A
@@ -3439,7 +3439,7 @@ reference to "BUGS.md, the X entry" still lands.
   guard on the `dbinit` failure is gone with it.
 
 ### `-fieldsForTable:connection:error:` has dead error handling that dereferences a known-NULL pointer
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1993`
 - **Behavior:** A branch reads
   `if (sqlReturnCode != SUCCEED && error == NULL) { if (error != NULL) {...} NSAssert(error == NULL, @"...", *error); }`
@@ -3453,7 +3453,7 @@ reference to "BUGS.md, the X entry" still lands.
   guarded on non-NULL. `MADTdsClientLiveTests` exercises it against the server.
 
 ### `port` is never passed to freetds
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1602`
 - **Behavior:** `MADDatabaseConnectionSQLServer` carries a `port` and includes it
   in `connectionString`, but `-connect:andPassword:error:` only calls
@@ -3467,7 +3467,7 @@ reference to "BUGS.md, the X entry" still lands.
   when the connection carries a non-zero port.
 
 ### `+newSafeQueryField:andTable:` does not split a schema-qualified table
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1730`
 - **Behavior:** The method brackets the table name as a single identifier —
   `[[NSString alloc] initWithFormat:@"[%@].[%@]", tableName, fieldName]` — with
@@ -3484,7 +3484,7 @@ reference to "BUGS.md, the X entry" still lands.
   characterization test `testNewSafeQueryFieldDoesNotSplitSchemaQualifiedTable`).
 
 ### `-executeQuery:withDataTable:andError:` discards its error
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:325`
 - **Behavior:** It declared `NSError * __autoreleasing dberror = nil`, passed
   `&dberror` to the connect call, and then never read `dberror` or wrote
@@ -3500,7 +3500,7 @@ reference to "BUGS.md, the X entry" still lands.
   error out-parameters for post-connection SQL failures — separate findings.
 
 ### REAL and FLTN result values were narrowed through float before the NSNumber
-- **Status:** Fixed -- though the narrowing is not observable with SQL Server's own types.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** the `SYBREAL` and `SYBFLTN` cases of the result-building switch built their
   `NSNumber` with `initWithFloat:` from a `double` bind buffer; the compiler reported it as
   an implicit precision-losing conversion.  Both now use `initWithDouble:`, matching the
@@ -3517,7 +3517,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:1131-1150`.
 
 ### dbdatecrack is called with the sybase DBDATETIME under a microsoft DBDATEREC name
-- **Status:** Fixed -- the type-name mismatch is real, but the vendor guarantees the layouts match.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `MADTdsClient/Source/MADDatabaseSQLServer.m` copies each `SYBDATETIME` /
   `SYBDATETIMN` value into a malloc'd buffer and passes it to `dbdatecrack`
   (`:1327`, `:1355`).  FreeTDS types the buffer as `struct tds_sybase_dbdaterec *`
@@ -3544,7 +3544,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testSelectClassicDateTimeKeepsItsMonth` and `testSelectModernDateTimeTypes`.
 
 ### `-runSQL:...`, `-runQuery:...` and `-executeSQL:...withError:` dropped their SQL errors
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m` (`-runSQL:onDataTable:fieldKeys:process:`,
   `-runQuery:onProcess:withDataTable:withError:`, `-executeSQL:fieldKeys:onConnection:intoResultTable:withError:`)
 - **Behavior:** `-runSQL:` built three `NSError` objects in a local named `localError`
@@ -3568,7 +3568,7 @@ reference to "BUGS.md, the X entry" still lands.
   `NO` and the propagated error domain; the full suite is 76 tests with the live server.
 
 ### `SYBDATETIME4` counts its days from the wrong epoch
-- **Status:** Fixed (2026-11-28, commit `0dac8027f`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADTdsClient/Source/MADDatabaseSQLServer.m:444`
   (`janFirst1900Components`, read at `:1310`)
 - **Behavior:** the variable is named for 1990 and its components are 1900-01-00,
@@ -3589,14 +3589,14 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-032 — Group sort labels were misspelled and iOS displayed zero-based group numbers as human numbers
 - **Component:** MAD group display strings / UIKit aggregate pickers
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `06eb8469b929d6a0fe0a58344f0754cd4688af5d`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/rptq/RptqQueryGroup+Extras.m` (`-sortDisplayNice`), `MAD/Source/rptq/RptqDocumentElementAggregate+Extras.{h,m}` (`+displayGroupNumberForStoredLevel:`), `MADDesigner/Source/MTGroupByViewController.m`, `MADDesigner/Source/MTDocumentObjectNewAggregateViewController.m`, `MADDesigner/Source/MADDesignerElementPickerViewController.m`.
 - **Reproducer:** UX.1's Groupings popover showed `1. Invoice.BillingCountry (accending)` and the query popover showed the misspelled sort labels `accending`/`decending`. UIKit group-by and aggregate pickers formatted the stored zero-based group level directly as the human number, displaying `Group 0` for the first group while Mac/CLI/aggregate format text used one-based numbering.
 - **Evidence/Now:** `-sortDisplayNice` returns `ascending`/`descending`; `+displayGroupNumberForStoredLevel:` maps valid non-negative levels to `level + 1` and leaves invalid negative levels unchanged; the UIKit list and aggregate controllers use it only when displaying, while still storing the raw level. Mac scope conversion and band-owned resolution are covered by `BUG-023`. Existing enum names and stored values are unchanged.
 - **Impact:** Misspelled sort labels misled users and iOS showed `Group 0` for the first group, conflicting with human numbering.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`.
 - **Test:** `MADSmokeGroupAggregateSuite` conversion/negative and sort-display assertions; `MADDesignerUnitTests` 120/0; Linux full build; Windows engine build.
-- **Commit:** `06eb8469b929d6a0fe0a58344f0754cd4688af5d`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 *Archived (fixed; full text, test and any commit hash in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
 
@@ -3645,79 +3645,79 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-038 — UIKit ordinary refresh misidentified its own pending generation map and refused publication
 - **Component:** UIKit document publication / shared portable document execution
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `b791f424c, 5b5d0a20e, 3dfac0b3a, 099bbb856, 8177ecc2f, dabecfdc8 plus final verification follow-up`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADDocument.m`, `MAD/Source/MADHeadlessDocument.m`, `MAD/Source/MADDocumentExecution.{h,m}`, `MAD/Source/MADPublicationReceipt.{h,m}` (`MADPublicationCacheHasRetainedModernGenerationIgnoring`, `MADReceiptOwnPendingMapNames`), `MAD/Source/MADPublication.m`.
 - **Reproducer:** On base, an app-created ordinary SQLite report opened and refreshed inside the hosted UIKit test process (`MADOrdinaryReportTests testFirstOrdinaryRefreshPublishesVerifiedGeneration`) failed on its first refresh with `E_GENERATION` code 17 ("This cache belongs to a modern publication receipt; this document type cannot update it. Refresh it with the headless engine."). The commit writes the staged `<UUID>.mdcache` into the cache directory before the retained-modern scan; the scan excludes only the stable `<hash>.mdcache`, and UIKit lacked receipt read/install support, so the transaction's own pending map looked foreign. The private customer log reproduced the same code/message at the refresh step; the report container was v1.0 ordinary with store revision 2 and no cache members in the `.mad` archive.
 - **Evidence/Now:** `MADDocumentExecution` now owns table, staging, atomic commit, receipt write/read, pinning, verification and cleanup for both UIKit and headless adapters. The commit computes the exact canonical leaf names of its own pending/node maps and passes only those to `MADPublicationCacheHasRetainedModernGenerationIgnoring`; any other UUID/foreign/corrupt map still counts. UIKit implements the receipt selectors through the execution, reads only receipt-verified generations, stages dirty/unsaved refreshes in an owned private session cache, restamps the definition digest on same-path save, rebinds identity on Save As, refuses external replacement and save-during-refresh conflicts, and verifies before print/export. Red/green hosted logs are in the private UX.3 evidence run.
 - **Impact:** Every first ordinary refresh in the UIKit app was refused after staging; users could not materialize a new report result, and the exposed error directed them to the headless engine.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Supersession/manifest/progress hardening is recorded in `BUG-041`, `BUG-042`, `BUG-039` and `BUG-046`.
 - **Test:** `MADOrdinaryReportTests` (first refresh, offline reopen, same-path save restamp, dirty session refresh, Save As, external replacement, missing/corrupt/legacy caches, save during refresh/Save As refusal, cancellation, layout vs query edit, second document isolation, fresh-process fixture); `MADStatusLabelRefreshTests` (first-use/export refusal, progress/stale callbacks); `MADPublicationIntegrityTests testOwnPendingMapIsIgnoredOnlyByExactNameWhileForeignGenerationsStillCount` plus Linux/Windows ports; private live three-process UIKit workflow.
-- **Commit:** `b791f424c, 5b5d0a20e, 3dfac0b3a, 099bbb856, 8177ecc2f, dabecfdc8 plus final verification follow-up`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-039 — Row refresh progress could drop or duplicate the final count and mixed documents' notifications
 - **Component:** MAD Designer (UIKit) refresh progress / shared numeric progress delivery
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `b791f424c, 5b5d0a20e, 3dfac0b3a, 099bbb856, dabecfdc8, 361b85650`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationRefreshReload.m` (at reference `617f6a979d402862ed17b8ad892b756e2f57ebf5` and current), `MADDesigner/Source/MADRefreshOperationReload.m`, `MADDesigner/Source/MADViewerController.m`, `MADFoundation/Source/MADProgressTracker.{h,m}`.
 - **Evidence:** Comparing `617f6a979` with its parent shows the replacement scheduled a main-queue block per row notification, reset the pending flag before UI delivery, and detached the controller on completion, so a burst could drop/duplicate the final count and plateau the label; the row observer in `MADOperationRefreshReload` registered without filtering to the document's database, so another document's refresh shared the process-wide notification and could contaminate the count. The original private log did not contain a directly observed 98,000-row plateau, so the plateau's exact historical value is not claimed; the delivery/race defects are confirmed by code walk and deterministic stalled-UI/burst/final-partial tests. UX.3 adds `MADProgressTracker` (single pending delivery, newest value, ~30 Hz floor, immediate once-only terminal, cancellation and handler release), filters row notifications by `MADDatabase` identity, guards Viewer callbacks by current operation identity, and cancels on leave/document change. A live workflow phase against the disposable MySQL lab shows bounded row deliveries and final result counts matching materialized rows. The corrective pass serializes terminal row finalization (completion vs finishing operation vs cancellation), removes the duplicate MADQL terminal call, rejects nil/foreign database notifications, and lets the Viewer retain a just-finished operation's queued terminal callback until a newer operation takes ownership (`BUG-046`).
 - **Impact:** The status label could stop updating or show a stale/final-inconsistent row count during large refreshes, and a second open document's row notifications could feed the wrong progress display.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Residual lifecycle corrections and their tests are cross-linked in `BUG-046`, `BUG-047`, `BUG-048` and `BUG-049`.
 - **Test:** `MADStatusLabelRefreshTests testProgressTrackerCoalescesBurstWithStalledUI`, `testProgressTrackerTerminalValueIsImmediateAndOnce`, `testProgressTrackerCancelDropsPendingAndIgnoresLaterUpdates`, `testProgressTrackerRateLimitsSustainedBurstAndKeepsSpacing`, `testOperationRefreshReloadFiltersOtherDatabaseRowsAndDeliversLatestOnce`, `testOperationRefreshReloadConcurrentFinalizationDeliversTerminalOnce`, `testOperationRefreshReloadNilDatabaseNotificationsAreIgnored`, `testViewerIgnoresCallbacksFromAnUnrelatedOperation`, `testViewerTerminalProgressSurvivesCompletionAndRejectsDelayedCallbacks`, existing formatting-coalescing tests; private live phase A/C progress runs.
-- **Commit:** `b791f424c, 5b5d0a20e, 3dfac0b3a, 099bbb856, dabecfdc8, 361b85650`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-046 — Refresh terminal progress could be overwritten, lost after completion, or fed by nil/foreign databases
 - **Component:** MAD Designer (UIKit) refresh progress terminalization / Viewer operation ownership
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `dabecfdc8, 361b85650`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationRefreshReload.m` (`reportDocumentDidReadRows:`, `claimRowProgressFinalization`, `finishRowProgressWithValue:success:`, `cancel`/`dealloc`), `MADDesigner/Source/MADViewerController.m` (`isCurrentOperation:`, `operationDidFinish`, `refresh.completionBlock`, `cancelActiveRefresh`).
 - **Evidence:** In the corrective branch, completion and cancellation could race to finalize the row tracker with different values (and the MADQL refresh block also finalized separately), so a late success could overwrite cancellation or deliver a duplicate terminal count; the notification observer accepted a nil `ownDatabase`/nil notification source by equality (nil == nil) and could consume unrelated notifications; and the Viewer cleared the active operation before queued main-queue terminal callbacks ran, causing the final count/page update to be rejected and dropped. The pass guards terminalization with a lock and once-only claim, cancels the tracker on cancel/dealloc, removes the duplicate terminal call, requires a non-nil own database matching the source, and tracks a just-finished refresh/reload until a newer operation starts so queued terminal callbacks are delivered once while unrelated/delayed callbacks remain ignored. Tests verify concurrent finalization delivers the terminal value once, nil database notifications are ignored, and terminal progress survives completion while delayed callbacks from a replaced operation are rejected. The final acceptance pass adds actual-main-mutation ownership checks, cancellation/document/dismissal invalidation and single-family terminal grace (`BUG-047`, `BUG-048`), and corrects `completedSuccessfully`/reload/cancellation error outcomes (`BUG-049`).
 - **Impact:** Users could see a missing final count, a cancelled refresh show a successful terminal count, or one document's refresh progress appear in another document's Viewer.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Cross-links `BUG-039`, `BUG-047`, `BUG-048`, `BUG-049`, `DESIGN-010`.
 - **Test:** `MADStatusLabelRefreshTests testOperationRefreshReloadNilDatabaseNotificationsAreIgnored`, `testOperationRefreshReloadConcurrentFinalizationDeliversTerminalOnce`, `testOperationRefreshReloadFiltersOtherDatabaseRowsAndDeliversLatestOnce`, `testViewerTerminalProgressSurvivesCompletionAndRejectsDelayedCallbacks`, `testViewerIgnoresCallbacksFromAnUnrelatedOperation`.
-- **Commit:** `dabecfdc8, 361b85650`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-047 — Queued Viewer refresh/reload callbacks mutated UI after ownership changed, cancellation, document replacement or dismissal
 - **Component:** MAD Designer (UIKit) Viewer operation ownership / queued UI delivery
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `361b85650`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADViewerController.m` (`isCurrentOperation:`, `isCurrentDeliveryOperation:`, `operationDidFinish:errors:`, `operation:setDisplayActive:`, `operation:finishReload:`, `finishReload:`, `refresh:` completion block, progress and operation-start callbacks, `cancelActiveRefresh`, `setDocument:`, `willMoveToParentViewController:`, render-failure alert), `MADDesigner/Source/MADRefreshOperationReload.m` (`execute` updateRecordsRead and post-format blocks), `MADDesigner/Source/MADViewerController_Private.h`.
 - **Reproducer:** New deterministic interleaving tests were run against base `40651b3b0` in an isolated worktree: 8 of 9 failed (25 assertions plus one unexpected `No documents found` exception); the success-path `completedSuccessfully` test passed. Cases: (A) refresh A finishes on a background thread while main-queue delivery is delayed and refresh B takes ownership first, yet A's queued finish/display-active callback sets slider pages to 0, clears B's `refreshing` state and shows A's error; (B) A queues an error, the Viewer replaces its document, and A's error reaches the replacement's label; (C) A is cancelled/superseded while formatting with queued progress/page updates that still reach the label and modify counts; (E) the Viewer is dismissed/removed or its document replaced before a queued completion, yet superseded `finishReload:` installs a page controller/print renderer and throws `No documents found`. Validation happened before async main dispatch or inside helper methods without re-checking at the actual UI mutation.
 - **Evidence/Now:** Ownership state is main-thread confined and revalidated immediately before each actual UI mutation; progress/control/page-install deliveries also reject cancelled operations and their groups. `finishReload:` is main-only after ownership and document-identity validation; cancellation, document replacement and `willMoveToParentViewController:nil` clear ownership and terminal grace. Valid terminal delivery with no newer owner is preserved. Regression tests: `testQueuedFinishAndDisplayActiveRejectedAfterNewOwnership`, `testQueuedRefreshErrorRejectedAfterOwnershipOrDocumentChange`, `testQueuedProgressRejectedAfterCancellationOrSupersession`, `testQueuedFinishReloadRejectedAfterOwnershipChangeOrDismissal`, plus `testTerminalGraceRejectedAcrossOperationFamilies` (`BUG-048`) and live phase A/C assertions.
 - **Impact:** Superseded or cancelled operations could replace the page count, overwrite status/error text, clear a replacement's refreshing state, install an obsolete page controller or display an obsolete error; users could see the wrong page, error or control state and active replacement work could appear inactive.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Cross-links `BUG-039`, `BUG-046`, `BUG-048`, `BUG-049`, `DESIGN-010`.
 - **Test:** `MADStatusLabelRefreshTests testQueuedFinishAndDisplayActiveRejectedAfterNewOwnership`, `testQueuedRefreshErrorRejectedAfterOwnershipOrDocumentChange`, `testQueuedProgressRejectedAfterCancellationOrSupersession`, `testQueuedFinishReloadRejectedAfterOwnershipChangeOrDismissal`, `testViewerTerminalProgressSurvivesCompletionAndRejectsDelayedCallbacks`; private live phases A/B/C and visible-page interactive benchmark.
-- **Commit:** `361b85650`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-048 — Terminal grace crossed operation families and let finished work overwrite a new owner
 - **Component:** MAD Designer (UIKit) Viewer operation ownership / terminal grace
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `361b85650`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADViewerController.m` (`isCurrentOperation:`, `isCurrentDeliveryOperation:`, `operationDidFinish:errors:`, `refresh:`), `MADDesigner/Source/MADViewerController_Private.h`.
 - **Evidence:** Base accepted a just-finished operation's queued terminal callbacks based only on its own family's last-finished slot, without checking whether the other family had taken ownership. In `testTerminalGraceRejectedAcrossOperationFamilies`, a completed refresh's queued progress and page update landed after a standalone reload became active (slider pages 44 instead of 9; label history 5 instead of 3), and symmetrically a completed standalone reload's progress/formatting callbacks landed after a refresh became active. The Viewer now allows only one owning family at a time: new ownership clears both last-finished slots, finishing a refresh clears last-finished reload and vice versa, and cross-family deliveries are rejected while preserving the valid just-finished terminal delivery when no newer owner exists.
 - **Impact:** Terminal progress/page updates from a completed refresh could overwrite the page count, status and formatting progress of a newer reload (and vice versa), presenting stale status for the active operation.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Cross-links `BUG-046`, `BUG-047`, `BUG-039`, `DESIGN-010`.
 - **Test:** `MADStatusLabelRefreshTests testTerminalGraceRejectedAcrossOperationFamilies`.
-- **Commit:** `361b85650`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-049 — `completedSuccessfully` reported success for failed/cancelled refreshes and reload errors were swallowed
 - **Component:** MAD Designer (UIKit) refresh/reload operation outcome propagation
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `361b85650`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationRefreshReload.{h,m}` (ordinary `finishRowProgressWithValue:success:`/finishing block, MADQL finishing block, `MADRefreshReloadCancelledError()`).
 - **Evidence:** On base, the ordinary finishing block set `completedSuccessfully = YES` before checking refresh errors and never replaced it on cancellation or reload failure; reload errors were only logged, so the operation finished with no error (`errors.count == 0`) and success YES. The MADQL path reported error only for refresh errors, not cancellation, and left `completedSuccessfully` YES until failure. Baseline red tests: `testCompletedSuccessfullyIsNoOnRefreshError`, `testCompletedSuccessfullyIsNoOnCancellation`, `testCompletedSuccessfullyIsNoOnReloadError`; the success-path test passed. The header now documents that YES means an error-free, non-cancelled completion. The finishing paths set NO first, then propagate refresh errors, reload errors, then a localized `MADOperationRefreshErrorCancelled` cancellation error, and set YES only on success. No production consumer of `completedSuccessfully` exists outside tests in this repository.
 - **Impact:** Callers could treat a failed or cancelled refresh as successful, a reload failure disappeared without an error, and cancellation could finish without a cancellation error; UI/test outcome reporting was unreliable.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Cross-links `BUG-039`, `BUG-046`, `BUG-047`, `DESIGN-010`.
 - **Test:** `MADStatusLabelRefreshTests testCompletedSuccessfullyIsYesOnlyAfterSuccessfulRefresh`, `testCompletedSuccessfullyIsNoOnRefreshError`, `testCompletedSuccessfullyIsNoOnCancellation`, `testCompletedSuccessfullyIsNoOnReloadError`; private live phase A/C assertions.
-- **Commit:** `361b85650`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-050 — Rapid scrub replaced a zoomed page with a default-scale page
 - **Component:** MAD Designer (UIKit) Viewer page zoom across scrubbed page replacement
-- **Status:** Fixed 2026-12-20; merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65` (fix commit(s) `361b85650`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADViewerController.m` (`-moveToPageAtIndex:`), `MADDesigner/Source/MADDocumentPageController.m` (`-viewDidLoad`).
 - **Reproducer:** The `scrubAfterZoom` scenario in `testLiveEmployeesInteractiveNavigationBaselineAndCorrected` sets 2× zoom on the visible page and scrubs 60 frames/moves; before the fix the final page reported `initialZoomScale = 2`, `finalZoomScale = 1`, `zoomPreserved = false` (private logs `visible-interactive-1.log`, `visible-interactive-2.log`). Rapid scrubbing replaces the page controller before its scroll view is loaded/laid out, so reading `documentScroller.zoomScale`/`contentOffset` yields default values and carries them to the replacement.
 - **Evidence/Now:** `-moveToPageAtIndex:` carries the visible scroller's zoom/offset when loaded/windowed, otherwise falls back to the previous controller's `pageViewAttributes` initial zoom/offset; `MADDocumentPageController -viewDidLoad` seeds a non-default initial zoom before first layout. Two final passing runs both report `initialZoomScale = finalZoomScale = 2.0` and `zoomPreserved = true` at final index 5950 after 57 moves.
 - **Impact:** A user who zoomed in and then scrubbed quickly could land on the right page at default 1× zoom instead of keeping the chosen scale.
 - **Next decision / missing proof:** Fixed in merged PR #126 at master `6002a15e1739acff14deaf0bc1393850df527c65`. Cross-links `DESIGN-010`, design record §7/§10.2. Physical-device zoom/gesture smoothness remains unverified.
 - **Test:** `MADStatusLabelRefreshTests testLiveEmployeesInteractiveNavigationBaselineAndCorrected` scenario `scrubAfterZoom` (private large fixture; two passing runs).
-- **Commit:** `361b85650`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### A fast drag left a static label clipped out of its section
-- **Status:** Fixed 2026-11-29 (code commit `ac3a172f7`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** Dragging a static label within its section and releasing quickly made the
   label disappear: the cell and the section stayed (the section height did not change),
   but the element view kept the frame it had in the designer's coordinate space.  For the
@@ -3739,7 +3739,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testAddElementViewResetsTheFrameIntoTheCell`.
 
 ### The compiled model cannot be migrated by Core Data's inference (clashing renaming identifiers)
-- **Status:** Fixed 2026-10-22 — merged as `c48a39fb7`; the fix is on the portable
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
   store side entirely.
 - **What:** `MAD 3.xcdatamodel`'s `RptqDocumentElementBarcode` declares
   `barcodeBorderType` with `elementID="type"` while the same entity inherits the base
@@ -3768,7 +3768,7 @@ reference to "BUGS.md, the X entry" still lands.
   equal against a `MAD 4`-current momd).
 
 ### The barcode delegate's query-field accessors disagree with their declarations
-- **Status:** Fixed 2026-10-22.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** The `MADViewControllerBarcodeOptionsDelegate` protocol declares
   `- (RptqQueryField *)barcodeQueryField1;` and `:2`
   (`MADViewControllerBarcodeOptionsDelegate.h:60-61`), but `MTViewControllerBarcode`
@@ -3799,7 +3799,7 @@ reference to "BUGS.md, the X entry" still lands.
   74 unit tests and 33 UI tests, 0 failures, and the app builds.
 
 ### AppDelegate's retry blocks capture themselves
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `tryOpen` and `tryRefresh` are `__block` blocks that reschedule themselves with
   `dispatch_after` (`AppDelegate.m:205`, `:256`), so each block retains itself until the
   retry chain ends.  These are the UI-test launch hooks; the cycle ends when the chain
@@ -3810,7 +3810,7 @@ reference to "BUGS.md, the X entry" still lands.
   eliminating the `-Warc-retain-cycles` compiler warnings.
 
 ### An assertion formats an integer with %@
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `MADQueryViewController.m:605` asserts
   `NSAssert(objectToDelete != nil, @"Need a non-nil value for %@", tableID)` where
   `tableID` is an `int64_t`; `%@` expects an object.  `NSAssert` is compiled out of
@@ -3820,7 +3820,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Now:** The format specifier is `%lld` with `(long long)tableID`.
 
 ### `MADToolboxFormatViewController` multi-selection decimal-count check never evaluated to `YES`
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADToolboxFormatViewController.m:152-170`.
 - **Behavior:** When more than one document element was selected, `allTheSame` was initialized
   to `NO` and `lastInteger` was only assigned when `counter > 0`, so
@@ -3831,7 +3831,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Now:** `allTheSame` starts as `self.userSelectedObjectIDs.count > 0`, `lastInteger` is
   recorded on every iteration, and `allTheSame` is cleared to `NO` only when `counter > 0` and
   `lastInteger != element.numericFormat.decimalCount`.
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** store reads on the refresh path are marshalled onto the main queue
   (inline when already there), the store's owning queue.  In
   `MADOperationRefresh -execute` the SQL build and the field-key read run on
@@ -3888,7 +3888,7 @@ reference to "BUGS.md, the X entry" still lands.
   only its owning queue may touch it unless confinement is explicitly added.
 
 ### The page-count updates never fire because the formatter instance is unstable
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** the reload operation observes
   `MADNotificationDidFormatPagesName` with `object:nil` instead of the
   formatter instance, and re-asserts `didRefresh` on the formatter that is
@@ -3922,7 +3922,7 @@ reference to "BUGS.md, the X entry" still lands.
   object identity the owning graph is free to replace.
 
 ### The open-time reload operation hides the refresh activity indicator
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Now:** the viewer's `operationDidFinish:` treated any
   `MADRefreshOperationReload` finish as reload-complete and flipped the
   display back to active.  The reload the viewer enqueues in
@@ -3951,7 +3951,7 @@ reference to "BUGS.md, the X entry" still lands.
   in flight; an unrelated operation's completion must not clear it.
 
 ### The "Formatting page N." status message was set but never shown
-- **Status:** Fixed -- pending the user's check of the running app
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADRefreshOperationReload.m` (the delivery
   path), `MADDesigner/Source/MADViewerController.m` (`-operation:didFormatPage:`
   and the reload enqueued in `-viewDidAppear:`),
@@ -4009,7 +4009,7 @@ reference to "BUGS.md, the X entry" still lands.
   infrastructure for this path, which had no coverage.
 
 ### `MADOperationRefresh` reports the connection error in place of the execution error
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationRefresh.m`
 - **Behavior:** When `-executeSQL:fieldKeys:onConnection:intoResultTable:withError:`
   returns NO, the handler finishes with `NSError *error = eerror;`. `eerror` is the
@@ -4048,8 +4048,8 @@ reference to "BUGS.md, the X entry" still lands.
   database, which the CLI does and the unit targets do not.
 
 ### `MTTableController` read a stale page count after a failed fetch
-- **Status:** Fixed
-- **Commit:** `7b3e976db`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADDesigner/Source/MTTableController.m:449` (and `:380`, `:402`)
 - **Behavior:** `-fetchFromAPIWithOffset:limit:completion:` answered
   `hasMore = (datatable.count == limit)` from *both* of its branches. On the
@@ -4078,7 +4078,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testDriverFillsAWritePortWithNoDataTableBehindIt` in `MADSqlite3Tests`.
 
 ### `MADPageViewAttributes` decodes a missing cache date as 2001-01-01
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADPageViewAttributes.m:66-67` and `:92-93`
 - **Behavior:** `-encodeWithCoder:` writes
   `_reportLastCacheDate.timeIntervalSinceReferenceDate`; messaging `nil` yields
@@ -4097,7 +4097,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testPageViewAttributesCodingRoundTrip`.
 
 ### `MADPageViewAttributes` narrows `zoomScaleInital` and `contentScaleFactor` to float
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADPageViewAttributes.m:58` and `:61`
 - **Behavior:** Both are `double` properties, encoded with `-initWithDouble:` and
   decoded with `-.floatValue`, so only single precision survives a round trip.
@@ -4109,7 +4109,7 @@ reference to "BUGS.md, the X entry" still lands.
   from `testPageViewAttributesCodingNarrowsTheZoomScaleToFloat`).
 
 ### `NSData (AES256)` encrypts with a NULL IV, so ciphertext is deterministic
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/NSData+AES256.m:43` and `:87`
 - **Behavior:** `CCCrypt` is called with a NULL IV, so every encryption under a
   given key uses an all-zero IV. The same plaintext always produces the same
@@ -4126,7 +4126,7 @@ reference to "BUGS.md, the X entry" still lands.
   users -- so the layout change breaks nothing outside the suite.
 
 ### `NSData (AES256)` silently falls back to an all-zero key when the key is over 32 bytes
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/NSData+AES256.m:24` and `:68`
 - **Behavior:** The key is copied into a zeroed 33-byte buffer with
   `-getCString:maxLength:encoding:` and the return value is discarded. A key whose
@@ -4142,7 +4142,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testAES256ShortKeyIsZeroPadded`.
 
 ### `NSData (Base64) +dataFromBase64String:` writes past its output buffer
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/NSData+Base64.m:78`
 - **Behavior:** `NewBase64Decode` sizes the buffer as `(length / 4) * 3`, but the
   store loop always writes 3 bytes per group, including the final partial group.
@@ -4160,7 +4160,7 @@ reference to "BUGS.md, the X entry" still lands.
   buffer sizing is what changed.
 
 ### `+[NSDateFormatter RFC_3339]` rejects RFC 3339 timestamps with a numeric offset
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/NSDateFormatter+RFC_3339.m:23`
 - **Behavior:** The format string ends in a literal `'Z'` rather than a timezone
   token, so only the `Z` spelling of UTC is accepted. Because the locale is
@@ -4175,7 +4175,7 @@ reference to "BUGS.md, the X entry" still lands.
   seconds of `2020-01-15T13:45:00+02:00`.
 
 ### `MADOperationConditionPolarQuestionAffirmative` discards the answer it was given
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationConditionPolarQuestionAffirmative.m:65`
 - **Behavior:** The satisfied branch calls
   `+[MADOperationConditionPolarQuestionAffirmativeResult newOperationConditionResult:name:]`
@@ -4201,7 +4201,7 @@ reference to "BUGS.md, the X entry" still lands.
   is YES.
 
 ### `MADOperationConditionSuccess` asserts instead of failing when no dependency matches
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationConditionSuccess.m:78`
 - **Behavior:** When the loop finds no dependency whose `NSOperation.name` equals
   the condition's key, `result` is still nil at the end and the method hits
@@ -4221,7 +4221,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testSuccessAssertsWhenNoDependencyMatchesTheKey`).
 
 ### `MADOperationConditionDisplayedAlertConfirm` returns nil when nothing can answer
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationConditionDisplayedAlertConfirm.m:70`
 - **Behavior:** If no dependency conforms to either
   `MADOperationConditionDisplayedAlertProtocol` or
@@ -4237,7 +4237,7 @@ reference to "BUGS.md, the X entry" still lands.
   from `testDisplayedAlertConfirmReturnsNilWhenNoDependencyCanAnswer`).
 
 ### The document status signalling is inert at both ends
-- **Status:** Resolved — 2026-10-06.  The signal end is wired (milestone d, below); the
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
   flag end is a **decision, not a defect**: `MADDocumentState.needsSave` and
   `.contextChagned` are kept deliberately as the reserved home of the planned
   cloud-status feature.  Nothing reads them today; nothing should delete them as dead
@@ -4272,7 +4272,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Found during the store migration.**
 
 ### Saves run unconditionally now, and each rewrites the whole store
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADDesignerViewController.m` (the bare
   `{ // Save unconditionally … }` blocks, e.g. `:2969`, `:2986`, `:3332`, `:3381`)
   and `MADDesigner/Source/MADDesignerElementView.m:286-292`
@@ -4296,7 +4296,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testDeleteIsPendingUntilSave` in `RptqStoreContextTests`.
 
 ### The explorer lists no documents, and the Query tab lists no tables
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADExplorerController.m` (the file list) and
   `MADDesigner/Source/MADQueryViewController.m` / `MADQueryViewDataSource.m`
   (the query table list)
@@ -4314,7 +4314,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Found during the store migration.**
 
 ### Query group, link, and predicate lists load every row in the store
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADQueryViewDataSource.m` (the
   `queryLinksController`, `queryGroupsController`, and `queryPredicatesController`
   getters); `MADDesigner/Source/MTGroupByViewController.m` (`-viewDidLoad`)
@@ -4331,7 +4331,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Found during the store migration.**
 
 ### The choose-field list used to fetch a single field; it now fetches all of them
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADQueryChooseFieldController.m`
   (`-sections`)
 - **Behavior:** The pre-migration controller built its sectioned
@@ -4345,7 +4345,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Found during the store migration.**
 
 ### MADToolboxStyleViewController passes an uninitialized value to a setter
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** `core.CallAndMessage` reports that the argument to a property setter at
   `MADToolboxStyleViewController.m:609` is uninitialized -- the value can be read before
   any assignment on some paths.
@@ -4355,7 +4355,7 @@ reference to "BUGS.md, the X entry" still lands.
   the sibling margin, padding and border steppers above them.
 
 ### The app passes possibly-nil values to non-null parameters
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **What:** Three argument sites where a value that can be nil reaches a parameter the
   declarations call non-null: `AppDelegate.m:210`, `MADQueryBuilderSplitViewController.m:151`,
   `MADQueryChooseFieldController.m:169`.
@@ -4369,7 +4369,7 @@ reference to "BUGS.md, the X entry" still lands.
   always allocated even when a field's `inQueryTable.alias` is nil.
 
 ### `MADFontSelectorViewController -setFamilyName:` calls itself recursively
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADFontSelectorViewController.m:155`.
 - **Behavior:** `- (void)setFamilyName:(NSString *)familyName` wrote
   `self.familyName = [familyName copy];`, invoking itself in an infinite recursion
@@ -4377,7 +4377,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Now:** `-setFamilyName:` assigns `_familyName = [familyName copy];`.
 
 ### The Refresh / Formatting / Page status label in the Viewer toolbar was unreadable on Liquid Glass
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADLabelStatus.m:50-58`,
   `MADCocoaExtensions/Source/MADLabelTitle.m:114`, and
   `MADDesigner/Source/MADThemeManager.m`.
@@ -4393,7 +4393,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADCocoaExtensionsTests/MADLabelTitleTests`.
 
 ### `MADTabBarController` recreated all three tab view controllers on every `-viewWillAppear:`
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADTabBarController.m:85-104,138-143`.
 - **Behavior:** `-viewWillAppear:` unconditionally instantiated and assigned new
   Query, Designer, and Viewer view controllers, and `-viewDidDisappear:` cleared
@@ -4403,7 +4403,7 @@ reference to "BUGS.md, the X entry" still lands.
   `self.isMovingFromParentViewController || self.isBeingDismissed`.
 
 ### `MADDesignerViewController`: editing a dynamic label's field looked up the label by the field ID and anchored the popover at `CGRectZero`
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADDesignerViewController+CollectionView.m`
   (`-editDocumentObjectLabelDynamic:`) and
   `MADDesigner/Source/MADDesignerViewController+ElementSaving.m`
@@ -4423,7 +4423,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testChooseFieldDidFinishUpdatesEditedDynamicLabelFieldReference`.
 
 ### `MADDesignerViewController -sectionForLabelTag:` and `-documentSectionViewWithIdentifier:` looked up the wrong section
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADDesignerViewController.m` (`-sectionForLabelTag:`
   and `-documentSectionViewWithIdentifier:`).
 - **Behavior:** `-sectionForLabelTag:(NSInteger)tag` ignored its `tag` parameter and
@@ -4438,7 +4438,7 @@ reference to "BUGS.md, the X entry" still lands.
   and `testDocumentSectionViewWithIdentifierMatchesIdentifierPropertyNotViewTag`.
 
 ### `MADViewerController -showPrintDialog` inverted queue priority and `MADOperationLoadPrintPageRender -main` read an uninitialized `MADocument *` pointer
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADViewerController+PrintingAndExport.m`
   (`-showPrintDialog` and `-[MADOperationLoadPrintPageRender main]`).
 - **Behavior:** `-showPrintDialog` dispatched a block to
@@ -4453,7 +4453,7 @@ reference to "BUGS.md, the X entry" still lands.
   `MADocument *document = self.document;`.
 
 ### Unselected tab bar icons forced `UIImageRenderingModeAlwaysOriginal` on white PNG strokes, making them invisible in Light Mode and over white surfaces on Liquid Glass
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/UIViewController+tabBarItem.m:32-38`,
   `MADDesigner/Source/MADThemeManager.m:82-116`, and
   `MADDesigner/Resources/Assets/Images.xcassets/UIBarButtonItem*8.imageset/Contents.json`.
@@ -4472,7 +4472,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testTabBarAndViewerToolbarLayout`.
 
 ### `MADNavigationControllerViewer` and `MADNavigationControllerQueryBuilder` bottom toolbars overlapped the floating `UITabBar` on iOS 26 and squished `MADLabelStatus`
-- **Status:** Fixed 2026-10-28.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADNavigationControllerViewer.m`,
   `MADDesigner/Source/MADNavigationControllerQueryBuilder.m`, and
   `MADDesigner/Source/MADLabelStatus.m`.
@@ -4494,7 +4494,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testTabBarAndViewerToolbarLayout`.
 
 ### `MAD Viewer` launched to a black screen with a missing `UIScene` lifecycle manifest, uncompiled app sources, and unbundled storyboards and sample assets
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Targets/MADViewer/info.plist`,
   `MADDesigner/Targets/MADViewer/SupportingFiles/main.m`,
   `MADDesigner/Source/AppDelegate.m`, `MADDesigner/Source/MADTabBarController.m`,
@@ -4530,7 +4530,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testMADViewerModeHidesTabBarOmitsDesignerTabsAndHidesAddDocumentButton`.
 
 ### `MADNavigationController +documentNavigationControllerWithType:document:` threw `NSInternalInconsistencyException` for `MADNavigationControllerTypeViewer` in `MAD Viewer`
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADNavigationController.m:20-23,149-182`.
 - **Behavior:** `+documentNavigationControllerWithType:document:` wrapped its entire `switch (type)`
   block (including `case MADNavigationControllerTypeViewer:`) inside `#if MAD_DESIGNER`, falling
@@ -4547,7 +4547,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testNavigationControllerViewerFactoryAndNavigationBar`.
 
 ### `MADViewerController` set its Refresh button, Done button, and refresh activity indicator on the hidden `self.tabBarController.navigationItem` instead of `self.navigationItem`
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADViewerController.m:203-204,225,421,442`.
 - **Behavior:** `-viewDidAppear:`, `-viewDidDisappear:`, `-setDisplayActive`, and
   `-setDisplayInactive` mutated `self.tabBarController.navigationItem.rightBarButtonItem` and
@@ -4565,7 +4565,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testViewerControllerNavigationItemsSetOnOwnNavigationItem`.
 
 ### `MADOperationInstallSampleDocument` checked `fileExistsAtPath:` before appending the `.mad` file extension, overwriting existing sample documents
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADOperationInstallSampleDocument.m:60-85` (and the companion
   `fileExistsAtPath:` guard in `MADDesigner/Source/MADOperationInstallSampleDatabase.m:51-77`).
 - **Behavior:** `MADOperationInstallSampleDocument -execute` built
@@ -4586,7 +4586,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADDesignerUnitTests testInstallSampleDocumentDoesNotOverwriteExistingFileWithExtension`.
 
 ### `MADExplorerController -documentManagerDidChangeContent:removes:updates:completion:` called `performBatchUpdates:` on an unmounted `UICollectionView` (`window == nil`), crashing with `NSInternalInconsistencyException`
-- **Status:** Fixed 2026-10-29.
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Source/MADExplorerController.m:402-415`.
 - **Behavior:** When `MADFilesController` finished enumerating files and delivered insertions to
   `MADExplorerController -documentManagerDidChangeContent:removes:updates:completion:` while
@@ -4604,7 +4604,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-010 — `sources apply` formula rewrite lacks brace and dollar-brace reference tokens
 - **Component:** CLI source migration / formula elements
-- **Status:** Fixed (verified on PR head `23d15f2fd3aacdb138a3a90130c4d9e033273c1c`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `CLI/Source/Commands/MADCLISourceMigration.m` (`MADCLISourceTokenKind`, `MADCLISourceTokenize`, `MADCLISourceIsIdentifierAtom`, `MADCLISourceQuoteReplacement`, `MADCLISourceFormulaResolver -rewriteSource:errorCode:errorDetail:`) and its per-formula migration loop; compare `MAD/Source/MADQL/MADQLDocumentAuthoring.m` (`MADQLFormulaTokenize` with `BraceQuoted`/`DollarBraceQuoted`, `MADQLFormulaReplacementForNewKey`), `docs/developers/cli.md` (`madql apply` formula token forms), `CLI/Tests/run-madql-apply-formula-tests.py` (`formula-escape-source`) and `CLI/Tests/run-authoring-tests.sh` (formula migration section).
 - **Evidence:** `MADCLISourceTokenKind` has no brace or dollar-brace token. `{` and `}` fall through to `MADCLISourceTokenOther`, and `$` is an identifier-start character in `MADCLISourceIsIdentifierStart`, so `${...}` lexes as the identifier `$` followed by `{` and other tokens. The resolver treats `$` as a field reference and fails with `dangling-reference` ("the identifier '$' is not a field of this query"); `{Field}` is only rewritten when its inner identifier scans as a whole token and the replacement needs no quoting, otherwise it fails `unsupported-expression` although the brace form is a valid quoted reference. Every nonempty formula's source is passed through `rewriteSource:` during the migration pass, and failure records an error diagnostic ("The formula element … cannot be migrated"). `madql apply` has explicit `BraceQuoted`/`DollarBraceQuoted` tokens plus brace/dollar-brace escaping in `MADQLFormulaReplacementForNewKey`, and its CLI suite covers bracket, brace, dollar-brace, backtick and double-quoted escaped references; the `sources apply` formula test uses only bare `s.amount`.
 - **Reproducer (source-level):** Take a formula element stored on a SQL-source document with `source` containing `${Amount}` (or `{Amount}` renamed to a non-bare alias) and drive the `sources apply` migration resolver: `MADCLISourceTokenize` emits `$` as an identifier token and the resolver rejects it before rewriting, whereas the same stored text on a revision-5 document is handled by `madql apply`. No runtime execution was performed for this record.
@@ -4612,11 +4612,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Extend or consolidate the migration formula tokenizer with the documented brace forms (`DEBT-006`), add `sources apply` regression coverage for `{...}`, `${...}` and escaped braces, and decide refusal behavior for unsupported token spellings; no fix is authorized by this record. Related design: `DESIGN-004`.
 - **Now:** Fixed on the PR head: shared quoted-reference scanning and form-aware replacement helpers are exported from MADQLDocumentAuthoring and used by both `madql apply` and `sources apply`, adding `{...}`/`${...}` tokens and doubled-closer escaping while preserving each resolver's scopes, keyword rules and diagnostics; `DEBT-006` remains open for the remaining duplicated grammar/scope frontends.
 - **Test:** `CLI/Tests/run-madql-apply-formula-tests.py` (172 passed), `CLI/Tests/run-authoring-tests.sh` (590 passed, including brace/dollar-brace rewrite, literal/comment preservation and malformed brace/dollar-brace refusals).
-- **Commit:** Commit `23d15f2fd3aacdb138a3a90130c4d9e033273c1c` (PR head).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-015 — `mad serve` duplicate and WPF restore drop field-image presentation and binding
 - **Component:** CLI `mad serve` layout contract / Windows WPF designer image element duplicate and restore
-- **Status:** Fixed (merged PR #123; verified present at base `9f5a887b9a2db48339014a47cce067028ee9a268`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** Base `CLI/Source/MADCLIServe.m` (`MADCLIServeDuplicateElement`, element dictionary contract, `MADCLIServeSetElementContent`), `Windows/App/Mad.Designer.Windows/Models/LayoutModel.cs` (`ImageContent`), `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs` (`ElementContent` serialization), `Windows/App/Mad.Designer.Windows/ViewModels/DesignerViewModel.cs` (`CaptureContent`, `RestoreElementsAsync`), and `CLI/Tests/run-element-integrity-tests.py`.
 - **Evidence:** The base duplicate helper copied `MADData` PNG bytes for a field-backed PNG image element but did not copy `presentation` or `referencesField`, so a field image duplicated as an embedded image with no binding (or an embedded image lost its declaration context); the serve element dictionary also omitted `image.presentation` and `image.field`/`referencesField`, and WPF `LayoutModel`/`EngineService`/`CaptureContent`/`RestoreElementsAsync` carried neither field, dropping them on delete-undo restore. The process fixture with two distinct field PNGs and one embedded image fails the snapshot/duplicate expectations against the base Linux binary (recorded in the Stage 3E.2C evidence); the candidate serializes `presentation` and `field`, validates image input before mutation, and carries both through duplicate and WPF-style restore.
 - **Reproducer:** Build the shared fixture in `CLI/Tests/run-element-integrity-tests.py`; call `layout-model` and inspect an image element (base omits `presentation` and field binding), then `duplicate-elements` for the field image and embedded image, or remove and restore through WPF content capture (base loses presentation/binding). Reopen the saved document and render the duplicate/restore result.
@@ -4624,11 +4624,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Candidate fix is on `feat/mad-element-integrity-refresh-lab`; pending PR review/merge. Related contract work: `BUG-013` (formula aggregate contract), sibling omission `BUG-016` (barcode payload mode and second slot).
 - **Now:** Fixed in merged PR #123: serve/WPF duplicate and restore preserve image presentation and field binding; verification coverage is present at base `9f5a887b9a2db48339014a47cce067028ee9a268`.
 - **Test:** `CLI/Tests/run-element-integrity-tests.py`, `Windows/App/Mad.Designer.Windows.Tests/ElementDefinitionIntegrityTests.cs`, `Linux/Tests/RptqDocumentElementFormulaTests.m`
-- **Commit:** PR #123 merged at `9f5a887b9a2db48339014a47cce067028ee9a268`; fix implementation `40be2c74a6c947d0b0e8a27c69f9b72e14ba9027`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-016 — `mad serve` duplicate and WPF restore drop barcode payload mode and second slot
 - **Component:** CLI `mad serve` layout contract / Windows WPF designer barcode duplicate and restore
-- **Status:** Fixed (merged PR #123; verified present at base `9f5a887b9a2db48339014a47cce067028ee9a268`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** Base `CLI/Source/MADCLIServe.m` (`MADCLIServeDuplicateElement`, `MADCLIServeElementDict`, `MADCLIServeSetElementContent`), `Windows/App/Mad.Designer.Windows/Models/LayoutModel.cs` (`BarcodeContent`), `Windows/App/Mad.Designer.Windows/Engine/EngineService.cs` (`ElementContent`), `Windows/App/Mad.Designer.Windows/ViewModels/DesignerViewModel.cs` (`CaptureContent`, `RestoreElementsAsync`), `CLI/Tests/run-element-integrity-tests.py`, and `DESIGN-001`.
 - **Evidence:** The base duplicate implementation copied barcode type, human-readable setting, static input and first field binding but omitted `payloadMode`; the serve snapshot omitted `payloadMode` and the second slot (`useStaticInput2`, `staticInput2`, `field2`), and WPF layout/content capture and restore likewise dropped them. Canonical `DECIMAL(38,2)` `10.50` therefore reverted to the legacy path that encodes `11`, and a two-slot barcode lost its second payload (`000123` in the fixture). The shared fixture exercises canonical vs legacy 10.50/11, two-slot static/field inputs and malformed combinations; the base fails the expected snapshot/duplicate checks, while the candidate preserves `payloadMode`, both slots and field bindings, validates before mutation, and renders the exact payloads after save/reopen.
 - **Reproducer:** Build the fixture in `CLI/Tests/run-element-integrity-tests.py` with canonical and legacy field barcodes and a two-slot barcode; duplicate or WPF remove/restore each, inspect `layout-model` (base omits payloadMode/slot2), and render the copies (base emits legacy `11` instead of canonical `10.50` and drops slot2).
@@ -4636,11 +4636,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Candidate fix is on `feat/mad-element-integrity-refresh-lab`; pending PR review/merge. Related: `BUG-013`, `BUG-015`, `BUG-004`, and resolved policy `DESIGN-001`.
 - **Now:** Fixed in merged PR #123: serve/WPF snapshot, duplicate and restore preserve barcode payload mode and both slots; verification coverage is present at base `9f5a887b9a2db48339014a47cce067028ee9a268`.
 - **Test:** `CLI/Tests/run-element-integrity-tests.py`, `Windows/App/Mad.Designer.Windows.Tests/ElementDefinitionIntegrityTests.cs`, `Linux/Tests/RptqDocumentElementFormulaTests.m`
-- **Commit:** PR #123 merged at `9f5a887b9a2db48339014a47cce067028ee9a268`; fix implementation `40be2c74a6c947d0b0e8a27c69f9b72e14ba9027`.
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-019 — `mad serve` has no per-handle close; open handles retain working copies, file descriptors and generation pins
 - **Component:** CLI `mad serve` handle lifecycle / retained cache and temporary resources
-- **Status:** Fixed (verified on PR head `23d15f2fd3aacdb138a3a90130c4d9e033273c1c`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `CLI/Source/MADCLIServe.m` (`MADCLIServeOpen`, `MADCLIServeDispatch` method list, `MADCLIServeSyncProtectedGenerations`, `MADCLIRunServe` shutdown cleanup).
 - **Evidence:** The serve method table exposes `open`, `refresh`, `shutdown` and recovery methods, with no close/release-handle operation; entries remain in the `documents` dictionary until process shutdown. In one long-lived Linux serve process (constant PID, warmed up, 5,000-row SQLite fixture), 20 same-handle refresh cycles kept 2 cache generations, 5 file descriptors and one persistent working copy; 20 open/refresh cycles without close accumulated 21 handles: RSS grew 55,664→80,852 kB, file descriptors 5→65 (one SQLite `.maddb` fd per handle), cache generations 2→21 (447,216→4,678,402 bytes), and 21 `/tmp/GNUstepSecure0/mad-headless-…/StoreContent/store.sqlite` working copies (~983 KB each) remained until shutdown, which removed the temp copies. The process remained alive and exact (`rowCount` 5000 each cycle, unique generations); a failed refresh after source corruption returned an error and a retry succeeded in the same process.
 - **Reproducer:** Run D3 `controller.py` inside the Linux runtime container against the fixed 5,000-row SQLite fixture: open one handle and refresh 20 times (fds/cache constant, RSS growth separate in `BUG-020`), then open a new handle and refresh 20 times (fds/cache/temp copies grow with handle count). No close method exists to release a handle without `shutdown`.
@@ -4648,11 +4648,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Decide whether serve should expose an explicit close/release-handle request and its pin/temp cleanup semantics, or whether hosts must reuse one handle/shutdown. Production change is out of scope for the Stage 3E.2D diagnostic phase; owner review required. Related: `BUG-020` (same-handle RSS observations), `DEBT-009`.
 - **Now:** Fixed on the PR head: additive protocol-2 `close` capability with monotonic positive 32-bit process-session handles, structured refusals (`invalid_handle`, `closed_handle`, `unknown_handle`, `handle_exhausted`, `document_busy`, `dirty_document`, `recovery_active`, `untitled_document`), clean-idle-only default close without implicit save/discard, and handle-owned cleanup. WPF negotiates the capability and leaves old engines untouched; window close remains process shutdown. A replaced dirty document is refused by close and remains open until process shutdown (no unsaved work is discarded); Linux cached-open `.mdcache` fd retention is tracked in `BUG-021`.
 - **Test:** `CLI/serve-protocol.py` (490 passed including per-handle close, pins, preview/composed, recovery, dirty/conflict, stale/closed/unknown/invalid handles and EOF), `Windows/App/Mad.Designer.Windows.Tests/EngineServiceTests.cs` (`CloseAsync_IsCapabilityNegotiated_AndReleasesCleanHandles`), `Windows/Client/Mad.Client/MadEngineClient.cs`, `CLI/Source/MADCLIServe.m`; open/refresh/close matrix in private evidence (baseline 20 handles: 62 fds/20 temp copies/20 cache gens/20 pins vs candidate: 0 temp copies/2 cache gens/0 pins).
-- **Commit:** Commit `23d15f2fd3aacdb138a3a90130c4d9e033273c1c` (PR head).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-020 — Same-process serve refresh shows linear RSS growth (~270 kB per 5,000-row cycle) with constant fds/cache/temp state
 - **Component:** MAD refresh / headless serve per-cycle memory lifetime
-- **Status:** Fixed (verified on PR head `23d15f2fd3aacdb138a3a90130c4d9e033273c1c`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `CLI/Source/MADCLIServe.m` (`MADCLIServeRefresh`), `MAD/Source/MADOperationRefresh.m` (staging/commit), `MADSqlite3/Source/MADDataTableFast.m` / `MADDatabaseSqlite3.m` row materialization, and `MADAPI/Source/MADNotificationDidReadRows.m` (`DEBT-009`).
 - **Evidence:** In one long-lived Linux serve process (constant PID, 5,000 rows per refresh, warmed up), 20 consecutive same-handle refresh cycles returned `ok`, `rowCount` 5000 and a new generation each time while VmRSS after each cycle rose monotonically from 50,272 kB to 55,664 kB (≈270 kB/cycle; final quiescent after the later cycles 80,852 kB). Throughout those 20 same-handle cycles file descriptors stayed 5, the single working-copy temp file remained (peak 2 during a refresh), cache generation count stayed 2, cache bytes stayed 446,926, and the generation receipt remained one. Competing explanations: retained ObjC/row buffers or operation/observer state per refresh versus allocator arenas/high-water not returned to the OS; RSS alone cannot distinguish them. `gdb`, `valgrind`, `perf`, and ASan were unavailable in the runtime image, so object/queue/observer/SQLite-statement lifetimes remain unverified.
 - **Reproducer:** Run D3 `controller.py` (20 same-handle 5,000-row refreshes, sampling `/proc/<pid>/status` VmRSS and fds between cycles). Smallest falsifying experiment: run 200 same-handle cycles and sample RSS/allocated blocks on an instrumented Linux build (or add an autorelease-pool/ownership diagnostic) to distinguish linear retention from allocator high-water; do not optimize or alter synchronization before that proof.
@@ -4660,12 +4660,12 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Owner review of the diagnosis; instrumented lifetime measurement and 200-cycle scaling experiment to confirm or falsify retention. Related: `BUG-019`, `DEBT-009`, `DEBT-010`.
 - **Now:** Fixed on the PR head: the recursive `__block` blocks in `MADQLBuildStatementFromRows` (`buildRelation`, `walk`) and the write-side `collectNodes` walk captured their own `__block` storage, retaining `MADQLRebuildContext`, `MADQLPersistedRows` and the rebuilt statement graph for every definition read during refresh. Clearing each block variable after its synchronous walk releases the graphs: 60-cycle same-handle RSS is flat after warm-up (52,368 kB unchanged) and native macOS leaks no longer reports `__MADQLBuildStatementFromRows_block_invoke` cycles; multi-read rebuilds remain. No restricted table, synchronisation, transaction, retain/release or row-notification code changed.
 - **Test:** `MAD/MADTests/MADQLDocumentPersistenceTests.m`, `Linux/Tests/MADQLDocumentPersistenceTests.m`, `Windows/Engine/Tests/MADQLDocumentPersistenceTests.m` (ARC weak-lifetime regression for the rebuilt statement graph); ns6 same-handle 60-cycle series before/after and native macOS `leaks`/`heap` in private evidence.
-- **Commit:** Commit `23d15f2fd3aacdb138a3a90130c4d9e033273c1c` (PR head).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 
 ### BUG-021 — Linux serve retains one deleted `.mdcache` descriptor per cached-open document refresh
 - **Component:** CLI `mad serve` handle release / Linux GNUstep cache-map reader
-- **Status:** Fixed (verified on PR head `2a15c1bbe608b29d48598fdc2508d1dc1978f0e1`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `CLI/Source/MADCLIServe.m` (`MADCLIServeClose` cleanup matrix), `MADFoundation/Source/MADDataTable.m` (`-loadFromCacheWithUrl:error:`), `Linux/Compat/NSPropertyListSerialization+Stream.m`, and the GNUstep `NSInputStream`/`NSData` path used while loading a cached column map.
 - **Evidence:** With a fresh GNUstep home, a pre-populated cache (one open/refresh/close seed), then one handle opened from that cache and refreshed once: `/proc/<pid>/fd` after the refresh (before and after close) contains `/root/GNUstep/Library/Caches/220572570/220572570.mdcache (deleted)`; further refreshes on the same handle add no descriptor, while each new open/refresh/close cycle adds one (20 cycles: 3→22 fds after close; tmp copies 0, cache generations 2, pins 0, RSS stable at 53,080 kB after cycle 3). A fresh document with no cached generation at open does not retain the descriptor; native macOS open-close shows no surviving table/document objects or equivalent descriptors. This descriptor retention is independent of the fixed rebuild-graph memory growth (`BUG-020`) and of the generation-pin/temp-store cleanup (`BUG-019`).
 - **Reproducer:** In the Linux build image, seed one generation with open/refresh/close, open the document again, refresh once, and inspect `/proc/<pid>/fd` for the deleted `220572570.mdcache` entry after close; repeat open/refresh/close 20 times and count descriptors.
@@ -4674,25 +4674,25 @@ reference to "BUGS.md, the X entry" still lands.
 - **Root cause and verification:** `MADDataTable -loadFromCacheWithUrl:error:` opens the `NSInputStream` and closes it after `+propertyListWithStream:options:format:error:`. The Linux compatibility shim also called `[stream open]` and `[stream close]`; GNUstep's `GSFileInputStream -open` allocates a fresh descriptor on every call and overwrites the previous one, so the second open leaked the original descriptor and the closing calls affected only the second descriptor. A focused ARC stream probe confirmed single open/close releases the descriptor after pool drain while every double-open leak persists. An `LD_PRELOAD` trace of `mad serve` cached open/refresh showed the stable `220572570.mdcache` opened twice consecutively (fds 6 and 7) with only fd 7 closed, while generation-specific maps opened and closed normally. Pre-fix 5 warm-up + 50-cycle probe: post-close fds 3→57, deleted `.mdcache` descriptors 0→54, rows 5000 every cycle, one digest, temp files 0, pins 0. Post-fix 5 warm-up + 50-cycle probe: fds constant 3, deleted `.mdcache` 0, temp files 0, pins 0, rows 5000, one digest; trace shows one open/close per map. The Windows shim had already fixed this identical defect in `c09b0a00d`; the Linux copy was stale.
 - **Now:** Fixed on the PR head by matching the Windows shim: `Linux/Compat/NSPropertyListSerialization+Stream.m` reads the caller-owned, already-open stream without opening or closing it, preserving read-error and property-list error semantics and caller ownership. Linux and Windows shim header comments state the contract. No restricted table synchronization, transaction, bulk insertion, notification, retain/release or unrelated ownership code changed. A separate silent close-cleanup finding is recorded as open `BUG-022`.
 - **Test:** `Linux/Tests/MADDataTableRegressionTests.m` (`testBaseTableLoadFromCacheReleasesStreamDescriptors`; mirrored in `Windows/Engine/Tests/MADDataTableRegressionTests.m`, Linux-guarded) failed pre-fix with `open=3` valid / `open=2` malformed and passes post-fix (`tests=78 needs=0 skips=0 failed=0`, 3560 checks); `CLI/serve-protocol.py` 493/0; 50-cycle probe and descriptor trace in private evidence.
-- **Commit:** `2a15c1bbe608b29d48598fdc2508d1dc1978f0e1` (PR head).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 
 ### BUG-054 — Layout interchange drops element numeric formatting on emit/apply round trip
 - **Component:** CLI layout interchange (`layout emit`/`layout apply`), shared layout model, native formatting persistence
-- **Status:** Fixed (verified on PR head `77d4e4cd8df4662d4f4ac2f0ba04794bf3c8c285`; pending merge)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `CLI/Source/Authoring/MADCLILayoutInterchange.m` element dictionary/model conversion; compare `RptqDocumentElement.numericFormat` persistence in `.mad`.
 - **Reproducer:** A copied synthetic document whose element has persisted `numericFormat` (enabled, decimalCount 3) loads and renders `$25.000` in the base AppKit Viewer and renders `25.00` after the iOS Format tab change (decimalCount 2, currency off), proving document persistence works. `mad layout emit` output contains zero `numericFormat` or `decimalCount` entries; applying the emitted layout drops the formatting and renders `25.0000` (`out/ui-before.json-report.json` vs `out/ui-after.json-report.json`, `native/docs/ui_edited.mad`, Stage 3E.3A evidence `REPORT.md` §6). The same persisted format is visible in the iOS Format tab after Mac save.
 - **Impact:** Layout interchange round trips are lossy for presentation; a CLI/automation or cross-app layout workflow silently removes user formatting, while native document save preserves it.
 - **Next decision / missing proof:** Owner approves the shared versioned presentation descriptor in `DESIGN-008` #5; implement emit/apply round-trip, unknown-version refusal and fixtures with formatting. Related: `BUG-051`, `DESIGN-008`.
 - **Now:** Fixed on the PR head: `mad layout emit` writes model version 2 with optional per-element `numericFormat` objects; `layout check`/`apply` accept versions 1 and 2, set explicit objects, reset on explicit null, preserve existing formats for omitted fields on legacy version-1 payloads, and reject incompatible versions, members or values with `E_LAYOUT` before writing outputs or touching input/sentinel files. Serve exposes `set-element-numeric-format` and layout-model `numericFormat`; WPF displays the stored setting read-only, preserves it across unrelated edits and restores it on delete-undo through the capability-gated setter; shared element copies carry `numericFormat` and new elements record a portable locale identifier. Formatted output changes while values, sorting, group membership and raw CSV/typed results remain unchanged; field inheritance and Interpret As remain separate design work.
 - **Test:** `CLI/Tests/run-data-integrity-3e3b-tests.py`; `Windows/App/Mad.Designer.Windows.Tests/LayoutModelTests.cs`, `ExactEngineTests.cs`, `ElementDefinitionIntegrityTests.cs`; `CLI/Tests/run-element-integrity-tests.py`; `MAD/MADTests/MADDocumentTests.m` exact currency formatting.
-- **Commit:** `a48d1da2eb461690ffcb5625fc2295b23a8a9776` (serve/WPF capability and preservation) and `77d4e4cd8df4662d4f4ac2f0ba04794bf3c8c285` (CLI layout interchange and regression suite).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ## Mac (AppKit application)
 
 ### BUG-023 — Mac group-band aggregates used one-based group scope and failed to render
 - **Component:** macOS Designer aggregate scope / MAD report renderer / CLI serve authoring / UIKit group display
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `06eb8469b929d6a0fe0a58344f0754cd4688af5d, 276aacf4b5e885cc6ad98f88bab3a3df8961cd10`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDesignerViewController.m` (`+aggregateScopeTagForGroupLevel:groupCount:`, `+aggregateGroupLevel:forScopeTag:groupCount:`, `-rebuildQueryFieldAndScopePopups`, `-syncInspectorFromSelection`, `-aggregateScopeChanged:`, `-addAggregateWithFunction:queryField:inSection:atPoint:`), `MAD/Source/rptq/RptqDocumentElementAggregate+Extras.{h,m}` (`+displayGroupNumberForStoredLevel:`), `CLI/Source/MADCLIServe.m` (`MADCLIServeAddElement` aggregate branch), and `MADDesigner/Source/MTGroupByViewController.m`, `MADDesigner/Source/MTDocumentObjectNewAggregateViewController.m`, `MADDesigner/Source/MADDesignerElementPickerViewController.m`.
 - **Reproducer:** In a fresh standard report on `Samples/Reports/chinook.sqlite3`, add `Invoice`, group by `Invoice.BillingCountry`, insert an Aggregate into the Group Footer (default SUM, scope Group #1), then refresh. UX.1 saw “Could not render the report.” with “The aggregate's group number is not present in the report.” because the Mac popup stored one-based tag 1 and insertion stored `groupNumber = 1`, while the renderer consumes zero-based group levels (`0 <= groupNumber < groupLevelKeys.count`). Moving the aggregate to Report Footer / Entire Report rendered 4 pages and 64 rows with `$942.32`.
 - **Evidence:** Mac popup tags now reserve 0 for Entire Report and -1 for Each Page, with one-based group tags (`level + 1`) converted through the centralized class methods in both directions; inspector load maps stored level to `Group #n`. Aggregate insertion derives the owning group level from the selected band's `inGroup` position in the sorted groups (including inner footers in reverse band order) and rejects an unresolved band with an actionable sheet instead of assuming the first group. Duplicate/undo/redo and save/reopen preserve the stored zero-based level; unresolved stored levels show `Unavailable group level (%d)` with explanatory tooltip and are refused on scope change/renderer rather than silently remapped. `CLI/Source/MADCLIServe.m` resolves the owning band group before creating an aggregate and returns a usage error for an unresolved group band instead of falling back to level 0. UIKit displays one-based group numbers via the shared display helper while storing the original level. Invoice WHERE Total > 10 grouped by BillingCountry rendered 64 detail rows and all 24 country subtotals matching 94,232 exact cents independently computed with read-only SQLite; a nested ledger fixture with unequal inner/outer sums, repeated child names across parents and a page break verified actual rendered PDF currency subtotals and unchanged detail cardinality. Tests: `MADSmokeGroupAggregateSuite` (conversion round-trip/negative, inspector/save/reopen/duplicate/undo-redo, unresolved rejection, 24-country exact-cent subtotals, nested inner/outer sums across a page break) and full `./Mac/build.sh --smoke-test`.
@@ -4700,11 +4700,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`. Existing valid zero-based documents are unchanged; no bulk renumbering of stored values was performed.
 - **Now:** Centralized one-based/zero-based conversion at the Mac/inspector/CLI/UIKit boundaries; band-owned default group; unresolved levels refused with diagnostics; verified on the Invoice and nested-ledger fixtures.
 - **Test:** `MADSmokeGroupAggregateSuite`; `CLI/Tests/run-grouped-rendering-tests.sh` (89/0 with the rebuilt candidate `mad`); `CLI/Tests/run-element-integrity-tests.py` (65 passed including unresolved group-band refusal with unchanged document state; correction `36c1fbcc3e96e841db07d332de2faa6893eb2faf`); full macOS smoke suite.
-- **Commit:** `06eb8469b929d6a0fe0a58344f0754cd4688af5d`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-025 — Automatic saving/AppKit safe-save adopted an intermediate temporary URL as document identity
 - **Component:** macOS document lifecycle (`NSDocument` safe-save, automatic saving, recovery handoff)
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `b7138133fcfa4065767b9e030eed387e44cfd602`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDocument.m` (`-writeToURL:ofType:forSaveOperation:originalContentsURL:error:`, `-saveToURL:ofType:forSaveOperation:completionHandler:`, `-reconcileSuccessfulSaveToURL:operation:writtenDigest:preservesReviewedResult:`, `-updateWindowRepresentations`), and `Mac/Source/MADMacWindowController.m` (credential-sheet suppression).
 - **Reproducer:** With **File ▸ Save Named Documents Automatically** enabled (default is OFF), UX.1 refreshed a composition, entered connection credentials, and the 5-second autosave triggered `saveDocument:`; AppKit safe-save passed an intermediate URL (for example `/var/folders/.../TemporaryItems/NSIRD_.../items.mad`, with `originalContentsURL` equal to the final document URL) into `writeToURL:...`. The old code adopted the passed URL as the headless document/cache/recovery/recent URL, producing a false "file doesn't exist" alert and clearing the rendered Viewer result. A controlled recording document in the smoke suite proved the same safe-save URL ordering; the preference default remains OFF.
 - **Evidence:** Save now separates byte writing from identity commit: it captures the final destination, operation, revision and digest before writing; AppKit safe-save writes bytes only to the intermediate URL; after successful completion the final URL is reconciled once. Same-path save preserves a valid durable reviewed result, updating the receipt definition digest under the cache lock only when definition revision/parameters were unchanged; Save As rebinds and clears the reviewed result; Save a Copy leaves active identity alone. Recent-file recording and recovery-session handoff happen only after success and use the final URL; cancelled or failed saves preserve original bytes, active identity, dirty edits, result and recovery; post-write replacement failure is kept distinct from write failure. External changes are refused against the final destination digest. An edit arriving during a write remains dirty and schedules another checkpoint/save, and autosave is skipped while a save/refresh is in flight or closing, suppressed during credential sheets and paused on failure. Window subtitles also preserve the recovery-error/recovered-working-copy state and Standard/Composition Report type instead of clearing them after save or mutation. Save As and untitled saves are refused while a refresh is in flight (the write path also refuses before writing), and a same-path restamp is skipped when a reopened composed document has no loaded node results so node generations cannot be dropped from the receipt.
@@ -4712,11 +4712,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`. The default-OFF preference and pause/resume policy are unchanged.
 - **Now:** Deferred identity reconciliation, temporary session-only cache, result/receipt preservation rules, safe autosave coordination and credential-sheet suppression implemented and verified.
 - **Test:** `MADSmokeSaveIdentitySuite` (safe-save intermediate URL proof, same-path preservation, Unicode Save As/rebind/original/recovery, Save a Copy, post-write failure, external change, autosave with edit during write, suppression, Save As panel sheet/cancel, untitled close/quit save panel delegate and save-during-refresh refusal); correction pass adds overlapping-save, refresh-during-save, autosave/credential suppression, save-during-refresh and Save As isolation coverage in `MADSmokeCorrectionSuite` (`dc54110f0609cf00875f74f62751d924b3dbb7ed`); full macOS smoke suite.
-- **Commit:** `b7138133fcfa4065767b9e030eed387e44cfd602`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-026 — Export after a failed refresh of a reopened cached result re-ran refresh instead of exporting the displayed result
 - **Component:** macOS Viewer export gating / `MADMacDocument` reviewed result validation
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `b0390267be2a90c4277e889940f07e2b266758a6, b7138133fcfa4065767b9e030eed387e44cfd602`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacViewerViewController.m` (`-exportReportAction:`, `-exportReadinessErrorWithResult:`, `-presentExportRefusalWithError:`, `-presentExportPanel`, `-finishReviewedExportForDocument:...`), and `Mac/Source/MADMacDocument.m` (`-isResultCurrentForQuery:error:`, `-isReviewedResult:currentForQuery:error:`, `-verifyGenerationForResult:query:error:`, refresh paths, `-reconcileSuccessfulSaveToURL:...`).
 - **Reproducer:** Refresh `UX1 Analyst Report.mad` (4 pages, 64 rows), close and reopen it (cached status shows the refresh time while `doc.refreshed` is NO), temporarily hide `chinook.sqlite3`, and press Refresh: the previous 4 pages remain with “Showing previous result — refresh failed · Refreshed …”. Dismissing Cancel and clicking **Export…** or pressing ⌘E re-ran Refresh and showed the missing-file alert instead of a save panel. The app also had no verification gate preventing a dirty/unsaved or changed-parameter working result from being exported or relabeled as the saved definition.
 - **Evidence:** Export now never refreshes, acquires credentials or substitutes results; it captures the reviewed document/query/result/paper before presenting the panel and revalidates before committing output. Reviewed snapshots distinguish durable receipt-backed generations (including offline reopen) from session-only working results in a private temporary cache; a dirty/untitled/recovered definition never writes a publication receipt claiming the old disk definition. Verification checks the refresh snapshot, query change revision, effective parameter snapshot, on-disk definition digest (durable only), result presence, and per-query generation map; durable generation verification reads the receipt under the publication lock and pins/verifies the generation (with a retained-generation file check when another publisher replaced the receipt, without importing CLI publication results). Clean same-path save may restamp the receipt only for the exact reviewed definition after checking AppKit ownership, the manifest generation, and the previous definition digest (so another publisher's receipt is never overwritten); changed query/layout/paper definitions, Save As, stale parameters, missing generations and receiptless legacy publications are refused with actionable errors and destinations preserved. Selection-time structural provisioning for a source updates a current reviewed revision without masking user layout/paper edits. Reopened parameterized documents can re-verify when runtime `parameterValues` are restored; adopted refreshed documents verify publication markers and set the external-change digest before first save; Export/Print readiness performs deep result verification, and zero-page failure/verification states no longer show the successful zero-row message. Export and Print are disabled during refresh and Export is disabled when no result exists; Print also refuses without an implicit refresh when no rendered pages or layout are available; failure retains a verified prior result and its refresh time for offline export; no result shows explicit Refresh guidance instead of an implicit refresh.
@@ -4724,11 +4724,11 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`.
 - **Now:** Reviewed-result snapshot, generation verification, session-only refresh for unsaved work, explicit refusal/empty-state guidance and no implicit refresh on Export implemented.
 - **Test:** `MADSmokeReviewedResultUX2Suite`, existing `MADSmokeReviewedExportIdentitySuite` and `MADSmokeViewerStatusSuite`; full macOS smoke suite. Evidence includes offline reopen CSV/PDF export with the source absent, destination-sentinel preservation on refusal, layout/paper stale invalidation and same-path restamp refusal (smoke `layout-stale`). Correction pass adds parameterized offline reopen/re-verification and reopened-composition save/export coverage in `MADSmokeCorrectionSuite` (`dc54110f0609cf00875f74f62751d924b3dbb7ed`).
-- **Commit:** `b0390267be2a90c4277e889940f07e2b266758a6`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-027 — Designer inspector clipped the Y and height geometry fields
 - **Component:** macOS Designer inspector position/size/box-model layout
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `276aacf4b5e885cc6ad98f88bab3a3df8961cd10`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDesignerViewController.m` (`-populateRightInspector:` geometry/padding/margin cards, `-makeNumericInputFieldWithAction:`), `MADDesigner/Resources/Localizable.xcstrings`.
 - **Reproducer:** UX.1 selected an element in the Designer at the default window width and saw only X/W: the Y and H fields occupied roughly 2 pt at the right edge (`Y` field `[1850,875 2x24]`, `H` field `[1850,903 2x24]` in a 1240-pt window), making vertical position and height impossible to type or verify without resizing. UX.2A live AX inspection at the minimum 960-pt window width also found the margin field in the old Pad/Margin row collapsed to 2 pt.
 - **Evidence:** The geometry card now uses two equal-pair rows, `X:/Y:` and `W:/H:`, with short localized labels, accessible labels/tooltips, a 32-pt minimum field width and the stack pinned to its superview; numeric fields set `translatesAutoresizingMaskIntoConstraints = NO`. The padding/margin row now uses equal `Pad:/Margin:` pairs with localized labels and accessibility/tooltips (new keys translated in de/es/ja/pt-BR/zh-Hans); the border grid remains. Actual-app narrow-window testing verified X/Y/W/H and padding/margin editing and keyboard access; `MADSmokeViewerUXSuite` checks geometry, padding and margin fields at 260-pt and 220-pt inspector widths, editing persistence and undo. A screenshot of the narrow inspector is retained in the private evidence.
@@ -4736,58 +4736,58 @@ reference to "BUGS.md, the X entry" still lands.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`.
 - **Now:** Equal-pair geometry and box-model layout with accessible localized fields; verified at default/minimum sizes.
 - **Test:** `MADSmokeViewerUXSuite` inspector checks; full macOS smoke suite; live AX and keyboard edit/undo check in the candidate app.
-- **Commit:** `276aacf4b5e885cc6ad98f88bab3a3df8961cd10`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-034 — Save As menu action failed when the app forced local save panels
 - **Component:** macOS document saving / save panel dispatch
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `b7138133fcfa4065767b9e030eed387e44cfd602`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDocumentController.m` (`+initialize`/`-init` registering `NSUseRemoteSavePanel = NO`), `Mac/Source/MADMacDocument.m` (`-saveDocument:`, `-saveDocumentAs:`, `-presentSavePanelForOperation:`).
 - **Reproducer:** On macOS 26.7.4, select **File ▸ Save As…** or press ⇧⌘S on an open `.mad` document. The menu item is enabled and target dispatch resolves to `MADMacDocument`; AppKit calls `-[NSDocument saveDocumentAs:]` and `-[NSDocument runModalSavePanelForSaveOperation:delegate:didSaveSelector:contextInfo:]`, but the action raises `NSInvalidArgumentException: -[NSLocalSavePanel _prepareForReuse]: unrecognized selector sent to instance` inside `-[NSDocument(NSDocumentSaving) _preparedSavePanelForOperation:]` and returns without showing a panel (captured with lldb breakpoints; same on baseline and pre-fix candidate). The app registers `NSUseRemoteSavePanel = NO` so its Open panel exposes the custom bottom-left **New Document** button through private local-panel methods; `NSLocalSavePanel` does not implement the reuse selector that AppKit's default document save-panel path calls.
 - **Evidence/Now:** `MADMacDocument` now presents its own `NSSavePanel` directly for Save As and for untitled Save (`fileURL == nil`), and overrides `saveDocumentWithDelegate:didSaveSelector:contextInfo:` so the close/quit save prompt for untitled or recovered-untitled documents uses the same direct panel and invokes the caller's `document:didSave:contextInfo:` callback; it uses allowed `.mad` content types, current directory/name, and routes an accepted URL through `saveToURL:ofType:forSaveOperation:completionHandler:` with `NSSaveAsOperation`/`NSSaveOperation`. Cancellation is inert; errors are presented; the Open panel's New Document configuration is preserved. Live app checks: Save As opens as a sheet, Cancel leaves bytes/identity unchanged, saving to a Unicode directory and filename writes the new file while preserving the original bytes, and the window title/subtitle update correctly. A smoke regression asserts the Save As action presents an attached save sheet and cancelling leaves identity, bytes and subtitle intact. `-updateWindowRepresentations` now restores the Standard/Composition Report subtype instead of clearing it after save or recovery updates. Review correction `30e12311979b50dd510981be14b39c5f84ca2af5`: NSDocument marks the saved file's extension hidden and presents `displayName` with or without `.mad` according to the user's Finder show-all-filenames preference; the Save As smoke assertion accepts either canonical form, requires the window title to equal the document's display name, and reports both on failure (CI run 50389577312 failed here with hidden extensions).
 - **Impact:** Save As appeared enabled but did nothing on macOS 26, blocking Save As to a new name/location and similarly threatening untitled first saves; no destination or dirty state was damaged.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`. Main menu Open panel behavior remains intentionally local for the New Document button; no global AppKit default was changed.
 - **Test:** `MADSmokeSaveIdentitySuite` Save As sheet/cancel check, full macOS smoke suite; live native-app Save As/Unicode/cancel/external-change checks recorded in private evidence.
-- **Commit:** `b7138133fcfa4065767b9e030eed387e44cfd602`, `30e12311979b50dd510981be14b39c5f84ca2af5`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-035 — AppKit could claim a foreign CLI generation as its own and raced CLI publication commit
 - **Component:** macOS AppKit cache ownership / MAD publication commit transaction
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `34cf81f0b2778c1063d043f87d2bda8982ebedd1, 6791735a1abfc8c60c4abbd0e2188f5cb00c1da2, 71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDocument.m` (`-attachPublicationHooksForDocument:`, `-installPublicationCommitValidatorForDocument:expectation:`, `MADMacValidatePublicationCommit`, `-reconcileSuccessfulSaveToURL:...`), `MAD/Source/MADPublicationReceipt.{h,m}` (`MADPublicationCommitPendingResultWithHooks`), `MAD/Source/MADHeadlessDocument.{h,m}` (`publicationCommitValidator`, `publicationCommitObserver`).
 - **Reproducer:** On `30ed6fdf2328febbe2439120ed2f68442679a76e`: (1) AppKit refreshes generation A in shared cache; CLI refreshes distinct data as generation B; an ordinary same-path AppKit save refuses restamping B but old `-recordAppKitOwnershipForDocument:` then read the current manifest B from disk and wrote `appkit-owner.json` with B; the next AppKit refresh treated B as its own instead of isolating. (2) The same claim happened when AppKit had no reviewed snapshot before the CLI publication and then saved. (3) A deterministic pause immediately before the publication lock (test headless override in `writePublishedColumnMapData:toURL:error:`) let CLI B commit first; AppKit's old commit then overwrote B with A. Red logs: correction `red-correction-1.log`, `red-correction-2.log`, `red-correction-3.log`. Legacy shared-cache compatibility (no modern publication markers) remains intact.
 - **Evidence/Now:** AppKit installs a commit validator and observer on its headless document. Under the shared publication lock the validator allows a shared-directory commit only when no modern manifest/marker exists or the existing manifest generation is the exact generation already recorded by AppKit; a `mac-designer` namespace or unpublished session cache is app-owned. After a successful commit the observer verifies the newly written manifest generation under the same lock and writes `appkit-owner.json` for that exact root generation. The blind manifest-reading ownership function was removed; restamp keeps its existing ownership/generation/digest checks. Hooks are short, hold no source query, and preserve CLI publication files and legacy layouts. Review correction `71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`: the validator checks the document source path against the expectation and reuses the engine's in-lock fingerprint instead of hashing the archive again; receipt validation reuses the same in-lock fingerprint for the commit path so a refresh holds the lock across one SHA-256 pass rather than three.
 - **Impact:** AppKit could mark a CLI/serve result as AppKit-owned, then overwrite or prune the CLI's current generation on the next refresh, or concurrently overwrite a CLI publication committed between AppKit's pre-query check and its commit.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`.
 - **Test:** `MADSmokeCorrectionSuite` ownership-save, ownership-no-snapshot and deterministic ownership-race cases; existing Reviewed export identity isolation checks; full macOS smoke; Linux, iOS and Windows framework gates.
-- **Commit:** `34cf81f0b2778c1063d043f87d2bda8982ebedd1`, `6791735a1abfc8c60c4abbd0e2188f5cb00c1da2`, `71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-036 — Overlapping AppKit saves shared pending-save state and could lose an edit made during a write
 - **Component:** macOS AppKit save operation coordination
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `6791735a1abfc8c60c4abbd0e2188f5cb00c1da2, 71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDocument.m` (`-saveToURL:ofType:forSaveOperation:completionHandler:`, `-writeToURL:ofType:forSaveOperation:originalContentsURL:error:`, `-currentSaveContext`, `-saveInProgress`, `MADMacSaveContext`).
 - **Reproducer:** A smoke subclass starts a nested save after the outer save's bytes are written and edits the report definition in between. On `30ed6fdf2` both saves wrote distinct files, but the nested save overwrote the single `pendingSave*` fields; the outer completion compared the context revision with the nested write's revision, marked the document clean, and reopened the original path showing only the outer archive (`PROBE save-overlap ... edited=0 diskName=Outer Save`; red probe log `probe-save-overlap-edit.log`). A nested save during an outer save also looked up the outer destination for writing-source checks, allowing pending destination state to be shared across operations.
 - **Evidence/Now:** Every `saveToURL:` invocation now has its own `MADMacSaveContext` held in a per-document stack; `writeToURL:` records written digest, revision, preservation decision and destination on the active context. Review correction `71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`: every successfully completed save context reconciles the identity, recovery session and snapshot of the destination that actually committed (not only the first context), while automatic-save request completion remains owned by the first context. A nested save that succeeds to a different destination therefore keeps that destination when the outer save fails instead of leaving the document bound to the outer path. The edit-during-write check compares against each context's revision, so a newer edit stays dirty and recovery/save preserve it. Save a Copy and direct `writeToURL:` behavior are unchanged. Assessment of the removed source path in the artificial overlap case: the case passed a different destination URL with `NSSaveOperation`, which AppKit treats as moving the document and removes the source; the app's ordinary Save/Save As/Save a Copy paths use the same path or `NSSaveAsOperation`, preserve the original, and the regression now uses supported `NSSaveAsOperation` and asserts both the original source bytes and the committed inner destination survive (`30e12311979b50dd510981be14b39c5f84ca2af5`).
 - **Impact:** A closely sequenced or overlapping save could falsely clear the dirty state while the disk file lacked the edit, and could bind destination and result checks to another in-flight operation.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`.
 - **Test:** `MADSmokeCorrectionSuite` save-overlap, overlap-save-destination, save-as-isolation, save-during-refresh, save-refresh-race, autosave-during-refresh and credential-suppression cases; existing save identity suite; full macOS smoke; Linux, iOS and Windows framework gates.
-- **Commit:** `6791735a1abfc8c60c4abbd0e2188f5cb00c1da2`, `71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`, `30e12311979b50dd510981be14b39c5f84ca2af5`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 ### BUG-037 — Refreshing after external definition replacement could publish A's rows under B's receipt
 - **Component:** macOS AppKit refresh identity / publication definition fingerprint
-- **Status:** Fixed 2026-12-20; merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc` (fix commit(s) `34cf81f0b2778c1063d043f87d2bda8982ebedd1, 6791735a1abfc8c60c4abbd0e2188f5cb00c1da2, 71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Source/MADMacDocument.m` (`-refreshDataWithPassword:completion:`, `MADMacPublicationCommitExpectation`, `MADMacValidatePublicationCommit`, refresh branch completion digests), `MAD/Source/MADPublicationReceipt.m` (`MADPublicationCommitPendingResultWithHooks` fingerprint computed under the lock).
 - **Reproducer:** Open a clean saved items report A (definition pointing at A's source, 2 rows), replace the on-disk `.mad` with distinct definition B built elsewhere (3 rows), then refresh the still-open in-memory document. On `30ed6fdf2` the ordinary, composed and MADQL paths computed the refresh digest from the replaced file B and the engine wrote a receipt whose `definitionSha256` matched B while materializing A's rows; AppKit could then verify/export that result as B. A dirty working copy remains session-only by design and does not publish a durable receipt.
 - **Evidence/Now:** `refreshDataWithPassword:` validates the saved source digest against `sourceDigestAtOpen` before querying and refuses replaced/removed definitions with an actionable error. A per-refresh expectation is installed on the headless document; the publication commit validator under the shared lock requires the tested in-lock definition fingerprint to equal the expected digest for the expected source path (allowing only this app's own same-path save during the same refresh to update the expectation when the definition revision is unchanged), while the engine computes the receipt fingerprint inside the same lock. Review correction `71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`: refresh completion verifies the published generation against the manifest on disk and records the committed receipt digest rather than a mutable expectation; a same-path save that lands after the background publication commit but before main-thread completion now leaves the result stale (no snapshot, refusal to export) instead of reporting current while verification fails. Ordinary, composed and MADQL replacement tests verify refusal, unchanged external bytes, unchanged prior publication and non-current result; `refresh-commit-before-save` deterministically pauses after commit and proves the stale outcome.
 - **Impact:** Rows of definition A could be published, retained or verified under definition B's identity, silently mislabeling report results after an external file replacement.
 - **Next decision / missing proof:** Fixed in merged PR #125 at master `5526272e2e86ba2f3290a6d3d8c6d80e41a1ddfc`. Long-lived non-AppKit headless clients that want the same protection can install `publicationCommitValidator` with their expected digest; CLI opens documents per operation.
 - **Test:** `MADSmokeCorrectionSuite` external-ordinary, external-composed, external-madql, save-during-refresh and refresh-commit-before-save cases; full macOS smoke; Linux, iOS and Windows framework gates.
-- **Commit:** `34cf81f0b2778c1063d043f87d2bda8982ebedd1`, `6791735a1abfc8c60c4abbd0e2188f5cb00c1da2`, `71ae781ffc0daa712b9b1d4d7bcd001887c1aba1`
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 
 *Archived (fixed; full text, test and any commit hash in [`BUGS_FIXED.md`](BUGS_FIXED.md)):*
 
 - The macOS smoke suite can overlap a composed refresh with the next one
 
 ### The macOS smoke suite can overlap a composed refresh with the next one
-- **Status:** Fixed (2026-11-28, commit `21909f839`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Mac/Tests/MADMacSmokeTest.m:77` (`MADSmokeRefreshComposed`); the
   source- and root-filtered checks are `:3038` and `:3053`. The unguarded action is
   `Mac/Source/MADMacViewerViewController.m:778` (`-refreshReportAction:`) through
@@ -4813,7 +4813,7 @@ reference to "BUGS.md, the X entry" still lands.
   the empty-payments step.
 
 ### `MADDocumentTests` can time out opening a document on the macOS runner
-- **Status:** Fixed (2026-11-28, commit `21909f839`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/MADTests/MADDocumentTests.m:545`
   (`-testOpenAndCloseMoveThroughTheUIDocumentStateMachine`).
 - **Behavior:** the 20-second asynchronous wait for the "open" expectation expires on the
@@ -4833,7 +4833,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## Linux build
 
 ### `mad refresh` over MySQL aborted: a category is not a symbol, so the linker dropped it
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** the arrangement in `Linux/CMakeLists.txt:138,381-384` and
   `Linux/cmake/MADLinuxFramework.cmake`; the failure showed in
   `CLI/Source/MADCLIDocument.m`'s refresh chain
@@ -4865,7 +4865,7 @@ reference to "BUGS.md, the X entry" still lands.
   data path needs. It fails the moment an archive stops being whole-archived.
 
 ### Three `Rptq…+extras.h` imports were spelled in the wrong case, which only a case-sensitive filesystem can see
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/Source/MADOperationRefreshInitialize.m:34-36` (fixed in `a17d802be`),
   `MAD/Source/MADOperationCreateDocumentFirstTimeSetup.m` (the same three, fixed
   preventively)
@@ -4888,19 +4888,19 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### BUG-008 — Linux CTest failure diagnostics lost the failing assertion behind interleaved output
 - **Component:** Linux build / CI test failure diagnostics
-- **Status:** Fixed 2026-12-17 (merged PR #117; merge commit `08a458210`, implementation `43f79bbaa` and option parsing `6b1267b6b`)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Linux/build.sh` CTest failure path; `Linux/ctest-failure-report.sh`; `Linux/ctest-failure-report_test.sh`.
 - **Evidence:** Historical master run `49985140969`, job `154075311507` attempt 1 failed CTest #102 `MADQLTests` in 4.16 s with 134/135 suites passing and exit 8; the old `Linux/build.sh` failure branch captured verbose parallel CTest output, matched broad patterns including every `MADTEST` line and suite names containing `Failed`, and kept `tail -40`. Interleaved output from unrelated suites filled the tail, so the `MADQLTests` assertion was absent from the published log (PR #117 "Linux failure visibility diagnostics"). This records only the diagnostic-visibility defect; the underlying intermittent failure remains separate and unresolved in `BUG-007`.
 - **Impact:** Linux jobs could fail with no actionable failing assertion or element context, making diagnosis of intermittent failures impossible and obscuring whether a product defect or infrastructure timing caused the run.
 - **Now:** On nonzero CTest exit `Linux/build.sh` pipes the verbose transcript and `Testing/Temporary` to `Linux/ctest-failure-report.sh`, preserving the original exit status and success output. The helper prefers CTest's per-test `LastTest.log` output blocks, retains suite IDs and assertion/exception/crash text or a bounded fallback tail, bounds failures/lines/line length with explicit omission markers, and excludes command/directory metadata. It does not assert or imply resolution of `BUG-007`.
 - **Test:** `Linux/ctest-failure-report_test.sh` (76 checks: deterministic 135-suite interleaved fixture, assertion/exception/crash/missing-log cases, bounds and omission markers, base-ten option parsing, controlled `build.sh` success/failure paths preserving exit 8/3) and `Linux/build.sh` failure path.
-- **Commit:** `08a458210bcc48377af8d8a161d698bfd1752681` (merge of PR #117; implementation `43f79bbaa4461ed7e229f2a3bafe63b54906e6cf`, option bounds `6b1267b6b8ac1c656d0c7f24172bbae2f0a6e881`).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Next decision / missing proof:** None for the reporting defect; the separate intermittent `MADQLTests` failure is tracked as open `BUG-007` and needs a recurrence with captured diagnostics or a reproducible cause before any fix is decided.
 
 ## Build wiring (Xcode references)
 
 ### Three library references named directories that were never created
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/MAD.xcodeproj/project.pbxproj` — `libct.a` and `libsybdb.a`, both
   at `../opt/lib/freetds/`; `Scrimpter/Scrimpter.xcodeproj/project.pbxproj` —
   `MADDataStructures.framework` at `../MADDataStructures/build/Debug-iphoneos/`
@@ -4925,7 +4925,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Evidence:** `MAD Designer` builds; `MAD` 176 tests, 0 failures.
 
 ### Five library search paths named directories that were never created
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/MADMySQL.xcodeproj/project.pbxproj` (the unsuffixed
   `LIBRARY_SEARCH_PATHS`, Debug and Release) and the MAD Viewer target in
   `MADDesigner/MAD Designer.xcodeproj/project.pbxproj` (Debug and Release)
@@ -4943,7 +4943,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Test:** `MADMySQL` 58 tests, 0 failures, and the app build links MADMySQL.
 
 ### The workspace pinned MADTds with an absolute path
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Reports.xcworkspace/contents.xcworkspacedata:44`
 - **Behavior:** the MADTds `FileRef` was
   `location = "group:/Users/michael/Desktop/Reports/MADTds/MADTds.xcodeproj"` — the
@@ -4958,7 +4958,7 @@ reference to "BUGS.md, the X entry" still lands.
   schemes from a relocated copy of the tree.
 
 ### CLI/build.sh named a machine-specific DerivedData directory
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `CLI/build.sh:22`
 - **Behavior:** the DerivedData default was
   `${HOME}/Library/Developer/Xcode/DerivedData/Reports-cozeiyczmvgrbeapplwfuygymqci`,
@@ -4975,7 +4975,7 @@ reference to "BUGS.md, the X entry" still lands.
   inspect` runs.
 
 ### MADMySQL linked every build with a stray `-v`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADMySQL/MADMySQL.xcodeproj/project.pbxproj` — the project-level Debug
   and Release `OTHER_LDFLAGS`
 - **Behavior:** `OTHER_LDFLAGS = ("-lc++", "-v")` — every link of the framework and
@@ -4984,7 +4984,7 @@ reference to "BUGS.md, the X entry" still lands.
 - **Evidence:** `MADMySQL` 58 tests, 0 failures, with a quiet link line.
 
 ### The app target defined SQLITE_ENABLE_COLUMN_METADATA for nothing
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/MAD Designer.xcodeproj/project.pbxproj` — the `MAD Designer`
   target's `GCC_PREPROCESSOR_DEFINITIONS_NOT_USED_IN_PRECOMPS`, Debug and Release
 - **Behavior:** `SQLITE_ENABLE_COLUMN_METADATA=1` sat in the app's defines, where it
@@ -4998,7 +4998,7 @@ reference to "BUGS.md, the X entry" still lands.
   failures.
 
 ### A macOS build cannot be wired from search paths alone
-- **Status:** Fixed — by the Compressor rework's XCFramework rewiring
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** every vendored `.a` reference, e.g. `MAD/MAD.xcodeproj`'s `libarchive.a`
   at `../Compressor/library/libarchive/iOS/lib/libarchive.a`,
   `MADTds/MADTds.xcodeproj`'s `libct.a` at `freetds/iOS-arm64/lib/`, and
@@ -5026,7 +5026,7 @@ reference to "BUGS.md, the X entry" still lands.
   day that decoupling lands; nothing here unblocks the app-side macOS work.
 
 ### The MAD Viewer target has not linked since `09e0e7b8d`
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** the MAD Viewer target in
   `MADDesigner/MAD Designer.xcodeproj/project.pbxproj`,
   `MADDesigner/Source/MADNavigationController.m`,
@@ -5054,8 +5054,8 @@ reference to "BUGS.md, the X entry" still lands.
 ## Already fixed (for reference)
 
 ### MADFoundation batch: ten defects, each caller-audited first
-- **Status:** Fixed
-- **Commit:** `39ffa249c` (also corrects two BUGS.md impact notes that were wrong)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADFoundation/Source/MADDataColumn.{h,m}`, `MADGroupOperation.{h,m}`,
   `MADKeyChain.m`, `MADOperationConditionResult.m`,
   `MADOperationConditionTestConnectionSuccess.m`
@@ -5108,8 +5108,8 @@ reference to "BUGS.md, the X entry" still lands.
   (`MADGroupOperationTests.m` `testFinishingWithSeveralErrorsKeepsThemSeparate`).
 
 ### MADCocoaExtensions batch: seven defects, one deliberate non-change
-- **Status:** Fixed
-- **Commit:** `86e9ecfb9` (also corrects a BUGS.md "unused" claim that was wrong)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADCocoaExtensions/Source/CGGeometry+Extras.h`, `MADTextStyle.m`,
   `MTMath.{h,m}`, `MADColorSocial.{h,m}`
 - **Behavior and fixes:**
@@ -5146,13 +5146,13 @@ reference to "BUGS.md, the X entry" still lands.
   flipped to pin the corrected behaviour.
 
 ### `MADDataTableFast -objectAtRow:column:` ignored its `column` argument
-- **Status:** Fixed
-- **Commit:** `f51be71ef`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Note:** Found during testing; the method now honors the column argument.
   Kept here as a record of the kind of bug this effort is meant to catch.
 
 ### `sqlite3_mprintf` was passed the SQL as its format string (8 sites)
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m`, `MADDatabaseSqlite3.m`,
   `MADDataTableObjectEnumerator.m`, `MADDataTableSingleColumnEnumerator.m`
 - **Behavior:** `sqlite3_mprintf` treats its first argument as a *format*, so
@@ -5170,7 +5170,7 @@ reference to "BUGS.md, the X entry" still lands.
   `%`.
 
 ### `MADDataTable` base class failed silently instead of trapping
-- **Status:** Fixed (Phase 0)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADFoundation/Source/MADDataTable.m`
 - **Behavior:** The base class stubbed every row and column operation. Worst
   case, `-addRow:error:` returned `YES` while discarding the row, so a storage
@@ -5188,8 +5188,8 @@ reference to "BUGS.md, the X entry" still lands.
   `testBaseTableOperationsAreInert`, which had pinned the silent behaviour.
 
 ### `MADDataTableFast -addRow:error:` was unprotected while a bulk insert ran
-- **Status:** Fixed
-- **Commit:** `470dfcab6`
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m`
 - **Behavior:** Under `-beginBulkInsert` the table reuses one cached
   `_statementInsert` across every `-addRow:error:`, running
@@ -5212,8 +5212,8 @@ reference to "BUGS.md, the X entry" still lands.
   concurrent writers were unsupported; it now says the opposite.
 
 ### A reloaded `MADDataTableFast` trusted a row counter that could be stale
-- **Status:** Fixed
-- **Commit:** `470dfcab6` (reload half); `850c32f51` (in-memory half)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
+- **Commit:** `8e02683c6779974bbe34f839d77f07cf36bb7422` (implementation), `08e946f15d73254049d24455f24951a2f4159a6f` (canonical schema type-family compatibility follow-up) and the independent-review correction commits on branch `fix/r10b-result-schema-integrity`; final tested head, CI and merge remain pending.
 - **Where:** `MADSqlite3/Source/MADDataTableFast.m`
 - **Behavior:** The plist carries `rowCounter` but no rows — the rows live in
   the `.maddb` file — so `-loadWithPlist:` rehydrated the count from one source
@@ -5238,7 +5238,7 @@ reference to "BUGS.md, the X entry" still lands.
   `testFastTableDeleteAllZeroesRowCount` and `testFastTableVacuumKeepsRowCount`.
 
 ### `MADDesignerTestConnection.m` was an empty template that still ran
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MADDesigner/Targets/MADDesignerUnitTests/MADDesignerTestConnection.m`
 - **Note:** An untouched Xcode template -- an empty `-testExample` and an empty
   `-testPerformanceExample` -- contributing two no-op tests to every run. The file
@@ -5247,7 +5247,7 @@ reference to "BUGS.md, the X entry" still lands.
 ## Test infrastructure (not product bugs)
 
 ### `MADTestReportFormatter` was blocked, and the reason recorded was wrong
-- **Status:** Fixed
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `MAD/MADTests/MADTestReportFormatter.m`
 - **Behavior:** The whole file was commented out. The register (and a memory note)
   said it could not be revived until the Core Data model was added to a build
@@ -5285,7 +5285,7 @@ reference to "BUGS.md, the X entry" still lands.
   and the report collapsed into one group; with no row id every row reported 0.
 
 ### Two parallel Linux suites raced over the same London fixture and sample database
-- **Status:** Fixed (2026-10-17)
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** `Linux/CMakeLists.txt` (the `mad_add_framework(mad …)` block),
   `Linux/Tests/MADHeadlessDocumentTests.m`, `Linux/Tests/MADReportExporterTests.m`
 - **Behavior:** ctest runs the 119 test binaries in parallel, and both suites
@@ -5306,7 +5306,7 @@ reference to "BUGS.md, the X entry" still lands.
 
 ### The pinned cross-platform export digests went stale on the Apple side
 
-- **Status:** Fixed 2026-10-25 (commit `b07b51f43`).
+- **Status:** Fixed 2026-12-26 on review branch `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and `08e946f15d73254049d24455f24951a2f4159a6f`, plus independent-review correction commits on the same branch; merge approval and merge remain pending. Corrected guarantees are bounded by query-scoped schema declarations: declared/resolvable wrong kinds and positive scales are refused (including identical source aliases in independent composition nodes); undeclared/zero scale or identifiers that cannot be resolved to the producing query remain DESIGN-008/DESIGN-014 gaps rather than guessed. R1.0 finding: silent incorrect success (C4-03b) and inconsistent metadata without observed output change (C4-03c).
 - **Where:** the pinned digests in `Linux/README.md` (the export tables) and the
   FNV-1a expectations in `Linux/Tests/MADReportExporterTests.m`, recorded from the
   Mac's bytes on 2026-10-16.  The behaviour change is `c27cd4188` ("cache ORDER BY

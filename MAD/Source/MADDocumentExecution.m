@@ -318,16 +318,36 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	return NO;
 }
 
-/// Cross-checks loaded result column metadata against the document definition.
-/// The publication receipt records each column's logical type but no scale; a
-/// result whose column scale contradicts an unambiguous declared schema field
-/// scale is refused here.  Where the document declares no scale (or the key is
-/// ambiguous), the map's recorded scale cannot be independently confirmed by
-/// this build and is left to the pending receipt-v3 contract (DESIGN-014).
-- (BOOL)validateLoadedResultColumns:(MADDataTableFast *)table error:(NSError **)error {
+/// Cross-checks loaded result column metadata against the declared schema of the
+/// query that produced the result.  The publication receipt records each column's
+/// logical type but no scale; a result whose column scale contradicts that query's
+/// declared schema field scale is refused here.  Resolution is scoped to the
+/// query (root or node) so independent composition nodes with identical source
+/// aliases cannot hide each other's declaration.  Where the query's declaration
+/// has no scale or cannot identify a column, the map's recorded scale cannot be
+/// independently confirmed by this build and is left to the pending receipt-v3
+/// contract (DESIGN-014).
+- (BOOL)validateLoadedResultColumns:(MADDataTableFast *)table
+					queryIdentifier:(int64_t)queryIdentifier
+							  error:(NSError **)error {
 	if (table == nil) return YES;
+	id <MADDocumentDataProtocol> hostDocument = self.host;
+	if (hostDocument == nil) return YES;
 	NSDictionary<NSString *, RptqDatabaseSchemaField *> *declared =
-		[MADReportExportSource declaredSchemaFieldsByOutputKeyForDocument: self.host];
+		[MADReportExportSource declaredSchemaFieldsForQueryIdentifier: queryIdentifier
+															document: hostDocument];
+	if (declared == nil) {
+		if (queryIdentifier > 0) {
+			if (error != NULL) {
+				*error = [self columnMetadataMismatchErrorWithReason: [NSString stringWithFormat:
+					NSLocalizedString(@"The result names node query %lld, but this document does not define that query.",
+						@"Failure reason when a published node generation maps to a query identifier absent from the document definition; %lld is the query identifier."),
+					(long long)queryIdentifier]];
+			}
+			return NO;
+		}
+		return YES;
+	}
 	if (declared.count == 0) return YES;
 	for (NSString *physicalKey in table.columnKeys) {
 		MADDataColumn *column = table.columns[physicalKey];
@@ -394,7 +414,8 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	}
 	MADDataResult *loadedResult = loaded ? [MADDataResult resultWithDataTable:table columnMapURL:cacheURL] : nil;
 	NSError *metadataError = nil;
-	if (loadedResult != nil && ![self validateLoadedResultColumns:table error:&metadataError]) {
+	if (loadedResult != nil &&
+		![self validateLoadedResultColumns:table queryIdentifier:0 error:&metadataError]) {
 		loadedResult = nil;
 		error = metadataError;
 	}
@@ -821,6 +842,12 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 
 - (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
 												 error:(NSError * _Nullable * _Nullable)error {
+	return [self loadResultFromColumnMapURL: columnMapURL queryIdentifier: 0 error: error];
+}
+
+- (nullable MADDataResult *)loadResultFromColumnMapURL:(NSURL *)columnMapURL
+									 queryIdentifier:(int64_t)queryIdentifier
+												 error:(NSError * _Nullable * _Nullable)error {
 	if (columnMapURL == nil) {
 		if (error) *error = [self executionErrorWithCode:MADDocumentExecutionErrorNoResult
 			message:NSLocalizedString(@"No generation column map was supplied.", @"Error when a pinned generation read is asked for without a column map.")];
@@ -831,7 +858,7 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 	table.cacheDelegate = self.host;
 	if (![table loadFromCacheWithUrl: columnMapURL error: error]) return nil;
 	NSError *metadataError = nil;
-	if (![self validateLoadedResultColumns:table error:&metadataError]) {
+	if (![self validateLoadedResultColumns:table queryIdentifier: queryIdentifier error:&metadataError]) {
 		[table closeConnections];
 		if (error != NULL) *error = metadataError;
 		return nil;
@@ -1015,7 +1042,7 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 					outcome = MADDocumentPublicationLoadStateInvalid;
 					return NO;
 				}
-				MADDataResult *root = [self loadResultFromColumnMapURL:mapURL error:blockError];
+				MADDataResult *root = [self loadResultFromColumnMapURL:mapURL queryIdentifier:0 error:blockError];
 				if (root == nil) {
 					[pin releasePin];
 					outcome = MADDocumentPublicationLoadStateInvalid;
@@ -1044,7 +1071,9 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 					}
 					NSURL *nodeMapURL = MADPublicationColumnMapURLForGeneration(manifest, host, nodeGeneration);
 					MADDataResult *nodeResult = nodeMapURL != nil
-						? [self loadResultFromColumnMapURL:nodeMapURL error:blockError] : nil;
+						? [self loadResultFromColumnMapURL:nodeMapURL
+										  queryIdentifier:key.longLongValue
+													error:blockError] : nil;
 					if (nodeResult == nil) {
 						[nodePin releasePin];
 						nodesOK = NO;
@@ -1134,7 +1163,7 @@ static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredTy
 		return NO;
 	}
 	NSError *metadataError = nil;
-	if (![self validateLoadedResultColumns:result.dataTable error:&metadataError]) {
+	if (![self validateLoadedResultColumns:result.dataTable queryIdentifier:queryIdentifier error:&metadataError]) {
 		if (error) *error = metadataError;
 		return NO;
 	}
