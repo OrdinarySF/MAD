@@ -2413,7 +2413,13 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (nullable MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
 														  limit:(NSUInteger)limit
 														  error:(NSError * _Nullable __autoreleasing *)error {
-	if ([self reportStorageError:error]) return nil;
+	if (self.storageError != nil) {
+		if (error != NULL) {
+			*error = [self.storageError copy];
+			return nil;
+		}
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	if (self.columns.count <= 0) {
 		os_log_error(mlog, "[MADDataTableFast %p objectEnumeratorFromRow:] No columns.", self);
 		return nil;
@@ -2440,6 +2446,9 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (NSEnumerator<__kindof NSObject <NSCopying, NSSecureCoding> *> *)enumeratorForAllObjectsSortedRowIdOnly {
+	if (self.storageError != nil) {
+		return [[MADDataTableSingleColumnEnumerator alloc] initWithError:self.storageError];
+	}
 	
 	MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys: @[]
 																	   tableName: [self tableName]
@@ -2464,6 +2473,9 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (NSEnumerator *)enumeratorForKeyObjectsSorted {
+	if (self.storageError != nil) {
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	[self setupGroupKeyIndexes];
 	NSArray <NSString *> *columnKeys = [self columnKeysForSortDescriptors];
 	if (columnKeys.count == 0) {
@@ -2489,6 +2501,9 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (NSEnumerator *)enumeratorForAllObjectsSorted {
+	if (self.storageError != nil) {
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys:self.columnKeys
 																	   tableName:[self tableName]
 																 sortDescriptors:self.sortDescriptors
@@ -2858,6 +2873,9 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (NSEnumerator *)enumeratorForRowIds:(NSArray *)cacheIds { //Note, software currently usues
+	if (self.storageError != nil) {
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	//  NSArray for row ids
 	NSDictionary <NSString *, MADDataColumn *> *columns = [NSDictionary dictionaryWithDictionary:self.columns];
 	

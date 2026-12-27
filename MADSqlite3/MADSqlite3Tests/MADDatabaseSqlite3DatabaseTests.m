@@ -33,6 +33,7 @@
 #import <MADAPI/MADQuery.h>
 
 #import "sqlite3.h"
+#import <TargetConditionals.h>
 #include <limits.h>
 #include <string.h>
 
@@ -164,6 +165,10 @@ static void MADLayoutConcurrentReader(void *rawContext, size_t worker) {
 	return YES;
 }
 
+@end
+
+@interface MADDataTableFast (MADReviewRowIdsEnumeration)
+- (NSEnumerator *)enumeratorForRowIds:(NSArray *)cacheIds;
 @end
 
 @interface MADDatabaseSqlite3DatabaseTests : XCTestCase
@@ -2565,6 +2570,31 @@ static MADDatabaseDataBinding *MADDatabaseTestMalformedBinding(MADDataType datat
 
 #pragma mark - BUG-083 correction: failed reconnect, bulk failure and layout state
 
+static BOOL MADCorrectionErrorsMatch(NSError *left, NSError *right) {
+	return left != nil && right != nil &&
+		[left.domain isEqualToString:right.domain] && left.code == right.code;
+}
+
+static NSArray *MADCorrectionEnumeratedValues(id enumerator) {
+	NSMutableArray *values = [NSMutableArray array];
+	if (enumerator == nil) return values;
+	for (id value in enumerator) {
+		if (value != nil) [values addObject:value];
+	}
+	return values;
+}
+
+static MADDataTableFast *MADCorrectionSeedFastTable(NSURL *directory, NSString *value, NSError **error) {
+	MADDataTableFast *seed = [[MADDataTableFast alloc] initWithId:7 cacheDirectory:directory];
+	MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier:@"name"];
+	column.fieldName = @"name";
+	column.type = MADDataTypeString;
+	[seed addColumn:column];
+	if (![seed addRowWithDataForFieldKeys:@{ @"name": value } error:error]) return seed;
+	[seed closeConnections];
+	return seed;
+}
+
 static long long MADCorrectionRowCount(NSURL *url) {
 	sqlite3 *handle = NULL;
 	if (sqlite3_open_v2(url.path.UTF8String, &handle, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
@@ -2895,6 +2925,275 @@ static long long MADCorrectionRowCount(NSURL *url) {
 	XCTAssertEqualObjects([NSData dataWithContentsOfURL:sentinel], sentinelData);
 	XCTAssertEqual([[fm attributesOfItemAtPath:sentinel.path error:NULL][NSFilePosixPermissions] unsignedShortValue] & 0777, 0644);
 	[fm removeItemAtURL:failedDirectory error:nil];
+}
+
+- (void)testDatabaseConnectionLifetimeCoversOutstandingResources {
+	NSURL *directory = self.tempDirectory;
+	NSURL *databaseURL = [directory URLByAppendingPathComponent:@"lifetime.sqlite"];
+	NSURL *copyOrdinary = [directory URLByAppendingPathComponent:@"copy-ordinary.sqlite"];
+	NSURL *copyMultiple = [directory URLByAppendingPathComponent:@"copy-multiple.sqlite"];
+	NSURL *copyStatement = [directory URLByAppendingPathComponent:@"copy-statement.sqlite"];
+	NSURL *copyReleased = [directory URLByAppendingPathComponent:@"copy-released.sqlite"];
+	NSError *error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:databaseURL createIfMissing:YES error:&error], @"%@", error);
+	sqlite3 *seed = NULL;
+	XCTAssertEqual(sqlite3_open(databaseURL.path.UTF8String, &seed), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(seed, "CREATE TABLE people (name TEXT); INSERT INTO people VALUES('alice');",
+								NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(seed);
+
+	NSURL *missingURL = [directory URLByAppendingPathComponent:@"missing-init.sqlite"];
+	MADDatabaseSqlite3 *failedInitialization = [[MADDatabaseSqlite3 alloc] init];
+	failedInitialization.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:missingURL];
+	error = nil;
+	XCTAssertFalse([failedInitialization openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error]);
+	XCTAssertNotNil(error);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:missingURL createIfMissing:YES error:&error], @"%@", error);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage writePrivateData:[@"x" dataUsingEncoding:NSUTF8StringEncoding]
+											   toURL:missingURL error:&error], @"%@", error);
+
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	MADDatabaseSqlite3 *holder = [[MADDatabaseSqlite3 alloc] init];
+	holder.databaseConnection = connection;
+	error = nil;
+	XCTAssertTrue([holder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error], @"%@", error);
+	[holder closeDatabaseConnectionIfOpen];
+	[holder closeDatabaseConnectionIfOpen];
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyOrdinary error:&error], @"%@", error);
+
+	MADDatabaseSqlite3 *first = [[MADDatabaseSqlite3 alloc] init];
+	first.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	MADDatabaseSqlite3 *second = [[MADDatabaseSqlite3 alloc] init];
+	second.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	error = nil;
+	XCTAssertTrue([first openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error], @"%@", error);
+	error = nil;
+	XCTAssertTrue([second openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error], @"%@", error);
+	[first closeDatabaseConnectionIfOpen];
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyMultiple error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorDatabaseInUse);
+	[second closeDatabaseConnectionIfOpen];
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyMultiple error:&error], @"%@", error);
+
+	MADDatabaseSqlite3 *statementHolder = [[MADDatabaseSqlite3 alloc] init];
+	statementHolder.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	error = nil;
+	XCTAssertTrue([statementHolder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error], @"%@", error);
+	sqlite3 *rawHandle = (sqlite3 *)statementHolder.databaseHandle;
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(rawHandle, "SELECT name FROM people LIMIT 1;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertTrue(sqlite3_column_text(statement, 0) != NULL &&
+				  strcmp((const char *)sqlite3_column_text(statement, 0), "alice") == 0);
+	[statementHolder closeDatabaseConnectionIfOpen];
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyStatement error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorDatabaseInUse);
+	XCTAssertTrue(sqlite3_column_text(statement, 0) != NULL &&
+				  strcmp((const char *)sqlite3_column_text(statement, 0), "alice") == 0);
+	XCTAssertEqual(sqlite3_finalize(statement), SQLITE_OK);
+	[statementHolder closeDatabaseConnectionIfOpen];
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyReleased error:&error], @"%@", error);
+}
+
+#if TARGET_OS_OSX
+static int MADCorrectionRunExternalExclusiveProbe(NSURL *databaseURL, NSString **outOutput) {
+	NSTask *task = [[NSTask alloc] init];
+	task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/sqlite3"];
+	task.arguments = @[@"-cmd", @".timeout 0", databaseURL.path, @"BEGIN EXCLUSIVE; ROLLBACK;"];
+	NSPipe *pipe = [NSPipe pipe];
+	task.standardOutput = pipe;
+	task.standardError = pipe;
+	NSError *launchError = nil;
+	BOOL launched = NO;
+	@try {
+		launched = [task launchAndReturnError:&launchError];
+	} @catch (NSException *exception) {
+		launchError = [NSError errorWithDomain:@"MADCorrectionExternalProbe" code:1
+									  userInfo:@{ NSLocalizedDescriptionKey: exception.reason ?: @"launch exception" }];
+	}
+	if (!launched) {
+		if (outOutput != NULL) *outOutput = launchError.description ?: @"external sqlite3 launch failed";
+		return -1;
+	}
+	[task waitUntilExit];
+	NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+	if (outOutput != NULL) {
+		*outOutput = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+	}
+	return task.terminationStatus;
+}
+
+- (void)testDatabaseConnectionOutstandingStatementBlocksExternalProcess {
+	NSURL *directory = self.tempDirectory;
+	NSURL *databaseURL = [directory URLByAppendingPathComponent:@"external-lifetime.sqlite"];
+	NSURL *copyWhileLive = [directory URLByAppendingPathComponent:@"external-copy-live.sqlite"];
+	NSURL *copyAfterRelease = [directory URLByAppendingPathComponent:@"external-copy-released.sqlite"];
+	NSError *error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:databaseURL createIfMissing:YES error:&error], @"%@", error);
+	MADDatabaseSqlite3 *holder = [[MADDatabaseSqlite3 alloc] init];
+	holder.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	error = nil;
+	XCTAssertTrue([holder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error], @"%@", error);
+	sqlite3 *handle = (sqlite3 *)holder.databaseHandle;
+	XCTAssertTrue(handle != NULL);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t (v TEXT); INSERT INTO t VALUES('before');", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_stmt *statement = NULL;
+	XCTAssertEqual(sqlite3_prepare_v2(handle, "SELECT v FROM t ORDER BY rowid LIMIT 1;", -1, &statement, NULL), SQLITE_OK);
+	XCTAssertTrue(statement != NULL);
+	XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW);
+	XCTAssertTrue(sqlite3_column_text(statement, 0) != NULL &&
+				  strcmp((const char *)sqlite3_column_text(statement, 0), "before") == 0);
+	// Close the wrapper while the externally owned statement keeps SQLite's
+	// connection alive.  Registration and the stepped SELECT's read lock must
+	// both remain until that statement is finalized.
+	[holder closeDatabaseConnectionIfOpen];
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyWhileLive error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorDatabaseInUse);
+	NSString *lockedOutput = nil;
+	int lockedStatus = MADCorrectionRunExternalExclusiveProbe(databaseURL, &lockedOutput);
+	XCTAssertNotEqual(lockedStatus, 0, @"external process acquired exclusive access while statement is live: %@", lockedOutput);
+	XCTAssertTrue([lockedOutput containsString:@"locked"], @"unexpected external probe output: %@", lockedOutput);
+	XCTAssertTrue(sqlite3_column_text(statement, 0) != NULL &&
+				  strcmp((const char *)sqlite3_column_text(statement, 0), "before") == 0);
+	XCTAssertEqual(sqlite3_finalize(statement), SQLITE_OK);
+	NSString *releasedOutput = nil;
+	int releasedStatus = MADCorrectionRunExternalExclusiveProbe(databaseURL, &releasedOutput);
+	XCTAssertEqual(releasedStatus, 0, @"external process failed after statement release: %@", releasedOutput);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyAfterRelease error:&error], @"%@", error);
+}
+#endif
+
+- (void)testDatabaseConnectionDeallocFinalizesOwnedBulkStatement {
+	NSURL *directory = self.tempDirectory;
+	NSURL *rowURL = [directory URLByAppendingPathComponent:@"7.maddb"];
+	sqlite3 *rawHandle = NULL;
+	@autoreleasepool {
+		MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 cacheDirectory:directory];
+		MADDataColumn *column = [[MADDataColumn alloc] initWithIdentifier:@"name"];
+		column.fieldName = @"name";
+		column.type = MADDataTypeString;
+		[table addColumn:column];
+		NSError *error = nil;
+		XCTAssertTrue([table addRowWithDataForFieldKeys:@{ @"name": @"bulk-owned" } error:&error], @"%@", error);
+		MADDatabaseSqlite3 *inserts = [table valueForKey:@"databaseForInserts"];
+		rawHandle = inserts != nil ? (sqlite3 *)inserts.databaseHandle : NULL;
+		XCTAssertTrue(rawHandle != NULL);
+		if (rawHandle != NULL) {
+			XCTAssertEqual(sqlite3_exec(rawHandle, "BEGIN IMMEDIATE;", NULL, NULL, NULL), SQLITE_OK);
+		}
+		table = nil;
+	}
+	sqlite3 *probe = NULL;
+	XCTAssertEqual(sqlite3_open_v2(rowURL.path.UTF8String, &probe,
+								   SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL), SQLITE_OK);
+	sqlite3_busy_timeout(probe, 0);
+	int beginResult = sqlite3_exec(probe, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+	if (beginResult == SQLITE_OK) sqlite3_exec(probe, "ROLLBACK;", NULL, NULL, NULL);
+	sqlite3_close(probe);
+	XCTAssertEqual(beginResult, SQLITE_OK);
+	NSURL *copyURL = [directory URLByAppendingPathComponent:@"dealloc-copy.sqlite"];
+	NSError *error = nil;
+	XCTAssertTrue([MADPrivateStorage copyPrivateFileAtURL:rowURL toURL:copyURL error:&error], @"%@", error);
+}
+
+- (void)testDataTableFastEnumeratorsRefuseFailedLoadBeforeUrlReplacement {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *directoryA = self.tempDirectory;
+	NSURL *directoryB = [self.tempDirectory URLByAppendingPathComponent:@"other" isDirectory:YES];
+	XCTAssertTrue([fm createDirectoryAtURL:directoryB withIntermediateDirectories:YES attributes:nil error:NULL]);
+	NSError *error = nil;
+	MADDataTableFast *seedA = MADCorrectionSeedFastTable(directoryA, @"alpha", &error);
+	XCTAssertNil(error, @"%@", error);
+	NSDictionary *plistA = [[seedA copyPlist] copy];
+	[seedA closeConnections];
+	MADDataTableFast *seedB = MADCorrectionSeedFastTable(directoryB, @"bravo", &error);
+	XCTAssertNil(error, @"%@", error);
+	NSDictionary *plistB = [[seedB copyPlist] copy];
+	[seedB closeConnections];
+	MADArrayCachingDirectoryDouble *delegateA = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateA.directory = directoryA;
+	MADArrayCachingDirectoryDouble *delegateB = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateB.directory = directoryB;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegateA;
+	error = nil;
+	XCTAssertTrue([table loadWithPlist:plistA error:&error], @"%@", error);
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]]];
+	XCTAssertEqual(table.sortDescriptors.count, (NSUInteger)1);
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSorted]),
+						  (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForKeyObjectsSorted]),
+						  (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSortedRowIdOnly]), (@[ @1 ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForRowIds:@[@1]]),
+						  (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table objectEnumerator]),
+						  (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]));
+	NSURL *rowURL_A = [directoryA URLByAppendingPathComponent:@"7.maddb"];
+	NSData *bytesA = [NSData dataWithContentsOfURL:rowURL_A];
+	XCTAssertGreaterThan(bytesA.length, (NSUInteger)0);
+
+	error = nil;
+	XCTAssertFalse([table loadWithPlist:@{} error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertNotNil(table.storageError);
+	NSURL *heldURL = [table valueForKey:@"urlFastCache"];
+	XCTAssertEqualObjects(heldURL.path, rowURL_A.path);
+
+	MADDataTableObjectEnumerator *sorted = (MADDataTableObjectEnumerator *)[table enumeratorForAllObjectsSorted];
+	XCTAssertNotNil(sorted);
+	XCTAssertTrue(MADCorrectionErrorsMatch(sorted.error, table.storageError));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues(sorted), @[]);
+	MADDataTableSingleColumnEnumerator *rowIds = (MADDataTableSingleColumnEnumerator *)[table enumeratorForAllObjectsSortedRowIdOnly];
+	XCTAssertNotNil(rowIds);
+	XCTAssertTrue(MADCorrectionErrorsMatch(rowIds.error, table.storageError));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues(rowIds), @[]);
+	MADDataTableObjectEnumerator *keys = (MADDataTableObjectEnumerator *)[table enumeratorForKeyObjectsSorted];
+	XCTAssertNotNil(keys);
+	XCTAssertTrue(MADCorrectionErrorsMatch(keys.error, table.storageError));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues(keys), @[]);
+	MADDataTableObjectEnumerator *byIds = (MADDataTableObjectEnumerator *)[table enumeratorForRowIds:@[@1]];
+	XCTAssertNotNil(byIds);
+	XCTAssertTrue(MADCorrectionErrorsMatch(byIds.error, table.storageError));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues(byIds), @[]);
+	MADDataTableObjectEnumerator *ordinary = (MADDataTableObjectEnumerator *)[table objectEnumerator];
+	XCTAssertNotNil(ordinary);
+	XCTAssertTrue(MADCorrectionErrorsMatch(ordinary.error, table.storageError));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues(ordinary), @[]);
+	NSError *sliceError = nil;
+	XCTAssertNil([table objectEnumeratorFromRow:0 limit:NSNotFound error:&sliceError]);
+	XCTAssertTrue(MADCorrectionErrorsMatch(sliceError, table.storageError));
+	sliceError = nil;
+	XCTAssertNil([table objectsForGroupKeys:@[] error:&sliceError]);
+	XCTAssertNotNil(sliceError);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:rowURL_A], bytesA);
+	XCTAssertEqual(MADCorrectionRowCount(rowURL_A), 1);
+
+	table.cacheDelegate = delegateB;
+	error = nil;
+	XCTAssertTrue([table loadWithPlist:plistB error:&error], @"%@", error);
+	XCTAssertNil(table.storageError);
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]]];
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSorted]),
+						  (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForKeyObjectsSorted]),
+						  (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSortedRowIdOnly]), (@[ @1 ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table enumeratorForRowIds:@[@1]]),
+						  (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]));
+	XCTAssertEqualObjects(MADCorrectionEnumeratedValues([table objectEnumerator]),
+						  (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]));
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:rowURL_A], bytesA);
+	[table closeConnections];
 }
 
 @end

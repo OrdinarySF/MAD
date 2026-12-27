@@ -2683,6 +2683,263 @@ static void testManagedConsumersRefuseFailedNamespacePreparation(void) {
 	[fileManager removeItemAtURL:failedDirectory error:NULL];
 }
 
+
+@interface MADDataTableFast (MADReviewRowIdsEnumeration)
+- (NSEnumerator *)enumeratorForRowIds:(NSArray *)cacheIds;
+@end
+
+static BOOL MADCorrectionErrorsMatch(NSError *left, NSError *right) {
+	return left != nil && right != nil &&
+		[left.domain isEqualToString:right.domain] && left.code == right.code;
+}
+
+static NSArray *MADCorrectionEnumeratedValues(id enumerator) {
+	NSMutableArray *values = [NSMutableArray array];
+	if (enumerator == nil) return values;
+	for (id value in enumerator) {
+		if (value != nil) [values addObject:value];
+	}
+	return values;
+}
+
+static void testDatabaseConnectionLifetimeCoversOutstandingResources(void) {
+	NSURL *directory = makeTempDirectory();
+	NSURL *databaseURL = [directory URLByAppendingPathComponent:@"lifetime.sqlite"];
+	NSURL *copyOrdinary = [directory URLByAppendingPathComponent:@"copy-ordinary.sqlite"];
+	NSURL *copyMultiple = [directory URLByAppendingPathComponent:@"copy-multiple.sqlite"];
+	NSURL *copyStatement = [directory URLByAppendingPathComponent:@"copy-statement.sqlite"];
+	NSURL *copyReleased = [directory URLByAppendingPathComponent:@"copy-released.sqlite"];
+	NSError *error = nil;
+	MAD_PASS([MADPrivateStorage prepareManagedFileAtURL:databaseURL createIfMissing:YES error:&error],
+			 "lifetime fixture database path prepared: %s", [[error description] UTF8String]);
+	sqlite3 *seed = NULL;
+	MAD_PASS(sqlite3_open(databaseURL.path.UTF8String, &seed) == SQLITE_OK, "lifetime fixture opens");
+	if (seed != NULL) {
+		MAD_PASS(sqlite3_exec(seed, "CREATE TABLE people (name TEXT); INSERT INTO people VALUES('alice');",
+							  NULL, NULL, NULL) == SQLITE_OK, "lifetime fixture populated");
+		sqlite3_close(seed);
+	}
+
+	// Failed initialization must not leave the attempted path registered.
+	NSURL *missingURL = [directory URLByAppendingPathComponent:@"missing-init.sqlite"];
+	MADDatabaseSqlite3 *failedInitialization = [[MADDatabaseSqlite3 alloc] init];
+	failedInitialization.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:missingURL];
+	error = nil;
+	MAD_PASS(![failedInitialization openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error] &&
+			 error != nil, "failed initialization reports an error: %s", [[error description] UTF8String]);
+	error = nil;
+	MAD_PASS([MADPrivateStorage prepareManagedFileAtURL:missingURL createIfMissing:YES error:&error],
+			 "failed initialization releases its path before subsequent creation: %s", [[error description] UTF8String]);
+	error = nil;
+	MAD_PASS([MADPrivateStorage writePrivateData:[@"x" dataUsingEncoding:NSUTF8StringEncoding]
+											toURL:missingURL error:&error],
+			 "failed initialization releases its active registration: %s", [[error description] UTF8String]);
+
+	// Ordinary and repeated closure release the active registration.
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	MADDatabaseSqlite3 *holder = [[MADDatabaseSqlite3 alloc] init];
+	holder.databaseConnection = connection;
+	error = nil;
+	MAD_PASS([holder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error],
+			 "ordinary holder opens: %s", [[error description] UTF8String]);
+	[holder closeDatabaseConnectionIfOpen];
+	[holder closeDatabaseConnectionIfOpen];
+	error = nil;
+	MAD_PASS([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyOrdinary error:&error],
+			 "ordinary repeated close releases the active registration: %s", [[error description] UTF8String]);
+
+	// Closing one of two simultaneous connections keeps the shared file active.
+	MADDatabaseSqlite3 *first = [[MADDatabaseSqlite3 alloc] init];
+	first.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	MADDatabaseSqlite3 *second = [[MADDatabaseSqlite3 alloc] init];
+	second.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	error = nil;
+	MAD_PASS([first openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error],
+			 "first simultaneous holder opens: %s", [[error description] UTF8String]);
+	error = nil;
+	MAD_PASS([second openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error],
+			 "second simultaneous holder opens: %s", [[error description] UTF8String]);
+	[first closeDatabaseConnectionIfOpen];
+	error = nil;
+	BOOL copiedWhileSecond = [MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyMultiple error:&error];
+	MAD_PASS(!copiedWhileSecond && error != nil && error.code == MADPrivateStorageErrorDatabaseInUse,
+			 "one of two simultaneous connections keeps the file active: %s", [[error description] UTF8String]);
+	[second closeDatabaseConnectionIfOpen];
+	error = nil;
+	MAD_PASS([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyMultiple error:&error],
+			 "closing the last simultaneous connection releases the file: %s", [[error description] UTF8String]);
+
+	// An external stepped statement keeps the SQLite connection and locks alive
+	// after the wrapper closes; the wrapper must not finalize or invalidate it.
+	MADDatabaseSqlite3 *statementHolder = [[MADDatabaseSqlite3 alloc] init];
+	statementHolder.databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	error = nil;
+	MAD_PASS([statementHolder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error],
+			 "statement holder opens: %s", [[error description] UTF8String]);
+	sqlite3 *rawHandle = (sqlite3 *)statementHolder.databaseHandle;
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(rawHandle != NULL &&
+			 sqlite3_prepare_v2(rawHandle, "SELECT name FROM people LIMIT 1;", -1, &statement, NULL) == SQLITE_OK &&
+			 statement != NULL, "external stepped statement prepares");
+	MAD_PASS(statement != NULL && sqlite3_step(statement) == SQLITE_ROW, "external statement holds a row");
+	MAD_PASS(statement != NULL && sqlite3_column_text(statement, 0) != NULL &&
+			 strcmp((const char *)sqlite3_column_text(statement, 0), "alice") == 0,
+			 "external statement reads the fixture value");
+	[statementHolder closeDatabaseConnectionIfOpen];
+	error = nil;
+	BOOL copiedWhileStatement = [MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyStatement error:&error];
+	MAD_PASS(!copiedWhileStatement && error != nil && error.code == MADPrivateStorageErrorDatabaseInUse,
+			 "closing the wrapper does not release an outstanding statement's registration: %s", [[error description] UTF8String]);
+	MAD_PASS(statement != NULL && sqlite3_column_text(statement, 0) != NULL &&
+			 strcmp((const char *)sqlite3_column_text(statement, 0), "alice") == 0,
+			 "the wrapper did not finalize the external statement");
+	MAD_PASS(sqlite3_finalize(statement) == SQLITE_OK, "external statement finalizes after wrapper close");
+	[statementHolder closeDatabaseConnectionIfOpen];
+	error = nil;
+	MAD_PASS([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyReleased error:&error],
+			 "finalizing the last statement releases the active registration: %s", [[error description] UTF8String]);
+	removeTempDirectory(directory);
+}
+
+static void testDatabaseConnectionDeallocFinalizesOwnedBulkStatement(void) {
+	NSURL *directory = makeTempDirectory();
+	NSURL *rowURL = [directory URLByAppendingPathComponent:@"7.maddb"];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 cacheDirectory:directory];
+	[table addColumn:makeColumnWithIdentifier(@"name", MADDataTypeString)];
+	NSError *error = nil;
+	MAD_PASS([table addRowWithDataForFieldKeys:@{ @"name": @"bulk-owned" } error:&error],
+			 "owned bulk statement fixture row inserted: %s", [[error description] UTF8String]);
+	MADDatabaseSqlite3 *inserts = [table valueForKey:@"databaseForInserts"];
+	sqlite3 *rawHandle = inserts != nil ? (sqlite3 *)inserts.databaseHandle : NULL;
+	MAD_PASS(rawHandle != NULL, "bulk statement wrapper handle exists");
+	if (rawHandle != NULL) {
+		MAD_PASS(sqlite3_exec(rawHandle, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK,
+				 "bulk statement fixture opens a write transaction");
+	}
+#if __has_feature(objc_arc)
+	table = nil;
+#else
+	[table release];
+	table = nil;
+#endif
+	sqlite3 *probe = NULL;
+	MAD_PASS(sqlite3_open_v2(rowURL.path.UTF8String, &probe,
+							 SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK && probe != NULL,
+			 "fresh probe connection opens after wrapper dealloc");
+	int beginResult = SQLITE_MISUSE;
+	if (probe != NULL) {
+		sqlite3_busy_timeout(probe, 0);
+		beginResult = sqlite3_exec(probe, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+		if (beginResult == SQLITE_OK) sqlite3_exec(probe, "ROLLBACK;", NULL, NULL, NULL);
+		sqlite3_close(probe);
+	}
+	MAD_PASS(beginResult == SQLITE_OK,
+			 "wrapper dealloc finalizes its owned bulk statement and releases the write lock (code %d)",
+			 beginResult);
+	NSURL *copyURL = [directory URLByAppendingPathComponent:@"dealloc-copy.sqlite"];
+	error = nil;
+	MAD_PASS([MADPrivateStorage copyPrivateFileAtURL:rowURL toURL:copyURL error:&error],
+			 "wrapper dealloc releases the active registration: %s", [[error description] UTF8String]);
+	removeTempDirectory(directory);
+}
+
+static void testDataTableFastEnumeratorsRefuseFailedLoadBeforeUrlReplacement(void) {
+	NSURL *directoryA = makeTempDirectory();
+	NSURL *directoryB = makeTempDirectory();
+	NSError *error = nil;
+	MADDataTableFast *seedA = MADCorrectionSeedFastTable(directoryA, @"alpha", &error);
+	MAD_PASS(error == nil, "enumerator fixture A seeded: %s", [[error description] UTF8String]);
+	NSDictionary *plistA = [[seedA copyPlist] copy];
+	[seedA closeConnections];
+	MADDataTableFast *seedB = MADCorrectionSeedFastTable(directoryB, @"bravo", &error);
+	MAD_PASS(error == nil, "enumerator fixture B seeded: %s", [[error description] UTF8String]);
+	NSDictionary *plistB = [[seedB copyPlist] copy];
+	[seedB closeConnections];
+	MADArrayCachingDirectoryDouble *delegateA = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateA.directory = directoryA;
+	MADArrayCachingDirectoryDouble *delegateB = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateB.directory = directoryB;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegateA;
+	error = nil;
+	MAD_PASS([table loadWithPlist:plistA error:&error], "enumerator fixture A loads: %s", [[error description] UTF8String]);
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]]];
+	MAD_PASS(table.sortDescriptors.count == 1, "enumerator fixture has a grouping sort descriptor");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSorted]), (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]),
+				   "healthy sorted enumerator returns A");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForKeyObjectsSorted]), (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]),
+				   "healthy key enumerator returns A");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSortedRowIdOnly]), (@[ @1 ]),
+				   "healthy row-id enumerator returns A's row id");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForRowIds:@[@1]]), (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]),
+				   "healthy explicit row-id enumerator returns A");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table objectEnumerator]), (@[ @{ @"ROWID": @1, @"name": @"alpha" } ]),
+				   "healthy ordinary enumerator returns A");
+	NSURL *rowURL_A = [directoryA URLByAppendingPathComponent:@"7.maddb"];
+	NSData *bytesA = [NSData dataWithContentsOfURL:rowURL_A];
+	MAD_PASS(bytesA.length > 0, "database A has bytes before failed load");
+
+	// Missing column keys fails inside super's map load before `_urlFastCache`
+	// is replaced, so the previous A URL is still reachable if the convenience
+	// enumerators bypass storageError.
+	error = nil;
+	MAD_PASS(![table loadWithPlist:@{} error:&error], "invalid map load before URL replacement fails");
+	MAD_PASS(error != nil && table.storageError != nil, "failed map load records storageError");
+	NSURL *heldURL = [table valueForKey:@"urlFastCache"];
+	MAD_PASS(heldURL != nil && [heldURL.path isEqualToString:rowURL_A.path],
+			 "failed map load left the previous A URL in place");
+
+	MADDataTableObjectEnumerator *sorted = (MADDataTableObjectEnumerator *)[table enumeratorForAllObjectsSorted];
+	MAD_PASS(sorted != nil && MADCorrectionErrorsMatch(sorted.error, table.storageError),
+			 "sorted enumerator reports the stored failure");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues(sorted), (@[]), "failed sorted enumerator yields no rows");
+	MADDataTableSingleColumnEnumerator *rowIds = (MADDataTableSingleColumnEnumerator *)[table enumeratorForAllObjectsSortedRowIdOnly];
+	MAD_PASS(rowIds != nil && MADCorrectionErrorsMatch(rowIds.error, table.storageError),
+			 "single-column enumerator reports the stored failure");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues(rowIds), (@[]), "failed row-id enumerator yields no rows");
+	MADDataTableObjectEnumerator *keys = (MADDataTableObjectEnumerator *)[table enumeratorForKeyObjectsSorted];
+	MAD_PASS(keys != nil && MADCorrectionErrorsMatch(keys.error, table.storageError),
+			 "key-object enumerator reports the stored failure");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues(keys), (@[]), "failed key-object enumerator yields no rows");
+	MADDataTableObjectEnumerator *byIds = (MADDataTableObjectEnumerator *)[table enumeratorForRowIds:@[@1]];
+	MAD_PASS(byIds != nil && MADCorrectionErrorsMatch(byIds.error, table.storageError),
+			 "explicit row-id enumerator reports the stored failure");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues(byIds), (@[]), "failed explicit row-id enumerator yields no rows");
+	MADDataTableObjectEnumerator *ordinary = (MADDataTableObjectEnumerator *)[table objectEnumerator];
+	MAD_PASS(ordinary != nil && MADCorrectionErrorsMatch(ordinary.error, table.storageError),
+			 "ordinary enumerator carries the stored failure instead of reporting success");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues(ordinary), (@[]), "failed ordinary enumerator yields no rows");
+	NSError *sliceError = nil;
+	MAD_PASS([table objectEnumeratorFromRow:0 limit:NSNotFound error:&sliceError] == nil &&
+			 MADCorrectionErrorsMatch(sliceError, table.storageError),
+			 "error-carrying slice enumeration refuses the failed table");
+	MAD_PASS([table objectsForGroupKeys:@[] error:&sliceError] == nil &&
+			 sliceError != nil, "grouping lookup refuses the failed table");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:rowURL_A], bytesA, "failed enumerations leave database A bytes unchanged");
+	MAD_PASS_EQUAL(@(MADCorrectionRowCount(rowURL_A)), @1, "database A still has only its row");
+
+	// Explicit recovery to B clears the failure and enumerates B only.
+	table.cacheDelegate = delegateB;
+	error = nil;
+	MAD_PASS([table loadWithPlist:plistB error:&error], "explicit recovery load from B succeeds: %s", [[error description] UTF8String]);
+	MAD_PASS(table.storageError == nil, "successful explicit load clears the stored failure");
+	[table sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES]]];
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSorted]), (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]),
+				   "recovered sorted enumerator returns B");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForKeyObjectsSorted]), (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]),
+				   "recovered key enumerator returns B");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForAllObjectsSortedRowIdOnly]), (@[ @1 ]),
+				   "recovered row-id enumerator returns B's row id");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table enumeratorForRowIds:@[@1]]), (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]),
+				   "recovered explicit row-id enumerator returns B");
+	MAD_PASS_EQUAL(MADCorrectionEnumeratedValues([table objectEnumerator]), (@[ @{ @"ROWID": @1, @"name": @"bravo" } ]),
+				   "recovered ordinary enumerator returns B");
+	MAD_PASS_EQUAL([NSData dataWithContentsOfURL:rowURL_A], bytesA, "recovery to B leaves database A bytes unchanged");
+	[table closeConnections];
+	removeTempDirectory(directoryA);
+	removeTempDirectory(directoryB);
+}
+
 MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 	MAD_TEST(testDatabaseHandleNilBeforeOpen),
 	MAD_TEST(testOpenDatabaseCreatesHandleAndFile),
@@ -2740,4 +2997,7 @@ MAD_TEST_MAIN("MADDatabaseSqlite3DatabaseTests",
 			  MAD_TEST(testArrayCachingLegacyStatementPreparationFailure),
 			  MAD_TEST(testLayoutInitializationFailureClearsOldStateAndDecodedPages),
 			  MAD_TEST(testLayoutFailedStatementPreparationIsRejected),
-			  MAD_TEST(testManagedConsumersRefuseFailedNamespacePreparation));
+			  MAD_TEST(testManagedConsumersRefuseFailedNamespacePreparation),
+			  MAD_TEST(testDatabaseConnectionLifetimeCoversOutstandingResources),
+			  MAD_TEST(testDatabaseConnectionDeallocFinalizesOwnedBulkStatement),
+			  MAD_TEST(testDataTableFastEnumeratorsRefuseFailedLoadBeforeUrlReplacement));

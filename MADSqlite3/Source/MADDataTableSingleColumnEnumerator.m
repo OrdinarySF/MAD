@@ -140,6 +140,18 @@
 	return self;
 }
 
+- (instancetype)initWithError:(NSError *)failure {
+	if (self = [super init]) {
+		_fastEnumerationObjects = [[NSMutableArray alloc] init];
+		self.error = [failure copy];
+		_statement = NULL;
+		_empty = YES;
+		_broken = YES;
+		_exhausted = YES;
+	}
+	return self;
+}
+
 - (void)close {
 	if (_statement != NULL) {
 		sqlite3_stmt *statement = _statement;

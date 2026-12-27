@@ -1634,6 +1634,140 @@ static void MADPITestRunMultiProcessLockCase(const char *mode, BOOL writeTransac
 	[[NSFileManager defaultManager] removeItemAtURL:root error:NULL];
 }
 
+static void testPrivateStorageOutstandingStatementLockPreservation(void) {
+	NSURL *root = MADPITestPrivateRoot(@"mp-outstanding-statement");
+	NSURL *databaseURL = [root URLByAppendingPathComponent:@"cache.maddb" isDirectory:NO];
+	NSString *statusPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-lock-status-%@", NSUUID.UUID.UUIDString]];
+	NSError *error = nil;
+	MAD_PASS([MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:NO error:&error],
+			 "outstanding statement: managed directory protected: %s", [[error description] UTF8String]);
+	error = nil;
+	MAD_PASS([MADPrivateStorage prepareManagedFileAtURL:databaseURL createIfMissing:YES error:&error],
+			 "outstanding statement: managed database prepared: %s", [[error description] UTF8String]);
+	[[NSFileManager defaultManager] removeItemAtPath:statusPath error:NULL];
+	char databasePathBuffer[2048];
+	char statusPathBuffer[2048];
+	snprintf(databasePathBuffer, sizeof(databasePathBuffer), "%s", databaseURL.path.fileSystemRepresentation);
+	snprintf(statusPathBuffer, sizeof(statusPathBuffer), "%s", statusPath.fileSystemRepresentation);
+	int startPipe[2] = { -1, -1 };
+	BOOL havePipe = pipe(startPipe) == 0;
+	MAD_PASS(havePipe, "outstanding statement: synchronization pipe created");
+	if (!havePipe) {
+		[[NSFileManager defaultManager] removeItemAtURL:root error:NULL];
+		return;
+	}
+	pid_t child = fork();
+	MAD_PASS(child >= 0, "outstanding statement: competitor process forks");
+	if (child == 0) {
+		close(startPipe[1]);
+		for (int fd = 3; fd < 1024; fd++) {
+			if (fd != startPipe[0]) close(fd);
+		}
+		char startByte = 0;
+		ssize_t readResult = read(startPipe[0], &startByte, 1);
+		close(startPipe[0]);
+		if (readResult != 1) _exit(7);
+		_exit(MADPITestLockProbeChildMain(databasePathBuffer, statusPathBuffer, YES));
+	}
+	close(startPipe[0]);
+	if (child < 0) {
+		close(startPipe[1]);
+		[[NSFileManager defaultManager] removeItemAtPath:statusPath error:NULL];
+		[[NSFileManager defaultManager] removeItemAtURL:root error:NULL];
+		return;
+	}
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	MADDatabaseSqlite3 *holder = [[MADDatabaseSqlite3 alloc] init];
+	holder.databaseConnection = connection;
+	error = nil;
+	MAD_PASS([holder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error],
+			 "outstanding statement: holder opens: %s", [[error description] UTF8String]);
+	sqlite3 *handle = (sqlite3 *)holder.databaseHandle;
+	MAD_PASS(handle != NULL, "outstanding statement: holder handle exists");
+	if (handle == NULL) {
+		close(startPipe[1]);
+		kill(child, SIGKILL);
+		waitpid(child, NULL, 0);
+		[holder closeDatabaseConnectionIfOpen];
+		[[NSFileManager defaultManager] removeItemAtPath:statusPath error:NULL];
+		[[NSFileManager defaultManager] removeItemAtURL:root error:NULL];
+		return;
+	}
+	MAD_PASS(MADPITestSQLExec(handle, "CREATE TABLE t (v TEXT); INSERT INTO t VALUES('before');", NULL),
+			 "outstanding statement: fixture table created");
+	sqlite3_stmt *statement = NULL;
+	MAD_PASS(sqlite3_prepare_v2(handle, "SELECT v FROM t ORDER BY rowid LIMIT 1;", -1, &statement, NULL) == SQLITE_OK &&
+			 statement != NULL, "outstanding statement: SELECT prepares");
+	MAD_PASS(statement != NULL && sqlite3_step(statement) == SQLITE_ROW,
+			 "outstanding statement: stepped SELECT holds its read lock");
+	MAD_PASS(statement != NULL && sqlite3_column_text(statement, 0) != NULL &&
+			 strcmp((const char *)sqlite3_column_text(statement, 0), "before") == 0,
+			 "outstanding statement: fixture value read");
+	// Make the parent directory and active database permissive: if the wrapper
+	// releases active registration early, a repair attempt opens and closes an
+	// independent descriptor for the database and releases the POSIX lock.
+	MADPITestPrivateChmod(root.path, 0755);
+	MADPITestPrivateChmod(databaseURL.path, 0644);
+	char startByte = 'x';
+	ssize_t wroteStart = write(startPipe[1], &startByte, 1);
+	close(startPipe[1]);
+	MAD_PASS(wroteStart == 1, "outstanding statement: competitor start signal sent");
+	NSString *status = @"";
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+	while (deadline.timeIntervalSinceNow > 0) {
+		status = MADPITestReadStatusFile(statusPath);
+		if ([status hasPrefix:@"waiting"] || [status hasPrefix:@"acquired"] ||
+			[status hasPrefix:@"error"] || [status hasPrefix:@"timeout"]) break;
+		usleep(2000);
+	}
+	MAD_PASS([status hasPrefix:@"waiting"],
+			 "outstanding statement: competitor initially blocked: %s", [status UTF8String]);
+	// Close the wrapper while the unrelated external statement still owns the
+	// SQLite connection.  Registration must remain active and the helper must
+	// refuse to open the file.
+	[holder closeDatabaseConnectionIfOpen];
+	error = nil;
+	BOOL repaired = [MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:NO error:&error];
+	MAD_PASS(!repaired && error != nil && error.code == MADPrivateStorageErrorDatabaseInUse,
+			 "outstanding statement: registration remains active after wrapper close: %s",
+			 [[error description] UTF8String]);
+	usleep(30000);
+	status = MADPITestReadStatusFile(statusPath);
+	MAD_PASS([status hasPrefix:@"waiting"],
+			 "outstanding statement: competitor remains blocked while statement is live: %s", [status UTF8String]);
+	MAD_PASS(statement != NULL && sqlite3_column_text(statement, 0) != NULL &&
+			 strcmp((const char *)sqlite3_column_text(statement, 0), "before") == 0,
+			 "outstanding statement: external statement remains usable");
+	MAD_PASS(sqlite3_finalize(statement) == SQLITE_OK,
+			 "outstanding statement: external statement finalizes");
+	int childStatus = 0;
+	pid_t waited = 0;
+	NSDate *waitDeadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+	while (waitDeadline.timeIntervalSinceNow > 0) {
+		waited = waitpid(child, &childStatus, WNOHANG);
+		if (waited == child) break;
+		usleep(5000);
+	}
+	if (waited == 0) {
+		kill(child, SIGKILL);
+		waitpid(child, &childStatus, 0);
+	}
+	status = MADPITestReadStatusFile(statusPath);
+	MAD_PASS(waited == child && WIFEXITED(childStatus) && WEXITSTATUS(childStatus) == 0,
+			 "outstanding statement: competitor exits normally after statement finalization");
+	MAD_PASS([status hasPrefix:@"acquired"],
+			 "outstanding statement: competitor acquires only after legitimate statement completion: %s",
+			 [status UTF8String]);
+	error = nil;
+	MAD_PASS([MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:NO error:&error] &&
+			 [MADPrivateStorage managedDirectoryIsPrivateAtURL:root],
+			 "outstanding statement: legitimate private-storage repair succeeds after release: %s",
+			 [[error description] UTF8String]);
+	[[NSFileManager defaultManager] removeItemAtPath:statusPath error:NULL];
+	[[NSFileManager defaultManager] removeItemAtURL:root error:NULL];
+}
+
 static void testPrivateStorageMultiProcessLockPreservation(void) {
 	MADPITestRunMultiProcessLockCase("delete", YES);
 	MADPITestRunMultiProcessLockCase("truncate", YES);
@@ -1955,5 +2089,6 @@ MAD_TEST_MAIN("MADPublicationIntegrityTests",
 			  MAD_TEST(testPrivateStorageWindowsACLAndInheritance),
 			  MAD_TEST(testPrivateStoragePreservesActiveSQLiteLocks),
 			  MAD_TEST(testPrivateStorageMultiProcessLockPreservation),
+			  MAD_TEST(testPrivateStorageOutstandingStatementLockPreservation),
 			  MAD_TEST(testPrivateStorageBoundaryProvenanceAndLinks),
 			  MAD_TEST(testPrivateStoragePartialDirectoryRepairAndRetry));

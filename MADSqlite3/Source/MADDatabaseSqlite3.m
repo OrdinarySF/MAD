@@ -861,11 +861,121 @@ void sqliteLog(void *foo, const char* statement) {
 /// thread-safe -sqlite3_interrupt: entry point is the available in-flight hook;
 /// sqlite3_interrupt only signals the running VDBE, and stop joins the thread
 /// before the handle is closed.
-static void MADDatabaseSqlite3ReleaseActivePath(NSString * __strong *slot) {
-	if (slot == NULL || *slot == nil) return;
-	NSString *path = *slot;
-	*slot = nil;
-	[MADPrivateStorage unregisterActiveDatabaseAtURL: [NSURL fileURLWithPath: path]];
+// SQLite destroys connection-attached functions only when the underlying
+// sqlite3 handle is actually closed.  sqlite3_close_v2() returns SQLITE_OK
+// immediately when statements, BLOB handles or backups still retain the handle,
+// so the active-database registration must follow the connection's real
+// lifetime rather than the wrapper method's return.  This token travels as the
+// user-data pointer of a private function registered on every managed file
+// connection; SQLite invokes its destructor at actual connection destruction
+// (and also on a failed sqlite3_create_function_v2() registration).  The token
+// keeps the registration alive until then and releases it exactly once.
+@interface MADDatabaseSqlite3ActiveRegistration : NSObject
+@property (nonatomic, copy, readonly) NSURL *databaseURL;
+@end
+@implementation MADDatabaseSqlite3ActiveRegistration
+- (instancetype)initWithDatabaseURL:(NSURL *)databaseURL {
+	if (self = [super init]) {
+		_databaseURL = [databaseURL copy];
+	}
+	return self;
+}
+- (void)dealloc {
+	if (_databaseURL != nil) {
+		[MADPrivateStorage unregisterActiveDatabaseAtURL: _databaseURL];
+	}
+}
+@end
+
+static void MADDatabaseSqlite3ActiveRegistrationNoop(sqlite3_context *context, int argc, sqlite3_value **argv) {
+	(void)argc;
+	(void)argv;
+	sqlite3_result_null(context);
+}
+
+static void MADDatabaseSqlite3ActiveRegistrationDestroyed(void *pointer) {
+	if (pointer == NULL) return;
+	@autoreleasepool {
+		MADDatabaseSqlite3ActiveRegistration *registration =
+			(__bridge_transfer MADDatabaseSqlite3ActiveRegistration *)pointer;
+		(void)registration;
+	}
+}
+
+// The caller has already registered `databaseURL` as active.  On return with
+// *outConsumed == YES, ownership of that registration has transferred to
+// SQLite (even when registration failed, because sqlite3_create_function_v2()
+// invokes the destructor on failure); the caller must not unregister it again.
+static BOOL MADDatabaseSqlite3AttachActiveRegistration(sqlite3 *database,
+													 NSURL *databaseURL,
+													 BOOL *outConsumed) {
+	if (outConsumed != NULL) *outConsumed = NO;
+	if (database == NULL || databaseURL == nil) return NO;
+	MADDatabaseSqlite3ActiveRegistration *registration =
+		[[MADDatabaseSqlite3ActiveRegistration alloc] initWithDatabaseURL:databaseURL];
+	if (registration == nil) return NO;
+	void *pointer = (__bridge_retained void *)registration;
+	if (outConsumed != NULL) *outConsumed = YES;
+	int result = sqlite3_create_function_v2(database,
+											 "__mad_active_database_registration__",
+											 0,
+											 SQLITE_UTF8,
+											 pointer,
+											 MADDatabaseSqlite3ActiveRegistrationNoop,
+											 NULL,
+											 NULL,
+											 MADDatabaseSqlite3ActiveRegistrationDestroyed);
+	if (result != SQLITE_OK) {
+		os_log_error(GetSqlite3Log(), "Error: could not register active-database lifetime tracker (%d).", result);
+		return NO;
+	}
+	return YES;
+}
+
+// Close the wrapper's handle without ever finalizing statements owned by other
+// live consumers.  sqlite3_close() reports SQLITE_BUSY while any statement,
+// BLOB handle or backup still retains the connection; sqlite3_close_v2() then
+// marks it a zombie so SQLite itself closes it when the last resource is
+// released.  The attached registration token releases the active-database
+// registration at that actual close.  A non-BUSY close error leaves the handle
+// owned by the caller so a retry remains possible.
+static BOOL MADDatabaseSqlite3CloseHandle(sqlite3 **slot, NSString *path) {
+	if (slot == NULL || *slot == NULL) return YES;
+	sqlite3 *database = *slot;
+	int closeResult = sqlite3_close(database);
+	if (closeResult == SQLITE_BUSY) {
+		int deferredResult = sqlite3_close_v2(database);
+		if (deferredResult == SQLITE_OK) {
+			os_log_debug(GetSqlite3Log(), "Deferred SQLite close while resources remain outstanding: %@", path ?: @"");
+			*slot = NULL;
+			return YES;
+		}
+		os_log_error(GetSqlite3Log(), "Error: sqlite3_close_v2 failed (%d) after SQLITE_BUSY: %@", deferredResult, path ?: @"");
+		return NO;
+	}
+	if (closeResult != SQLITE_OK) {
+		os_log_error(GetSqlite3Log(), "Error: sqlite3_close failed (%d): %@", closeResult, path ?: @"");
+		return NO;
+	}
+	*slot = NULL;
+	return YES;
+}
+
+// Finalize only the statement owned by this wrapper.  The two SQLite calls are
+// evaluated sequentially (SQLITE_OK is zero, so never combine them with &&).
+// sqlite3_finalize() is called even when clearing bindings reports an error.
+static void MADDatabaseSqlite3FinalizeOwnedBulkStatement(sqlite3_stmt **slot) {
+	if (slot == NULL || *slot == NULL) return;
+	sqlite3_stmt *statement = *slot;
+	*slot = NULL;
+	int clearResult = sqlite3_clear_bindings(statement);
+	if (clearResult != SQLITE_OK) {
+		os_log_error(GetSqlite3Log(), "Error: failed to clear bulk statement bindings (%d).", clearResult);
+	}
+	int finalizeResult = sqlite3_finalize(statement);
+	if (finalizeResult != SQLITE_OK) {
+		os_log_error(GetSqlite3Log(), "Error: failed to finalize bulk statement (%d).", finalizeResult);
+	}
 }
 
 @interface MADDatabaseSqlite3InterruptMonitor : NSObject {
@@ -1002,7 +1112,6 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	sqlite3_stmt *_bulkStatement;
 	BOOL (^_queryCancellationCheck)(void);
 	MADDatabaseSqlite3InterruptMonitor *_queryCancellationMonitor;
-	NSString *_activeDatabasePath;
 }
 
 @dynamic databaseConnection;
@@ -1204,6 +1313,25 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	if (_isOpen && _database != NULL) {
 		return YES;
 	}
+	if (_database != NULL) {
+		// A previous close reported a non-BUSY error and retained the handle for
+		// a later retry.  Never overwrite that owned handle with a fresh open.
+		NSString *pendingPath = self.databaseConnection.databaseUrl.path;
+		if (!MADDatabaseSqlite3CloseHandle(&_database, pendingPath)) {
+			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorConnectFailed
+											 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSFilePathErrorKey: pendingPath ?: @"",
+			}];
+			os_log_error(GetSqlite3Log(), "Error: %@", error);
+			if (outError != NULL) {
+				*outError = error;
+			}
+			return NO;
+		}
+		_isOpen = NO;
+	}
 	NSString *pathString = self.databaseConnection.databaseUrl.path;
 	if (pathString.length == 0) {
 		NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
@@ -1220,16 +1348,23 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 	}
 
 	NSURL *databaseURL = self.databaseConnection.databaseUrl;
-	if (pathString.length > 0 &&
+	BOOL tracksActiveDatabase = pathString.length > 0 &&
 		![pathString isEqualToString: @":memory:"] &&
 		![pathString hasPrefix: @":"] &&
-		![pathString hasPrefix: @"file:"]) {
-		_activeDatabasePath = [pathString copy];
+		![pathString hasPrefix: @"file:"] &&
+		databaseURL != nil;
+	if (tracksActiveDatabase) {
 		[MADPrivateStorage registerActiveDatabaseAtURL: databaseURL];
 	}
 	const char *path = pathString.UTF8String;
 	int sqlite3_open = sqlite3_open_v2(path, ((struct sqlite3 **)&_database), flags, NULL);
 	BOOL databaseOpen = (sqlite3_open == SQLITE_OK && _database != NULL);
+	BOOL registrationConsumed = NO;
+	if (databaseOpen && tracksActiveDatabase) {
+		if (!MADDatabaseSqlite3AttachActiveRegistration((sqlite3 *)_database, databaseURL, &registrationConsumed)) {
+			databaseOpen = NO;
+		}
+	}
 	if (databaseOpen) {
 		databaseOpen = sqlite3_extended_result_codes((struct sqlite3 *)_database, YES) == SQLITE_OK;
 		NSAssert(databaseOpen, @"Error: failed to extend result codes: '%s, %s'.", __PRETTY_FUNCTION__, sqlite3_errmsg((struct sqlite3 *)_database));
@@ -1267,11 +1402,9 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 #endif
 		if (![self startQueryCancellationMonitor]) {
 			if (_database != NULL) {
-				sqlite3_close_v2((struct sqlite3 *)_database);
-				_database = NULL;
+				MADDatabaseSqlite3CloseHandle(&_database, pathString);
 			}
 			_isOpen = NO;
-			MADDatabaseSqlite3ReleaseActivePath(&_activeDatabasePath);
 			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
 												 code:MADDatabaseSqlite3ErrorConnectFailed
 											 userInfo:@{
@@ -1291,11 +1424,12 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 		const char *errStr = _database != NULL ? sqlite3_errmsg((struct sqlite3 *)_database) : "unable to open database file";
 		NSString *failureReason = [NSString stringWithFormat:@"%s (%@)", errStr ?: "unable to open database file", pathString];
 		if (_database != NULL) {
-			sqlite3_close_v2((struct sqlite3 *)_database);
-			_database = NULL;
+			MADDatabaseSqlite3CloseHandle(&_database, pathString);
 		}
 		_isOpen = NO;
-		MADDatabaseSqlite3ReleaseActivePath(&_activeDatabasePath);
+		if (tracksActiveDatabase && !registrationConsumed) {
+			[MADPrivateStorage unregisterActiveDatabaseAtURL: databaseURL];
+		}
 		NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
 											 code:MADDatabaseSqlite3ErrorConnectFailed
 										 userInfo:@{
@@ -1316,18 +1450,19 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 }
 
 - (void)closeDatabaseConnectionIfOpen {
-	if (_bulkStatement != NULL) {
-		sqlite3_clear_bindings(_bulkStatement);
-		sqlite3_finalize(_bulkStatement);
-		_bulkStatement = NULL;
-	}
+	MADDatabaseSqlite3FinalizeOwnedBulkStatement(&_bulkStatement);
 	if (_database != NULL) {
 		[self stopQueryCancellationMonitor];
-		sqlite3_close_v2((struct sqlite3 *)_database);
-		_database = NULL;
+		NSString *path = self.databaseConnection.databaseUrl.path;
+		if (MADDatabaseSqlite3CloseHandle(&_database, path)) {
+			_isOpen = NO;
+		} else if (_queryCancellationCheck != nil) {
+			// The handle remains owned and registered for a later retry.
+			(void)[self startQueryCancellationMonitor];
+		}
+	} else {
+		_isOpen = NO;
 	}
-	MADDatabaseSqlite3ReleaseActivePath(&_activeDatabasePath);
-	_isOpen = NO;
 }
 
 /// SQLite owns one connection in this object, and `-executeSQL:`/`-connectWithConnection:`
@@ -1340,24 +1475,23 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 }
 
 - (void)dealloc {
-	
-	if (_bulkStatement != NULL && sqlite3_clear_bindings(_bulkStatement) && sqlite3_finalize(_bulkStatement)) {
-		NSAssert(0, @"Error: failed to finalize bulk statement with message: '%s, %s'.",
-					__PRETTY_FUNCTION__,
-					sqlite3_errmsg((struct sqlite3 *)_database));
-	}
-	
+	MADDatabaseSqlite3FinalizeOwnedBulkStatement(&_bulkStatement);
 	if (_database != NULL) {
 		[self stopQueryCancellationMonitor];
-		if (sqlite3_close_v2(_database) != SQLITE_OK) {
-			NSAssert(0, @"Error: failed to close database with message '%s, %s'.",
-						__PRETTY_FUNCTION__,
-						sqlite3_errmsg((struct sqlite3 *)_database));
-		}
+		sqlite3 *handle = _database;
 		_database = NULL;
+		int closeResult = sqlite3_close(handle);
+		if (closeResult == SQLITE_BUSY) {
+			int deferredResult = sqlite3_close_v2(handle);
+			if (deferredResult != SQLITE_OK) {
+				os_log_error(GetSqlite3Log(), "Error: sqlite3_close_v2 failed (%d) during dealloc; active registration remains until the connection closes.", deferredResult);
+			}
+		} else if (closeResult != SQLITE_OK) {
+			os_log_error(GetSqlite3Log(), "Error: sqlite3_close failed (%d) during dealloc.", closeResult);
+		}
+		// The SQLite function destructor releases the active-database
+		// registration when the connection is actually destroyed.
 	}
-	MADDatabaseSqlite3ReleaseActivePath(&_activeDatabasePath);
-
 }
 
 - (id)connectWithConnection:(MADDatabaseConnection *)connection
@@ -2534,13 +2668,18 @@ static void MADSqlite3LogMalformedBinding(MADDatabaseDataBinding *databinding, N
 	 //MADQuery *queryJournalMode = [[MADQuery alloc] initWithQueryType:MADQueryTypeCacheJournalModeDefault object:@{}];
 	 //[queryJournalMode performQueryWithDatabase:self withError:&errorJournalMode];
 	
-	sqlite3_finalize(_bulkStatement);
-	_bulkStatement = NULL;
+	MADDatabaseSqlite3FinalizeOwnedBulkStatement(&_bulkStatement);
 	[self stopQueryCancellationMonitor];
-	sqlite3_close_v2(_database);
-	_database = NULL;
-	MADDatabaseSqlite3ReleaseActivePath(&_activeDatabasePath);
-	_isOpen = NO;
+	if (_database != NULL) {
+		NSString *path = self.databaseConnection.databaseUrl.path;
+		if (MADDatabaseSqlite3CloseHandle(&_database, path)) {
+			_isOpen = NO;
+		} else if (_queryCancellationCheck != nil) {
+			(void)[self startQueryCancellationMonitor];
+		}
+	} else {
+		_isOpen = NO;
+	}
 }
 
 #pragma mark -
