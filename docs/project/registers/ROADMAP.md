@@ -71,8 +71,8 @@ and `TODO.md` is never edited by agents.
   `DEBT-017`, `UI_COVERAGE.md` and `MAD_RESULT_INTEGRITY.md` record the
   evidence and remaining scope.
 - R1.0B result-schema integrity is an implementation candidate on
-  `fix/r10b-result-schema-integrity` at implementation commit `8e02683c6`
-  (not merged): shared logical map validation, SQLite result-table
+  `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6` and
+  `08e946f15` (not merged): shared logical map validation, SQLite result-table
   identity/column/declared-type and cell storage-class validation, document
   type/scale cross-checks, additive verification metadata, COUNT aggregate
   typing and Apple/Linux/Windows/CLI regression coverage address `BUG-076`,

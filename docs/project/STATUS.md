@@ -125,16 +125,22 @@ cancellation/test synchronization).
 ## Candidates for upcoming work
 
 - **R1.0B result-schema integrity (implementation candidate, not merged).**
-  Branch `fix/r10b-result-schema-integrity` at implementation commit
-  `8e02683c6` (plus documentation/evidence commits) adds shared logical column-map
-  validation, SQLite result-table identity/column/declared-type inspection,
-  cell storage-class validation, document schema type/scale cross-checks and
-  additive verification metadata (`structure`, `rows`, `content: not-checked`)
-  for `inspect`, `result --summary` and `serve node-result`; it corrects
-  `BUG-076`, `BUG-077` and `BUG-078` within the current receipt format and adds
-  Apple/Linux/Windows/CLI regression coverage. Receipt v3, content binding,
-  legacy policy and derived-layout identity remain open; review, CI and merge
-  approval pending. Details and limitations are in
+  Branch `fix/r10b-result-schema-integrity` at implementation commits
+  `8e02683c6` and `08e946f15` (plus documentation/evidence commits) adds shared
+  logical column-map validation, SQLite result-table
+  identity/column/declared-type inspection, cell storage-class validation,
+  document schema type/scale cross-checks and additive verification metadata
+  (`structure`, `rows`, `content: not-checked`) for `inspect`, `result
+  --summary` and `serve node-result`; it corrects `BUG-076`, `BUG-077` and
+  `BUG-078` within the current receipt format and adds Apple/Linux/Windows/CLI
+  regression coverage. Locally verified at clean `08e946f15`: R1.0B CLI
+  **273/0** on macOS Release and Linux runtime image; Apple `MADSqlite3`
+  204/5 skipped, `MADFoundation` 283/1 skipped and `MAD` 1,038; Linux build
+  **135/135** and verify **58/0**; targeted Apple/Linux ASan+UBSan clean;
+  paired 331,603-row Release measurements show no material regression
+  (metadata-only +0.8–1.1 ms; outputs and CSV/HTML digests identical). Receipt
+  v3, content binding, legacy policy and derived-layout identity remain open;
+  review and CI approval pending. Details and limitations are in
   `docs/project/design/MAD_RESULT_INTEGRITY.md`.
 - **Result-integrity sequence (intended, not authorization).** R1.0A SQLite
   read failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR

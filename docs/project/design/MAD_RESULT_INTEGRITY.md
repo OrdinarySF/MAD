@@ -344,9 +344,14 @@ field types or content-integrity claims.
 
 ### R1.0B implementation status (2026-12-26, candidate on `fix/r10b-result-schema-integrity`)
 
-Implementation commit `8e02683c6779974bbe34f839d77f07cf36bb7422` (not yet
-merged) implements the approved R1.0B scope: schema/column/type validation and
-complete error propagation through result consumers. It corrects
+Implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and
+`08e946f15d73254049d24455f24951a2f4159a6f` (not yet merged) implement the
+approved R1.0B scope: schema/column/type validation and complete error
+propagation through result consumers. The follow-up `08e946f15` accepts
+canonical driver/representation type families in the document schema
+cross-check (for example a Date schema field over a published String column)
+while retaining refusal of Integer vs Decimal/Number/String and Decimal vs
+approximate/String contradictions. It corrects
 **BUG-076**, **BUG-077** and **BUG-078** within the current receipt v1/v2
 format; it does not add receipt v3 fields, row-content digests, new persistent
 formats, encryption/authenticity claims or UI redesign. **BUG-073** (same-count
@@ -461,11 +466,34 @@ the failed row read refuses with `E_OUTPUT` without claiming validation.
   recorded **129 passed, 144 failed** (`logs/permanent-base.log`; all new
   refusal/verification assertions fail while healthy value controls pass).
 - **After corrections:** `CLI/Tests/run-result-integrity-r10b-tests.py` on
-  candidate `8e02683c6` records **273 passed, 0 failed**. Healthy ordinary,
+  implementation commits `8e02683c6`/`08e946f15` records **273 passed, 0
+  failed** on the clean macOS Release candidate and Linux runtime image
+  (unchanged base `906a225be`: **129 passed, 144 failed**). Healthy ordinary,
   zero-row, all-NULL, mixed Number and exact edge outputs remain byte/value
   identical to independent references; all schema/scale/type/storage
   corruption cases refuse with `E_GENERATION`/`E_OUTPUT`, preserve
   destinations, label legacy reads and keep offline/cache state unchanged.
+- **Platform and sanitizer verification (final code `08e946f15`):** Apple
+  simulator suites: `MADSqlite3` **204 tests, 5 skipped, 0 failures**,
+  `MADFoundation` **283 tests, 1 skipped, 0 failures**, `MAD` **1,038 tests,
+  0 failures**; targeted ASan+UBSan ran full `MADSqlite3` plus five focused
+  `MAD` tests with no sanitizer report. Linux clean source build passed
+  **135/135** ctest targets (134 MADTEST suites: 1,689 tests, 6 needs,
+  119 skips, 0 failures; ToolchainProbe 19 tests, 3 needs); runtime verify
+  passed **58/0** with MADSERVE **493/0**; runtime CLI acceptance **273/0**;
+  targeted Linux ASan+UBSan ran six suites (229 tests, 0 failures, LSan
+  disabled). Windows native build, targeted suites and compiled-CLI
+  acceptance are part of the platform verification recorded in the private
+  R1.0B engineering review and PR evidence.
+- **Performance (paired Release, clean base `906a225be` vs candidate
+  `08e946f15`, three alternating rounds, 331,603-row ledger):** metadata-only
+  ordinary operations added +0.8–1.1 ms (+3.1–3.9%); full CSV enumeration
+  +1.1% (composed node CSV +1.4%); cached CSV export +0.9%; deterministic HTML
+  export -0.6%; refresh +1.3% (composed +1.7%); composed root metadata
+  +3.4–4.3% (+0.9–1.1 ms). Base node summary/first-page rounds were noisy
+  (28.5–52.3 ms) with candidate values inside the base range; no speedup is
+  claimed. Peak RSS changed ≤0.3 MiB; all non-verification outputs and
+  CSV/HTML SHA-256 digests were identical. No performance budget was waived.
 - **Engine tests (Apple/Linux/Windows copies):** logical map validation
   (`MADDataTableRegressionTests`), storage-class compatibility and physical
   schema verification (`MADDatabaseSqlite3ResultValueTests`), load-time schema
