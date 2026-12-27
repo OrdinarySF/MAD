@@ -5,14 +5,15 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-26. **Integrated master at this date:** `906a225be`
-(PR #140 merged R1.0A result-read integrity at base `e850da2ce`; earlier merged
-facts include Stage 3E.3B.1 exact aggregate corrections, Stage 3E.3B.2 measured
-rendering improvements, continuity orientation, PR #132 row-id/type/rendering
-corrections, PR #134 cleanup reliability, PR #133 derived layout cache, PR #136
-fail-closed canonical binding, PR #135 visible-page aggregate scheduler,
-PR #137 immutable MADQL bound statements and PR #138 cooperative
-cancellation/test synchronization).
+**Snapshot date:** 2026-12-27. **Integrated master at this date:** `bef96a590`
+(PR #141 merged R1.0B result-schema integrity, tested production commit
+`6194f8655`; PR #140 merged R1.0A result-read integrity at base `e850da2ce`;
+earlier merged facts include Stage 3E.3B.1 exact aggregate corrections,
+Stage 3E.3B.2 measured rendering improvements, continuity orientation, PR #132
+row-id/type/rendering corrections, PR #134 cleanup reliability, PR #133 derived
+layout cache, PR #136 fail-closed canonical binding, PR #135 visible-page
+aggregate scheduler, PR #137 immutable MADQL bound statements and PR #138
+cooperative cancellation/test synchronization).
 
 ## Merged facts
 
@@ -100,10 +101,26 @@ cancellation/test synchronization).
   source acquisition and SQLite cell/enumerator reads with retained enumerator
   errors, shared formatter refusal with layout rollback, and CLI/`serve`
   refusal with preserved destinations. `BUG-074`/`BUG-075` are archived in
-  `BUGS_FIXED.md`; `DEBT-017` records the permanent tests. R1.0B below
-  addresses the remaining schema/verification scope; same-count content
+  `BUGS_FIXED.md`; `DEBT-017` records the permanent tests. R1.0B (merged in PR #141 at
+  `bef96a590`) addresses the remaining schema/verification scope; same-count content
   binding (`BUG-073`), legacy policy (`BUG-079`), derived layout reuse
   (`BUG-080`) and R1.0C–R1.0E remain open.
+- **R1.0B result-schema integrity (merged in PR #141 at `bef96a590`).**
+  Implementation commits `8e02683c6` and `08e946f15`, independent-review
+  corrections `6194f8655` and docs-only register restoration `24f1b06` (tested
+  production tree identical to `6194f8655`; final head differs only in
+  `BUGS_FIXED.md`) add logical column-map validation, SQLite ordinary-rowid
+  table identity/column/declared-type inspection (rejecting views, virtual/
+  shadow/`WITHOUT ROWID`, generated/hidden columns and explicit physical rowid
+  aliases), cell storage-class validation, query-scoped document type/scale
+  cross-checks, actually-verified serve generation labels with reviewed
+  manifest/pin retention, additive verification metadata (`structure`, `rows`,
+  `content: not-checked`) on `inspect`/`result --summary`/`serve node-result`,
+  and Apple/Linux/Windows/CLI coverage (CLI suite **457 checks**). It corrects
+  `BUG-076`, `BUG-077` and `BUG-078` within receipt v1/v2 and documented
+  limits (`BUGS_FIXED.md`). Native UI error/printing paths were source-audited
+  only, not runtime-exercised (UI-095 remains open). `BUG-073`, `BUG-079`,
+  `BUG-080` and DESIGN-008/014 remain open.
 - **Platforms.** UIKit Designer/Viewer, AppKit Designer/Viewer, WPF Designer/Viewer
   through the shared engine and `serve`, and the Linux/Windows headless engine and CLI
   share the engine contracts. Platform-specific UI remains in each app target.
@@ -124,40 +141,53 @@ cancellation/test synchronization).
 
 ## Candidates for upcoming work
 
-- **R1.0B result-schema integrity (implementation candidate, not merged).**
-  Branch `fix/r10b-result-schema-integrity` at implementation commits
-  `8e02683c6` and `08e946f15`, plus independent-review correction commits
-  (documentation/evidence commits follow), adds shared logical column-map
-  validation, SQLite ordinary-rowid table identity/column/declared-type
-  inspection (`table_xinfo`/`table_list`; rejecting views, virtual/shadow/
-  `WITHOUT ROWID`, generated/hidden columns and explicit physical rowid
-  aliases), cell storage-class validation, query-scoped document schema
-  type/scale cross-checks (root and per-node declarations, including identical
-  source aliases in independent composition nodes), reviewed-manifest/pin
-  retention and actually-verified generation state in `serve`, and additive
-  verification metadata (`structure`, `rows`, `content: not-checked`) for
-  `inspect`, `result --summary` and `serve node-result`; it corrects
-  `BUG-076`, `BUG-077` and `BUG-078` within the current receipt format and the
-  documented unresolved-identifier/scale limits, and adds
-  Apple/Linux/Windows/CLI regression coverage (CLI suite now **457 checks**).
-  Native UI error/printing paths were source-audited only, not
-  runtime-exercised; UI-095 remains open. Receipt v3, content binding, legacy
-  policy and derived-layout identity remain open; review and CI approval
-  pending. Details and limitations are in
-  `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+- **R1.0C receipt v3 and verified-consumption architecture (design branch
+  `design/r10c-result-publication-integrity`, not merged; proposals not
+  approved).** The R1.0C design specification
+  `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` documents the
+  current lifecycle/finalization invariants, proposes a strict receipt v3 with
+  whole-file SHA-256 binding of finalized row databases and retained column
+  maps, a shared verified-reader contract and verification-state policy,
+  historical/legacy/unverified handling, derived-layout content identity
+  (BUG-080), the DESIGN-008/3E.3C boundary and the R1.0D/R1.0E/R1.1/3E.3C
+  roadmap. **Independent architecture review reconciliation revision 2**
+  (reviewed design HEAD `d1e107469a`) revises it with a separate identity/
+  ownership model (document revision, execution-defining definition, execution,
+  context, publication, content, layout, historical), private-by-default
+  execution storage and opaque local context binding, engine-owned verified-
+  result lifetime/connection contract (no pathname reopen inherits verified
+  status), receipt atomic durable commit authority with non-rolling-back
+  maintenance and digest/preparation outside the short publication lock,
+  corrected `publishedAt`/`executedAt` classification plus `metadataSha256`/
+  map-marker/node associations, immutable v3 receipts/no-restamp save/edit/
+  promotion policy, explicit states/availability and atomic-vs-streaming
+  delivery guarantees, three result categories with historical snapshot
+  requirements, per-consumed-entry layout identity including nodes, separate
+  version boundaries, parameter UX requirements and a D1–D6 sequence in which
+  required readers/consumption must safely consume v3 before writer activation
+  (no permanent dual-write). Four complete synthetic receipt examples plus
+  private schema/semantic experiments (60/60) and macOS/Linux/Windows identity
+  experiments were performed; original SHA benchmark evidence is preserved.
+  The repository change is documentation/register/continuity only; no
+  production source, test, persistent format, API, dependency, CI, skill or
+  `TODO.md` change. New follow-ups recorded: `BUG-081`, `BUG-082`, `BUG-083`,
+  `BUG-084`, `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`. Receipt v3,
+  verified-result ownership, private context, save/restamp, verification states/
+  delivery, legacy policy (D5), layout identity and error/machine contracts
+  remain owner decisions (DESIGN-014/017; design §11).
 - **Result-integrity sequence (intended, not authorization).** R1.0A SQLite
   read failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR
   #140; R1.0B schema validation and complete error propagation (`BUG-076`,
-  `BUG-077`, `BUG-078`) is an implementation candidate awaiting review; R1.0C
-  receipt v3 architecture and compatibility specification (`DESIGN-014`,
-  `DESIGN-015`); R1.0D publication content integrity implementation (`BUG-073`,
-  `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/performance
-  acceptance (`DEBT-016`, `DEBT-017`); then R1.1 independent numerical
-  verification, R1.2 relational and reporting correctness, R1.3 expanded fault
-  injection and recovery, and 3E.3C field-type and storage architecture. Each
-  stage needs its own assignment and owner approval; no implementation is
-  authorized by their listing here. Approved directions are in
-  `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+  `BUG-077`, `BUG-078`) merged in PR #141 at `bef96a590`; R1.0C receipt v3
+  architecture and compatibility specification (`DESIGN-014`, `DESIGN-015`) is
+  delivered as a design branch awaiting owner approval; R1.0D publication
+  content integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E
+  pinned verification and durability/performance acceptance (`DEBT-016`,
+  `DEBT-017`); then R1.1 independent numerical verification, R1.2 relational and
+  reporting correctness, R1.3 expanded fault injection and recovery, and 3E.3C
+  field-type and storage architecture. Each stage needs its own assignment and
+  owner approval; no implementation is authorized by their listing here.
+  Approved directions are in `docs/project/design/MAD_RESULT_INTEGRITY.md`.
 - **Capability coverage gaps.** `docs/project/registers/UI_COVERAGE.md` records
   native parity gaps such as iOS composition authoring (desktop macOS/Windows
   authoring is implemented), iOS classic-composition viewing/refresh, typed
@@ -190,14 +220,20 @@ These are evidenced candidates, not authorization to start them:
 
 ## Owner decisions needed
 
-- **Result integrity and verification (DESIGN-014, `MAD_RESULT_INTEGRITY.md`):**
-  decide receipt v3 fields/version compatibility, canonical row encoding and its
-  relation to DESIGN-008, verification timing/frequency and performance budgets
-  (including `MADSHA256` vs accelerated primitives), TOCTOU/immutability and
-  segment reuse, legacy/unverified surface policy and machine contracts,
-  derived-layout content identity, root-vs-node invalidation semantics and the
-  authenticity boundary. Approved D1/D3 directions are already recorded; exact
-  mechanisms are not.
+- **Result integrity and verification (DESIGN-014/017, `MAD_RESULT_INTEGRITY.md`,
+  R1.0C design revision 2 §11):** decide receipt v3 revision-2 schema (identity/
+  execution/context/metadata/associations) and whole-file SHA-256 binding,
+  accelerated SHA-256 backend/linkage stance (`MADSHA256` fallback),
+  verified-result ownership/platform adapters and private snapshot policy,
+  receipt commit authority/lock discipline/failure reporting, verification
+  states/delivery guarantees and performance budgets, private cache/context
+  binding and explicit sharing, save/edit/no-restamp/promotion compatibility
+  (`DESIGN-017`, `BUG-084`), legacy/unverified surface policy (D5), three
+  historical categories/snapshot requirements (DESIGN-016), per-consumed-entry
+  derived-layout content identity, field-version boundaries/parameter UX and
+  the D1–D6 activation sequence. R1.0C recommendations are recorded as
+  proposals only; approved D1/D3 directions are in `MAD_RESULT_INTEGRITY.md`;
+  exact mechanisms are not approved.
 - **Compatibility baseline (DESIGN-015):** decide when the storage and field-type
   architecture is stable enough to commit the supported containers, store
   revisions, receipt versions, logical field-type contracts, historical snapshot

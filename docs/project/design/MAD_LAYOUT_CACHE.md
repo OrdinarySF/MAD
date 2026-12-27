@@ -254,3 +254,36 @@ fresh-process xctest child is incompatible with ASan interceptor startup and is
 recorded as a harness limitation). TSan runs of the layout codec concurrency
 test (after making the test's worker context block-free) and the concurrent
 offline exports/page reads test passed with no race report.
+
+## R1.0C proposal: authoritative content identity (BUG-080, not implemented)
+
+The R1.0C architecture proposal
+([`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
+§9.1) records the design response to BUG-080. The implemented `V1` identity above
+is unchanged; the proposal is not approved and no code changed.
+
+- **Verified rows are the primary control.** Rendering, printing and export
+  would obtain rows through the shared verified-reader contract; a healthy
+  derived layout would never authorize consumption of unverified or corrupted
+  authoritative rows.
+- **Layout identity v2 (independent-review revision 2).** A new
+  `MAD-LAYOUT-DEPENDENCY-V2` digest would bind the **actual authoritative
+  result entries consumed by the layout, including non-root node entries**
+  (subreports/nested/composed nodes/formula/aggregate inputs), not only the
+  root render result. For each consumed entry it includes role/`queryIdentifier`,
+  generation UUID, receipt/generation content identity (for v3: row-file
+  SHA-256/byte length, retained-map SHA-256/byte length, storage/column contract
+  and capability/version tokens) and verification class (`content-verified`
+  vs `unbound`/session/historical for v1/v2/legacy); root-only content binding
+  must not authorize reuse of a layout whose inputs include changed/unverified
+  node entries. Existing definition/schema/platform/locale/geometry/render-node
+  inputs remain; old v1 identities are not reused and derived caches are
+  disposable. A layout built from unverified/historical/session rows records
+  `unbound` and never acquires verified status; if later rendered for a
+  verified result it is rebuilt with verified consumed-entry binding. The
+  proposal is not approved or implemented.
+- **Invalidation and recovery.** Identity/content/definition/schema changes,
+  failed or cancelled verification and damaged derived records discard only that
+  identity's derived namespace and rebuild once from verified rows; a second
+  failure returns the existing corruption error and preserves the destination.
+  Partial builds roll back and never commit `completed=1` from unverified rows.

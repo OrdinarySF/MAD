@@ -1,0 +1,532 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://everydayapps.com/schemas/mad-publication-receipt-v3-proposed-rev2.json",
+  "title": "MAD publication receipt version 3 (proposed independent-review revision 2)",
+  "description": "Proposed schema for the R1.0C independent-review reconciliation. Not approved and not implemented. Semantic constraints not expressible in JSON Schema (metadataSha256 canonicalization, file existence/names/hashes/lengths, map markers and associations, document/parameter/context binding, node completeness, timestamp ordering, capability support and sorting) remain normative in docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md and are exercised by the private semantic-validation prototype.",
+  "type": "object",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/unparameterizedRoot"
+    },
+    {
+      "$ref": "#/$defs/parameterizedRoot"
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "fileName": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/\\\\]+$"
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "type",
+        "encoding"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "encoding": {
+          "type": "string",
+          "enum": [
+            "number",
+            "decimal-string",
+            "boolean",
+            "base64",
+            "string"
+          ]
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 38
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rowFileSha256",
+        "rowFileBytes",
+        "columnMapSha256",
+        "columnMapBytes"
+      ],
+      "properties": {
+        "rowFileSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "rowFileBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "columnMapSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "columnMapBytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "resultEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "queryIdentifier",
+        "rowFile",
+        "columnMapFile",
+        "rowCount",
+        "columns",
+        "integrity"
+      ],
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "queryIdentifier": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "rowFile": {
+          "$ref": "#/$defs/fileName"
+        },
+        "columnMapFile": {
+          "$ref": "#/$defs/fileName"
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "integrity": {
+          "$ref": "#/$defs/integrity"
+        }
+      },
+      "if": {
+        "properties": {
+          "rowCount": {
+            "minimum": 1
+          }
+        },
+        "required": [
+          "rowCount"
+        ]
+      },
+      "then": {
+        "properties": {
+          "columns": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "nodeEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "queryIdentifier",
+        "rowFile",
+        "columnMapFile",
+        "rowCount",
+        "columns",
+        "integrity"
+      ],
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "queryIdentifier": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "rowFile": {
+          "$ref": "#/$defs/fileName"
+        },
+        "columnMapFile": {
+          "$ref": "#/$defs/fileName"
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "integrity": {
+          "$ref": "#/$defs/integrity"
+        }
+      },
+      "if": {
+        "properties": {
+          "rowCount": {
+            "minimum": 1
+          }
+        },
+        "required": [
+          "rowCount"
+        ]
+      },
+      "then": {
+        "properties": {
+          "columns": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "enum": [
+            "sqlite3",
+            "mysql",
+            "postgres",
+            "sqlserver",
+            "unknown"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "database": {
+          "type": "string"
+        },
+        "instance": {
+          "type": "string"
+        }
+      }
+    },
+    "rootBase": {
+      "type": "object",
+      "required": [
+        "version",
+        "publication",
+        "publicationId",
+        "generation",
+        "queryIdentifier",
+        "publishedAt",
+        "execution",
+        "documentRevisionSha256",
+        "executionDefinition",
+        "executionContext",
+        "rowStorage",
+        "requiredCapabilities",
+        "integrityAlgorithm",
+        "metadataSha256",
+        "sources",
+        "nodes",
+        "rowFile",
+        "columnMapFile",
+        "rowCount",
+        "columns",
+        "integrity"
+      ],
+      "properties": {
+        "version": {
+          "const": 3
+        },
+        "publication": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "const": "committed"
+            }
+          }
+        },
+        "publicationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "generation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "queryIdentifier": {
+          "const": "0"
+        },
+        "publishedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "execution": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "executedAt"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/uuid"
+            },
+            "executedAt": {
+              "$ref": "#/$defs/timestamp"
+            }
+          }
+        },
+        "documentRevisionSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "executionDefinition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scheme",
+            "digest"
+          ],
+          "properties": {
+            "scheme": {
+              "const": "MAD-EXECUTION-DEFINITION-V1"
+            },
+            "digest": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "parameter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "declarationDigest",
+            "valueFingerprint"
+          ],
+          "properties": {
+            "declarationDigest": {
+              "$ref": "#/$defs/sha256"
+            },
+            "valueFingerprint": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "scheme",
+                "algorithm",
+                "keyId",
+                "digest"
+              ],
+              "properties": {
+                "scheme": {
+                  "const": "MAD-PARAM-VALUES-V1"
+                },
+                "algorithm": {
+                  "const": "hmac-sha256"
+                },
+                "keyId": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "digest": {
+                  "$ref": "#/$defs/sha256"
+                }
+              }
+            }
+          }
+        },
+        "executionContext": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scheme",
+            "scope",
+            "keyId",
+            "binding"
+          ],
+          "properties": {
+            "scheme": {
+              "const": "MAD-EXECUTION-CONTEXT-V1"
+            },
+            "scope": {
+              "const": "user-local"
+            },
+            "keyId": {
+              "$ref": "#/$defs/sha256"
+            },
+            "binding": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "rowStorage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "version"
+          ],
+          "properties": {
+            "format": {
+              "const": "mad-sqlite-result"
+            },
+            "version": {
+              "const": 1
+            }
+          }
+        },
+        "requiredCapabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "content-integrity-sha-256"
+              }
+            },
+            {
+              "contains": {
+                "const": "execution-context-binding-v1"
+              }
+            },
+            {
+              "contains": {
+                "const": "execution-definition-digest-v1"
+              }
+            },
+            {
+              "contains": {
+                "const": "publication-associations-v1"
+              }
+            },
+            {
+              "contains": {
+                "const": "receipt-metadata-sha-256"
+              }
+            },
+            {
+              "contains": {
+                "const": "row-storage-mad-sqlite-result-v1"
+              }
+            }
+          ]
+        },
+        "integrityAlgorithm": {
+          "const": "sha-256"
+        },
+        "metadataSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "nodes": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/nodeEntry"
+          }
+        },
+        "rowFile": {
+          "$ref": "#/$defs/fileName"
+        },
+        "columnMapFile": {
+          "$ref": "#/$defs/fileName"
+        },
+        "rowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "integrity": {
+          "$ref": "#/$defs/integrity"
+        }
+      },
+      "if": {
+        "properties": {
+          "rowCount": {
+            "minimum": 1
+          }
+        },
+        "required": [
+          "rowCount"
+        ]
+      },
+      "then": {
+        "properties": {
+          "columns": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "unparameterizedRoot": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/rootBase"
+        },
+        {
+          "not": {
+            "required": [
+              "parameter"
+            ]
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "parameterizedRoot": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/rootBase"
+        },
+        {
+          "required": [
+            "parameter"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

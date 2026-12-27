@@ -88,9 +88,19 @@ gitignored local-only scratch; they are not in version control.
   fail-closed canonical binding contract (BUG-067).
 * [MAD_RESULT_INTEGRITY.md](design/MAD_RESULT_INTEGRITY.md) — owner-approved
   result-integrity directions (D1–D4), R1.0 finding traceability, R1.0A merge
-  record, R1.0B schema/verification implementation status (including
-  independent-review corrections), authoritative
-  metadata/validation matrix and pending verification decisions (DESIGN-014–016).
+  record, R1.0B merged schema/verification status (including independent-review
+  corrections), authoritative metadata/validation matrix and pending
+  verification decisions (DESIGN-014–016).
+* [MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md](design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md) —
+  R1.0C proposed receipt v3 specification (independent-review reconciliation
+  revision 2: identity/ownership model, private execution context, verified
+  result ownership/file identity, commit authority and lock discipline,
+  metadata integrity/associations, verification states and streaming delivery,
+  save/edit/promotion semantics, historical snapshot requirements (§8.4),
+  per-consumed-entry layout identity, field-type boundaries, parameter UX,
+  measurements and gated implementation sequence); proposals awaiting owner
+  approval, not implemented. Proposed schema in
+  [MAD_RECEIPT_V3_SCHEMA.json](design/MAD_RECEIPT_V3_SCHEMA.json).
 
 ## Build
 
