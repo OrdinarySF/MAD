@@ -1,0 +1,83 @@
+{
+  "columnMapFile": "f069027c-b600-434c-a6ab-191cf66934fe.mdcache",
+  "columns": [
+    {
+      "encoding": "number",
+      "key": "\"ledger0\".\"entry_id\"",
+      "type": "MADDataTypeInteger"
+    },
+    {
+      "encoding": "string",
+      "key": "\"ledger0\".\"region\"",
+      "type": "MADDataTypeString"
+    },
+    {
+      "encoding": "decimal-string",
+      "key": "\"ledger0\".\"amount\"",
+      "scale": 2,
+      "type": "MADDataTypeDecimal"
+    },
+    {
+      "encoding": "string",
+      "key": "\"ledger0\".\"note\"",
+      "type": "MADDataTypeString"
+    }
+  ],
+  "documentRevisionSha256": "228966e02436a3a39f2f3195ce2c03afe8e88e530cac8566d1312d42eb3e7510",
+  "execution": {
+    "executedAt": "2026-12-27T00:00:00Z",
+    "id": "1a718046-8bbe-4a58-b62b-2af56936a98b"
+  },
+  "executionContext": {
+    "binding": "ea8676c6b83f25903b9913795108fd035b5fb47a7785e74326b2e2d4d711fe02",
+    "keyId": "c9d5443161f6a9e5dbc8e646df8d0a1d26feef58da4b252fae889b7096ab2aca",
+    "scheme": "MAD-EXECUTION-CONTEXT-V1",
+    "scope": "user-local"
+  },
+  "executionDefinition": {
+    "digest": "3653994684b5ae9b1f27d11c0845b0473f8af11ed5dbc591d7dd59dbf1602c44",
+    "scheme": "MAD-EXECUTION-DEFINITION-V1"
+  },
+  "generation": "f069027c-b600-434c-a6ab-191cf66934fe",
+  "integrity": {
+    "columnMapBytes": 1022,
+    "columnMapSha256": "9cfa066a606799dfd46407a7e4f5550b5f407bcca09d8178325d9ccd6dc04cac",
+    "rowFileBytes": 16384,
+    "rowFileSha256": "cf6673f753443683d78df285af0e08423929067f8ef33d027ad5b2eb01d384fa"
+  },
+  "integrityAlgorithm": "sha-256",
+  "metadataSha256": "c8bc706ba791781e9bfa1396e68c34b52576fff011bda6a5a27f20b0ebfff99e",
+  "nodes": {},
+  "publication": {
+    "state": "committed"
+  },
+  "publicationId": "198b4209-43d6-4df7-ae23-8785af19469d",
+  "publishedAt": "2026-12-27T00:05:00Z",
+  "queryIdentifier": "0",
+  "requiredCapabilities": [
+    "content-integrity-sha-256",
+    "execution-context-binding-v1",
+    "execution-definition-digest-v1",
+    "publication-associations-v1",
+    "receipt-metadata-sha-256",
+    "row-storage-mad-sqlite-result-v1"
+  ],
+  "rowCount": 12,
+  "rowFile": "f069027c-b600-434c-a6ab-191cf66934fe.maddb",
+  "rowStorage": {
+    "format": "mad-sqlite-result",
+    "version": 1
+  },
+  "sources": [
+    {
+      "driver": "sqlite3",
+      "identity": {
+        "algorithm": "hmac-sha256",
+        "digest": "5e3e367ce35c42db6f7c358ac5698ca3885eb43c9ce3b90d665d1d5b1fbfdac4",
+        "keyId": "c9d5443161f6a9e5dbc8e646df8d0a1d26feef58da4b252fae889b7096ab2aca",
+        "scheme": "MAD-SOURCE-IDENTITY-V1"
+      }
+    }
+  ],
+  "version": 3
+}

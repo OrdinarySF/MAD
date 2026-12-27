@@ -40,6 +40,7 @@ Read applicable nested `AGENTS.md` files and referenced design contracts before 
 ## Engineering priorities
 
 - Correctness, data integrity, security, maintainability and predictable behavior take priority over convenience, historical choices and short-term speed. Never knowingly return incorrect report results; reject unsupported operations, unrepresentable values and ambiguous semantics with actionable errors. Never silently approximate, truncate, substitute, discard or reinterpret data in ways that change meaning.
+- Optional diagnostic output must never determine whether a required internal state transition occurs. Record required state changes unconditionally (for example, a sticky failure when `error:NULL` is passed); write diagnostics only when the caller supplied an output slot. The PR #143 correction to `MADStreamingSHA256` (`db20b959d`) is the concrete historical example: terminal failures were previously recorded only inside `if (error != NULL)`.
 - Preserve SQL NULL semantics, numeric precision, source types, date/time semantics, field identity and required output ordering. Document representation limits and rounding policies.
 - Success means the documented effects completed; failure after a committed effect must accurately disclose the committed state. Validate requests before credential acquisition, database connections, document modification, result publication or artifact creation whenever possible.
 
@@ -59,6 +60,12 @@ Read applicable nested `AGENTS.md` files and referenced design contracts before 
 - Non-interactive operation must work without a terminal, GUI, interactive shell, MCP server or optional package. Optional interfaces remain optional; do not impair minimal/unattended installations. None of these policies waive the approval gate.
 
 - Preserve four extension boundaries when working on them. Drivers acquire typed data, exporters write representations, report elements present individual content, and result views present a selected result. Reuse existing contracts. Keep provider, format and element specifics out of common row and pagination loops. A new presentation must respect reviewed result identity and mobile resource limits.
+
+## Architecture decisions and compatibility review
+
+Consequential architectural decisions and their rationale are preserved as Architecture Decision Records under `docs/project/decisions/` (see its `README.md` and template). `DESIGN_ISSUES.md` continues to track unresolved decisions, and the detailed design documents remain authoritative for exact technical contracts.
+
+For work touching persistent formats, serialization, numerical meaning, publication, execution identity, historical interpretation or public machine contracts, perform the lightweight compatibility-sensitive review in `mad-engineering-review`: establish whether existing documents or results can change meaning, whether supported platforms can interpret identical bytes differently, whether older/newer readers can silently produce incorrect results, what permanent independent test protects the decision, and whether format versioning, capability negotiation or a superseding ADR is required. Do not require an ADR for routine bug fixes or ordinary implementation details.
 
 ## UI capability coverage
 

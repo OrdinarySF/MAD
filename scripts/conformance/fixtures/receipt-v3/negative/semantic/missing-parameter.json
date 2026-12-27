@@ -1,0 +1,73 @@
+{
+  "columnMapFile": "7e1f51ab-8bb2-4dea-a0fb-b5706540bb99.mdcache",
+  "columns": [
+    {
+      "encoding": "number",
+      "key": "\"ledger0\".\"entry_id\"",
+      "type": "MADDataTypeInteger"
+    },
+    {
+      "encoding": "decimal-string",
+      "key": "\"ledger0\".\"amount\"",
+      "scale": 2,
+      "type": "MADDataTypeDecimal"
+    }
+  ],
+  "documentRevisionSha256": "25feade55be41da40480039a573ae2b61d24afcc93fab6a3470913bee634803b",
+  "execution": {
+    "executedAt": "2026-12-27T00:01:00Z",
+    "id": "1d1f4068-0ed4-422c-b474-1c6637ce237b"
+  },
+  "executionContext": {
+    "binding": "28450da9a45e30bcc2e5841ad6686575cc9ba4175436fc669f88864b02a68b77",
+    "keyId": "d653473f4d472de634c335f9a7c607d2c12808133f6198e1483627d827b98fb2",
+    "scheme": "MAD-EXECUTION-CONTEXT-V1",
+    "scope": "user-local"
+  },
+  "executionDefinition": {
+    "digest": "c6369d03dc1e0a314c068cc1536c03020aed9cf2280ce982d2e490ee8ca05f9b",
+    "scheme": "MAD-EXECUTION-DEFINITION-V1"
+  },
+  "generation": "7e1f51ab-8bb2-4dea-a0fb-b5706540bb99",
+  "integrity": {
+    "columnMapBytes": 865,
+    "columnMapSha256": "f6b3b9f3dd41152a9033d007efcecf03806e71637482e65bccecbdaefed339f9",
+    "rowFileBytes": 16384,
+    "rowFileSha256": "e68f447eefcc15ef99f0ab81dd3dcfbfc6dbde7dd5e40087e76c78c42b16da73"
+  },
+  "integrityAlgorithm": "sha-256",
+  "metadataSha256": "d56cce1e108a8e7fca533c6e13b0fdb654dcedd1e9630ffa9ae71bdbb6ce5528",
+  "nodes": {},
+  "publication": {
+    "state": "committed"
+  },
+  "publicationId": "3434edbc-7473-403f-b700-fe135ceaf861",
+  "publishedAt": "2026-12-27T00:06:00Z",
+  "queryIdentifier": "0",
+  "requiredCapabilities": [
+    "content-integrity-sha-256",
+    "execution-context-binding-v1",
+    "execution-definition-digest-v1",
+    "publication-associations-v1",
+    "receipt-metadata-sha-256",
+    "row-storage-mad-sqlite-result-v1"
+  ],
+  "rowCount": 5,
+  "rowFile": "7e1f51ab-8bb2-4dea-a0fb-b5706540bb99.maddb",
+  "rowStorage": {
+    "format": "mad-sqlite-result",
+    "version": 1
+  },
+  "sources": [
+    {
+      "driver": "sqlite3",
+      "identity": {
+        "algorithm": "hmac-sha256",
+        "digest": "b192b720de9ae69ae95c5921cecce5a269ace45d4910f76f27bdd434a31ce7c1",
+        "keyId": "d653473f4d472de634c335f9a7c607d2c12808133f6198e1483627d827b98fb2",
+        "scheme": "MAD-SOURCE-IDENTITY-V1"
+      }
+    }
+  ],
+  "version": 3
+}

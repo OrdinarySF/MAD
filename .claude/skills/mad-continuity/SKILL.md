@@ -31,7 +31,9 @@ At the end of substantial work, compare the change with the current snapshot:
    locations or platform entry points move.
 5. Record detailed findings or decisions in the appropriate register with
    `mad-engineering-review`. Link entries instead of copying detail. Keep `TASKS.md`
-   as the approved queue; never edit `TODO.md`.
+   as the approved queue; never edit `TODO.md`. Consequential accepted architectural
+   decisions are preserved as ADRs in `docs/project/decisions/`; update the ADR index only
+   when a decision is accepted or superseded.
 6. Update [UI_COVERAGE.md](../../../docs/project/registers/UI_COVERAGE.md) with
    `mad-ui-coverage` when a capability, platform workflow, save/reopen contract or
    parity claim changes; record additions, updates, confirmations or an intentional

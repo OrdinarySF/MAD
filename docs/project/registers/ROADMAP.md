@@ -108,8 +108,7 @@ and `TODO.md` is never edited by agents.
   safe v3 consumption (no permanent dual-write). All proposals await owner
   approval; no production change or implementation is authorized by this
   record. New follow-ups: `BUG-081`, `BUG-082`, `BUG-083`, `BUG-084`,
-  `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`. **Revision 3 (R1.0D1 branch
-  `feat/r10d1-streaming-sha256`, not merged; proposal only)** records the
+  `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`. **Revision 3 (merged in PR #143 at `34c35e383`; proposal only)** records the
   approved Engineering Director clarifications: deterministic canonical JSON/
   `metadataSha256` and single-LF receipt bytes, opaque
   `MAD-SOURCE-IDENTITY-V1` source identities with no raw endpoints,
@@ -138,9 +137,11 @@ and `TODO.md` is never edited by agents.
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
   `BUG-078`) merged in PR #141; R1.0C receipt v3 architecture and compatibility
   specification (`DESIGN-014`, `DESIGN-015`, `DESIGN-017`) merged in PR #142 at
-  `f5aebeb0b` (revision 3 clarifications on `feat/r10d1-streaming-sha256`, not
-  merged; proposal awaiting owner approval); R1.0D1 streaming SHA-256 component
-  in review on that branch; R1.0D publication content
+  `f5aebeb0b` (revision 3 clarifications merged in PR #143 at `34c35e383`;
+  proposal awaiting owner approval); R1.0D1 streaming SHA-256 component merged
+  in PR #143; R1.0D1.5 Architecture Decision Records and independent receipt
+  conformance fixtures/checker in review on `feat/r10d15-adr-conformance-fixtures`
+  (not merged; documentation/fixture-only); R1.0D publication content
   integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`, `BUG-083`,
   `BUG-084`) with the D1 digest component independent and required readers/
   verified consumption before gated v3 writer activation (no permanent

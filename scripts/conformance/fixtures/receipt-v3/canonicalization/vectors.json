@@ -1,0 +1,465 @@
+{
+  "description": "Generic canonicalization vectors separated from complete receipt fixtures. Each input is parsed fresh; positive vectors fix canonical UTF-8 bytes as base64 plus length and SHA-256. Negative vectors name whether JSON lexical validation or the v3 canonical value rules reject the input.",
+  "domainSeparatorHex": "4d41442d524543454950542d4d455441444154412d56330a",
+  "domainSeparatorUtf8": "MAD-RECEIPT-METADATA-V3\n",
+  "numberRange": {
+    "max": 9007199254740991,
+    "min": -9007199254740991
+  },
+  "receiptFileFraming": {
+    "description": "Canonical serialized receipt file bytes are canonical JSON of the complete receipt plus exactly one trailing LF, UTF-8 without BOM, no other trailing whitespace. These negative vectors exercise the recorded-byte framing rule; strict-reader canonical-byte enforcement remains an optional policy.",
+    "vectors": [
+      {
+        "description": "Canonical receipt file bytes missing the required single trailing LF.",
+        "expectedCanonicalReceiptFile": false,
+        "id": "receipt-file-missing-trailing-lf",
+        "inputFile": "canonicalization/inputs/receipt-file-missing-trailing-lf.bin",
+        "reason": "missing_trailing_lf"
+      },
+      {
+        "description": "Canonical receipt file bytes with two trailing LFs.",
+        "expectedCanonicalReceiptFile": false,
+        "id": "receipt-file-extra-trailing-lf",
+        "inputFile": "canonicalization/inputs/receipt-file-extra-trailing-lf.bin",
+        "reason": "extra_trailing_lf"
+      },
+      {
+        "description": "Canonical receipt file bytes ending CRLF instead of a single LF.",
+        "expectedCanonicalReceiptFile": false,
+        "id": "receipt-file-crlf-ending",
+        "inputFile": "canonicalization/inputs/receipt-file-crlf-ending.bin",
+        "reason": "crlf_ending"
+      },
+      {
+        "description": "Canonical receipt file bytes prefixed by UTF-8 BOM.",
+        "expectedCanonicalReceiptFile": false,
+        "id": "receipt-file-leading-bom",
+        "inputFile": "canonicalization/inputs/receipt-file-leading-bom.bin",
+        "reason": "bom"
+      }
+    ]
+  },
+  "vectors": [
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyIiOiJlbXB0eS1rZXkiLCJhIjpbe30sW10sIiJdfQ==",
+      "canonicalLength": 31,
+      "canonicalSha256": "58f8520a82bbe39b821de430f11b197bbe69dde603cdfde3c7d63daeb8353d05",
+      "description": "Empty string value, empty string object key, empty object and empty array are preserved; object keys sort by code point.",
+      "id": "empty-string-and-containers",
+      "inputFiles": [
+        "canonicalization/inputs/empty-string-and-containers.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJzIjoicXVvdGUgXCIgYmFja3NsYXNoIFxcIHNvbGlkdXMgLyBzbGFzaCAvIn0=",
+      "canonicalLength": 47,
+      "canonicalSha256": "4a8b70e18ffc9e163cf35eba32d7f624d1030c9ca7e593028ec73024636d8593",
+      "description": "Quote and backslash are escaped; solidus is emitted literally even when input escaped it.",
+      "id": "escaped-quote-backslash-solidus",
+      "inputFiles": [
+        "canonicalization/inputs/escaped-quote-backslash-solidus.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJjdGwiOiJjdGw6XHUwMDAwXHUwMDAxXGJcdFxuXHUwMDBiXGZcclx1MDAxZn8vIiwibmwiOiJhXFxuYiJ9",
+      "canonicalLength": 63,
+      "canonicalSha256": "aa692c9e61716b0eb39a661014ffdd9e65b1839b054f5a3d7c686a9a82ae664c",
+      "description": "Control characters use short escapes where defined and lowercase \\u00xx otherwise; U+007F and slash are literal; newline handling is exact.",
+      "id": "control-characters",
+      "inputFiles": [
+        "canonicalization/inputs/control-characters.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJjYWbDqSI6IuaXpeacrCIsInoiOiLigqwiLCLDvGJlciI6IsOEw5bDnCJ9",
+      "canonicalLength": 45,
+      "canonicalSha256": "921ac3e9e781d64e6a0e27993812327c5fb412066bed52bc9ca66016d79add50",
+      "description": "Non-ASCII scalar values are emitted literally as UTF-8; non-ASCII input escapes are decoded and not re-escaped.",
+      "id": "non-ascii-utf8-literal",
+      "inputFiles": [
+        "canonicalization/inputs/non-ascii-utf8-literal.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJlbW9qaSI6IvCfmIAiLCJsaXRlcmFsIjoi8J+YgPCQkLciLCJtYXRoIjoi8JCQtyJ9",
+      "canonicalLength": 51,
+      "canonicalSha256": "2074cba7ddeb546a9ace1e40a37a08919e1b566718413c7f15e2ddd249a9c17f",
+      "description": "Supplementary Unicode scalars decode from surrogate-pair escapes and are emitted literally as UTF-8.",
+      "id": "supplementary-unicode",
+      "inputFiles": [
+        "canonicalization/inputs/supplementary-unicode.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyLugIAiOjIsIu+/vyI6Mywi8JCAgCI6MX0=",
+      "canonicalLength": 26,
+      "canonicalSha256": "e9eee9a26ac1a4324f0c9c38ac6bcf37a8ce7b55de6a3dee5f23c1f192882216",
+      "description": "Object keys sort by Unicode scalar/code-point order, not UTF-16 code-unit order: U+E000 and U+FFFF precede U+10000 even though U+10000 has the lowest UTF-16 lead unit.",
+      "id": "unicode-scalar-order-versus-utf16",
+      "inputFiles": [
+        "canonicalization/inputs/unicode-scalar-order-versus-utf16.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJlzIEiOjIsInZhbHVlcyI6WyLDqSIsImXMgSJdLCLDqSI6MX0=",
+      "canonicalLength": 38,
+      "canonicalSha256": "ed5bef1f865a13e9f7b5ecd52f6705e29aee0772831ff3469117fc9b3155857f",
+      "description": "Composed and decomposed spellings remain distinct strings and keys; no Unicode normalization is applied; code-point order places \"e\" + U+0301 before U+00E9.",
+      "id": "composed-decomposed-distinct",
+      "inputFiles": [
+        "canonicalization/inputs/composed-decomposed-distinct.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJhIjp7ImFyciI6WzIsMSx7IngiOi0xLCJ5IjowfV0sImMiOnsiYSI6MSwiYiI6Mn19LCJiIjpbMyx7ImEiOlswLC0xXSwieiI6MX1dfQ==",
+      "canonicalLength": 79,
+      "canonicalSha256": "7629057f4e5b97e282a7bf2bb013afee1538204c6227cd35bf6268eaa229244a",
+      "description": "Nested object keys sort at every level and array order is preserved.",
+      "id": "nested-objects-arrays",
+      "inputFiles": [
+        "canonicalization/inputs/nested-objects-arrays.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJhIjp7IngiOjEsInkiOlszLDFdfSwiYiI6Mn0=",
+      "canonicalLength": 29,
+      "canonicalSha256": "96c90561fa64a5a24b4c6495ad13d34d1ebaab22ec8267d654ceeafa1a3d6f90",
+      "description": "Different permitted whitespace and key ordering produce identical canonical bytes.",
+      "id": "whitespace-and-key-reordering",
+      "inputFiles": [
+        "canonicalization/inputs/whitespace-and-key-reordering-a.json",
+        "canonicalization/inputs/whitespace-and-key-reordering-b.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": true,
+      "canonicalBytesBase64": "eyJtYXgiOjkwMDcxOTkyNTQ3NDA5OTEsIm1pbiI6LTkwMDcxOTkyNTQ3NDA5OTEsIm5lZyI6LTEsIm9uZSI6MSwiemVybyI6MH0=",
+      "canonicalLength": 74,
+      "canonicalSha256": "c99a2fd8308c93e815daf2d8393b241a2fe90ca6516b223c2a1aa2ccbfd76a25",
+      "description": "Both IEEE-754 exact JSON-safe integer boundaries and negative/zero forms are emitted canonically.",
+      "id": "integer-boundaries",
+      "inputFiles": [
+        "canonicalization/inputs/integer-boundaries.json"
+      ],
+      "jsonLexical": true
+    },
+    {
+      "canonical": false,
+      "description": "Duplicate object key at top level is rejected by strict parsing.",
+      "id": "duplicate-top-level-key",
+      "inputFiles": [
+        "canonicalization/inputs/duplicate-top-level-key.json"
+      ],
+      "jsonLexical": false,
+      "reason": "duplicate_key"
+    },
+    {
+      "canonical": false,
+      "description": "Duplicate object key nested inside another object is rejected.",
+      "id": "duplicate-nested-key",
+      "inputFiles": [
+        "canonicalization/inputs/duplicate-nested-key.json"
+      ],
+      "jsonLexical": false,
+      "reason": "duplicate_key"
+    },
+    {
+      "canonical": false,
+      "description": "Keys with identical decoded scalar sequences (\"a\" and \"\\u0061\") are duplicates and rejected.",
+      "id": "duplicate-escaped-equivalent-key",
+      "inputFiles": [
+        "canonicalization/inputs/duplicate-escaped-equivalent-key.json"
+      ],
+      "jsonLexical": false,
+      "reason": "duplicate_key"
+    },
+    {
+      "canonical": false,
+      "description": "Overlong UTF-8 encoding C0 AF is not valid UTF-8.",
+      "id": "invalid-utf8-overlong",
+      "inputFiles": [
+        "canonicalization/inputs/invalid-utf8-overlong.bin"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_utf8"
+    },
+    {
+      "canonical": false,
+      "description": "A lone UTF-8 continuation byte is not valid UTF-8.",
+      "id": "invalid-utf8-lone-continuation",
+      "inputFiles": [
+        "canonicalization/inputs/invalid-utf8-lone-continuation.bin"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_utf8"
+    },
+    {
+      "canonical": false,
+      "description": "UTF-8 bytes encoding a surrogate code point (ED A0 80) are invalid Unicode scalar data.",
+      "id": "invalid-utf8-encoded-surrogate",
+      "inputFiles": [
+        "canonicalization/inputs/invalid-utf8-encoded-surrogate.bin"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_utf8"
+    },
+    {
+      "canonical": false,
+      "description": "Truncated multi-byte UTF-8 sequence is invalid.",
+      "id": "invalid-utf8-truncated",
+      "inputFiles": [
+        "canonicalization/inputs/invalid-utf8-truncated.bin"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_utf8"
+    },
+    {
+      "canonical": false,
+      "description": "Escaped unpaired high surrogate is not a valid Unicode scalar value.",
+      "id": "unpaired-high-surrogate",
+      "inputFiles": [
+        "canonicalization/inputs/unpaired-high-surrogate.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_unicode"
+    },
+    {
+      "canonical": false,
+      "description": "Escaped unpaired low surrogate is not a valid Unicode scalar value.",
+      "id": "unpaired-low-surrogate",
+      "inputFiles": [
+        "canonicalization/inputs/unpaired-low-surrogate.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_unicode"
+    },
+    {
+      "canonical": false,
+      "description": "Escaped high surrogate followed by a non-low-surrogate escape is invalid.",
+      "id": "high-surrogate-not-followed-by-low",
+      "inputFiles": [
+        "canonicalization/inputs/high-surrogate-not-followed-by-low.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_unicode"
+    },
+    {
+      "canonical": false,
+      "description": "Unknown JSON string escape \\x is rejected.",
+      "id": "invalid-string-escape",
+      "inputFiles": [
+        "canonicalization/inputs/invalid-string-escape.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "Unescaped newline inside a JSON string is rejected.",
+      "id": "raw-control-character-in-string",
+      "inputFiles": [
+        "canonicalization/inputs/raw-control-character-in-string.bin"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "Trailing non-whitespace content after the JSON value is rejected.",
+      "id": "trailing-content",
+      "inputFiles": [
+        "canonicalization/inputs/trailing-content.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "Leading zero in a JSON number is invalid.",
+      "id": "leading-zero-number",
+      "inputFiles": [
+        "canonicalization/inputs/leading-zero-number.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "A leading plus sign is invalid in JSON numbers.",
+      "id": "plus-sign-number",
+      "inputFiles": [
+        "canonicalization/inputs/plus-sign-number.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "A leading zero after minus is invalid in JSON numbers.",
+      "id": "negative-leading-zero",
+      "inputFiles": [
+        "canonicalization/inputs/negative-leading-zero.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "A fraction with no digits is invalid JSON.",
+      "id": "fraction-missing-digits",
+      "inputFiles": [
+        "canonicalization/inputs/fraction-missing-digits.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "An exponent with no digits is invalid JSON.",
+      "id": "exponent-missing-digits",
+      "inputFiles": [
+        "canonicalization/inputs/exponent-missing-digits.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "UTF-8 BOM is forbidden for canonical receipt JSON and rejected by the strict parser.",
+      "id": "bom-prefixed",
+      "inputFiles": [
+        "canonicalization/inputs/bom-prefixed.bin"
+      ],
+      "jsonLexical": false,
+      "reason": "bom"
+    },
+    {
+      "canonical": false,
+      "description": "NaN is not a JSON number token.",
+      "id": "non-finite-number-token",
+      "inputFiles": [
+        "canonicalization/inputs/non-finite-number-token.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "Unterminated string is invalid JSON.",
+      "id": "unterminated-string",
+      "inputFiles": [
+        "canonicalization/inputs/unterminated-string.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "Trailing comma is invalid JSON.",
+      "id": "trailing-comma",
+      "inputFiles": [
+        "canonicalization/inputs/trailing-comma.json"
+      ],
+      "jsonLexical": false,
+      "reason": "invalid_json"
+    },
+    {
+      "canonical": false,
+      "description": "Fractional number tokens are rejected for v3 receipt metadata; integral JSON numbers only.",
+      "id": "fraction-number",
+      "inputFiles": [
+        "canonicalization/inputs/fraction-number.json"
+      ],
+      "jsonLexical": true,
+      "reason": "number_not_canonical"
+    },
+    {
+      "canonical": false,
+      "description": "Exponent number tokens are rejected; integral JSON numbers only.",
+      "id": "exponent-number",
+      "inputFiles": [
+        "canonicalization/inputs/exponent-number.json"
+      ],
+      "jsonLexical": true,
+      "reason": "number_not_canonical"
+    },
+    {
+      "canonical": false,
+      "description": "Negative zero is not the canonical integer form.",
+      "id": "negative-zero",
+      "inputFiles": [
+        "canonicalization/inputs/negative-zero.json"
+      ],
+      "jsonLexical": true,
+      "reason": "number_not_canonical"
+    },
+    {
+      "canonical": false,
+      "description": "Negative zero with fraction is neither canonical integer nor permitted.",
+      "id": "negative-zero-fraction",
+      "inputFiles": [
+        "canonicalization/inputs/negative-zero-fraction.json"
+      ],
+      "jsonLexical": true,
+      "reason": "number_not_canonical"
+    },
+    {
+      "canonical": false,
+      "description": "2^53 exceeds the exact IEEE-754 JSON-safe integer range.",
+      "id": "positive-out-of-range",
+      "inputFiles": [
+        "canonicalization/inputs/positive-out-of-range.json"
+      ],
+      "jsonLexical": true,
+      "reason": "number_out_of_range"
+    },
+    {
+      "canonical": false,
+      "description": "-(2^53) exceeds the exact IEEE-754 JSON-safe integer range.",
+      "id": "negative-out-of-range",
+      "inputFiles": [
+        "canonicalization/inputs/negative-out-of-range.json"
+      ],
+      "jsonLexical": true,
+      "reason": "number_out_of_range"
+    },
+    {
+      "canonical": false,
+      "description": "Booleans are JSON-lexical but v3 receipts contain no booleans.",
+      "id": "boolean-value",
+      "inputFiles": [
+        "canonicalization/inputs/boolean-value.json"
+      ],
+      "jsonLexical": true,
+      "reason": "unsupported_value_type"
+    },
+    {
+      "canonical": false,
+      "description": "Null is JSON-lexical but v3 receipts contain no nulls.",
+      "id": "null-value",
+      "inputFiles": [
+        "canonicalization/inputs/null-value.json"
+      ],
+      "jsonLexical": true,
+      "reason": "unsupported_value_type"
+    }
+  ]
+}

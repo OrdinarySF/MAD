@@ -26,6 +26,12 @@ error for a lookup that found nothing trains callers to ignore the error paramet
 - The out-parameter is write-only on failure. Never read `*error` as an input; never leave a
   stale value from the caller.
 - The return value, not the error pointer, decides success.
+- Optional diagnostic output must never determine whether a required internal state
+  transition occurs. Record a terminal failure or cleanup state unconditionally; an
+  `error:NULL` caller suppresses only the diagnostic write, not the state change. Historical
+  example: PR #143 (`db20b959d`) corrected `MADStreamingSHA256` because terminal failures were
+  recorded only inside `if (error != NULL)`, letting `error:NULL` streams skip the sticky
+  failure state. A future bounded review of this pattern is recorded as `DEBT-021`.
 - Keep the Cocoa shape (`-…error:`) so Swift imports the method as `throws`.
 
 ### 1.2 Nullability

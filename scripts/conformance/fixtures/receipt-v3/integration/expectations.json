@@ -1,0 +1,62 @@
+{
+  "description": "Expectations that require future R1.0D2-D4 production reader/verified-consumption integration. The reference checker validates the fixed byte/digest data and digest-comparison expectations only; it does not build or exercise a production receipt reader, writer or SQLite consumption path.",
+  "pendingEnforcement": "Production implementation, fault-injection and cross-platform runtime coverage remain pending R1.0D2-D4; no runtime coverage of unimplemented behavior is claimed.",
+  "scenarios": [
+    {
+      "bytes": {
+        "digestsDiffer": true,
+        "originalBase64": "TUFELVNZTlRIRVRJQy1ST1ctUEFZTE9BRCBhbW91bnQ9MTI1MC4wMAo=",
+        "originalLength": 41,
+        "originalSha256": "bc625847883883351fbd747aef535c54d6c8624f031bf47b423bc0fe0123d1b5",
+        "sameLength": true,
+        "substitutedBase64": "TUFELVNZTlRIRVRJQy1ST1ctUEFZTE9BRCBhbW91bnQ9MTM1MC4wMAo=",
+        "substitutedLength": 41,
+        "substitutedSha256": "98f3786ad085a08465d52e2426dbccc8af118633ac3bbf10aa41cbeb8aa4c57d"
+      },
+      "description": "Same-length row-file byte substitution (synthetic payload simulating a same-count value change) must be rejected at the content-verification layer when actual row bytes are compared with receipt integrity.rowFileSha256/rowFileBytes.",
+      "expect": {
+        "contentMatchesReceiptIntegrity": false,
+        "outcomeCategory": "content_digest_mismatch",
+        "requiresVerifiedResultConsumptionPath": true
+      },
+      "id": "same-count-row-substitution",
+      "layer": "future_integration_content_verification",
+      "receiptExample": "ordinary",
+      "receiptField": "integrity.rowFileSha256"
+    },
+    {
+      "bytes": {
+        "digestsDiffer": true,
+        "originalBase64": "TUFELVNZTlRIRVRJQy1NQVAtUEFZTE9BRCBnZW5lcmF0aW9uPTNjYWQwMmM0LTNlOTEtNDQ0ZS04MzMzLWE0Zjg5NTEyZWUwYSBtYXJrZXI9MTIK",
+        "originalLength": 84,
+        "originalSha256": "c38b4683bf72a5a8ba8fca8662344617ad468acf6be9b6e0ba0847f1725bc856",
+        "sameLength": true,
+        "substitutedBase64": "TUFELVNZTlRIRVRJQy1NQVAtUEFZTE9BRCBnZW5lcmF0aW9uPTAwYjczNTJmLWRmOGEtNGI2MS05NjQ0LWYyMmVlOWQyYmNiYyBtYXJrZXI9MTMK",
+        "substitutedLength": 84,
+        "substitutedSha256": "a7cff5fc3a6c6ce8494fbeccb94cfdcdf54a140c6bdb3d039fff99e8c378515b"
+      },
+      "description": "Same-length retained-map byte substitution (synthetic map payload with different generation/queryIdentifier marker) must be rejected by map digest/marker association checks; the semantic-retained-map-substitution case also fixes the receipt-association expectation.",
+      "expect": {
+        "contentMatchesReceiptIntegrity": false,
+        "outcomeCategory": "content_digest_mismatch",
+        "relatedSemanticCase": "semantic-retained-map-substitution",
+        "requiresVerifiedResultConsumptionPath": true
+      },
+      "id": "retained-map-substitution",
+      "layer": "future_integration_content_verification",
+      "receiptExample": "composed",
+      "receiptField": "nodes.\"13\".integrity.columnMapSha256"
+    },
+    {
+      "description": "A coherent rewrite of data, maps, markers and receipt with recomputed metadataSha256 is outside the accidental-integrity guarantee; no authenticity or malicious-replacement resistance is claimed.",
+      "expect": {
+        "accidentalGuaranteeCovers": false,
+        "authenticityClaimed": false,
+        "disclosureRequired": true
+      },
+      "id": "coherent-rewrite-boundary",
+      "layer": "future_integration_boundary_disclosure",
+      "receiptExample": "composed"
+    }
+  ]
+}

@@ -2,7 +2,10 @@
 
 A short map of MAD's architecture and ownership boundaries. `AGENTS.md` is the
 authoritative policy; `mad-architecture` and `mad-docs` carry the detailed workflow.
-Verify current source before relying on implementation details.
+Consequential architectural decisions and their rationale are preserved as
+[Architecture Decision Records](decisions/README.md); design documents remain
+authoritative for exact contracts. Verify current source before relying on
+implementation details.
 
 ## Product and platforms
 
