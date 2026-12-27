@@ -28,7 +28,6 @@
 #include <string.h>
 
 #if defined(_WIN32)
-#include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 #include <bcrypt.h>
@@ -94,28 +93,44 @@ static NSError *MADStreamingSHA256AlreadyFinalizedError(void) {
 }
 
 /// Reads up to `length` bytes (at most 1 MiB) from the caller-owned descriptor.
-/// Returns the byte count (0 at EOF) or -1 on failure/cancellation; EINTR is
-/// retried unless the cancellation block asks to stop.
+/// Returns the byte count (0 at EOF) or -1 on failure/cancellation.  On POSIX
+/// EINTR is retried unless the cancellation block asks to stop.  On Windows
+/// the raw underlying OS handle is read with ReadFile(); CRT text/wide
+/// translation modes are ignored and never modified, and broken-pipe/handle-EOF
+/// status values are reported as EOF.
 static int MADStreamingSHA256ReadDescriptor(int descriptor,
 											uint8_t *buffer,
 											size_t length,
-											int *systemError,
+											long long *systemError,
 											BOOL *cancelled,
 											BOOL (^ _Nullable cancellation)(void)) {
-	for (;;) {
 #if defined(_WIN32)
-		int result = _read(descriptor, buffer, (unsigned int)length);
-		if (result >= 0) {
-			return result;
-		}
+	(void)cancellation;
+	intptr_t rawHandle = _get_osfhandle(descriptor);
+	if (rawHandle == (intptr_t)-1) {
 		int errorCode = errno;
+		*systemError = errorCode != 0 ? (long long)errorCode : (long long)ERROR_INVALID_HANDLE;
+		return -1;
+	}
+	DWORD bytesRead = 0;
+	SetLastError(0);
+	BOOL readOK = ReadFile((HANDLE)rawHandle, buffer, (DWORD)length, &bytesRead, NULL);
+	if (readOK) {
+		return (int)bytesRead;	// length <= 1 MiB
+	}
+	DWORD winError = GetLastError();
+	if (winError == ERROR_BROKEN_PIPE || winError == ERROR_HANDLE_EOF) {
+		return 0;
+	}
+	*systemError = (long long)winError;
+	return -1;
 #else
+	for (;;) {
 		ssize_t result = read(descriptor, buffer, length);
 		if (result >= 0) {
 			return (int)result;	// length <= 1 MiB
 		}
 		int errorCode = errno;
-#endif
 #ifdef EINTR
 		if (errorCode == EINTR) {
 			if (cancellation != NULL && cancellation()) {
@@ -128,38 +143,23 @@ static int MADStreamingSHA256ReadDescriptor(int descriptor,
 		*systemError = errorCode;
 		return -1;
 	}
+#endif
 }
 
+static NSError * _Nullable MADStreamingSHA256UnderlyingReadError(long long systemError) {
+	if (systemError == 0) {
+		return nil;
+	}
 #if defined(_WIN32)
-/// The CRT applies text/wide translations in _read(); hashing raw bytes from
-/// such a descriptor would silently hash transformed data.  Confirm the mode
-/// is binary, restoring the previous mode before refusing a non-binary one.
-static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * _Nullable __autoreleasing * _Nullable error) {
-	int previousMode = _setmode(descriptor, _O_BINARY);
-	if (previousMode < 0) {
-		int systemError = errno;
-		NSError *underlying = systemError != 0
-			? [NSError errorWithDomain:NSPOSIXErrorDomain code:systemError userInfo:nil]
-			: nil;
-		if (error != NULL) {
-			*error = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorReadFailed,
-												 @"The descriptor cannot be used for reading.",
-												 NO, 0, YES, 0, YES, systemError, underlying);
-		}
-		return NO;
-	}
-	if (previousMode != _O_BINARY) {
-		(void)_setmode(descriptor, previousMode);
-		if (error != NULL) {
-			*error = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorDescriptorNotBinary,
-												 @"The descriptor is not in binary mode; reopen it with _O_BINARY to hash raw bytes.",
-												 NO, 0, YES, 0, NO, 0, nil);
-		}
-		return NO;
-	}
-	return YES;
-}
+	NSString *domain = @"com.everydayapps.mad.sha256.win32";
+#else
+	NSString *domain = NSPOSIXErrorDomain;
 #endif
+	return [NSError errorWithDomain:domain
+								code:systemError
+								userInfo:@{ NSLocalizedDescriptionKey :
+									[NSString stringWithFormat:@"The descriptor read failed with system error %lld.", systemError] }];
+}
 
 @implementation MADStreamingSHA256 {
 	MADStreamingSHA256Backend _backend;
@@ -442,11 +442,18 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 #endif
 }
 
-- (NSError *)recordFailure:(NSError *)error {
+/// Records the first terminal failure unconditionally, writes the stored
+/// failure to `errorOut` when supplied, and returns NO.  The optional error
+/// output never controls whether the failure becomes sticky.
+- (BOOL)failWithError:(NSError *)failure
+			 errorOut:(NSError * _Nullable __autoreleasing * _Nullable)errorOut {
 	if (_failure == nil) {
-		_failure = error;
+		_failure = failure;
 	}
-	return _failure;
+	if (errorOut != NULL) {
+		*errorOut = _failure;
+	}
+	return NO;
 }
 
 - (BOOL)updateWithBytes:(nullable const void *)bytes
@@ -468,16 +475,10 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 			(unsigned long)length];
 	}
 	if (_failure != nil) {
-		if (error != NULL) {
-			*error = _failure;
-		}
-		return NO;
+		return [self failWithError:_failure errorOut:error];
 	}
 	if (_finalized) {
-		if (error != NULL) {
-			*error = MADStreamingSHA256AlreadyFinalizedError();
-		}
-		return NO;
+		return [self failWithError:MADStreamingSHA256AlreadyFinalizedError() errorOut:error];
 	}
 	if (length > 0) {
 		uint64_t requested = (uint64_t)length;
@@ -485,10 +486,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 			NSError *failure = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorInputTooLong,
 														   @"The input exceeds the maximum byte length representable by SHA-256.",
 														   NO, 0, YES, _byteCount, NO, 0, nil);
-			if (error != NULL) {
-				*error = [self recordFailure:failure];
-			}
-			return NO;
+			return [self failWithError:failure errorOut:error];
 		}
 		const uint8_t *cursor = (const uint8_t *)bytes;
 		NSUInteger remaining = length;
@@ -497,10 +495,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 				NSError *failure = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorCancelled,
 															   @"The SHA-256 operation was cancelled before a digest was produced.",
 															   NO, 0, YES, _byteCount, NO, 0, nil);
-				if (error != NULL) {
-					*error = [self recordFailure:failure];
-				}
-				return NO;
+				return [self failWithError:failure errorOut:error];
 			}
 			size_t take = remaining < MADStreamingSHA256ChunkSize
 				? (size_t)remaining
@@ -514,10 +509,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 				NSError *failure = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorProcessingFailed,
 															   @"The SHA-256 backend failed while processing input.",
 															   NO, 0, YES, _byteCount, hasStatus, status, nil);
-				if (error != NULL) {
-					*error = [self recordFailure:failure];
-				}
-				return NO;
+				return [self failWithError:failure errorOut:error];
 			}
 			_byteCount += (uint64_t)take;
 			cursor += take;
@@ -528,10 +520,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 		NSError *failure = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorCancelled,
 													   @"The SHA-256 operation was cancelled before a digest was produced.",
 													   NO, 0, YES, _byteCount, NO, 0, nil);
-		if (error != NULL) {
-			*error = [self recordFailure:failure];
-		}
-		return NO;
+		return [self failWithError:failure errorOut:error];
 	}
 	return YES;
 }
@@ -550,15 +539,11 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 
 - (nullable NSData *)finalizeDigestWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (_failure != nil) {
-		if (error != NULL) {
-			*error = _failure;
-		}
+		[self failWithError:_failure errorOut:error];
 		return nil;
 	}
 	if (_finalized) {
-		if (error != NULL) {
-			*error = MADStreamingSHA256AlreadyFinalizedError();
-		}
+		[self failWithError:MADStreamingSHA256AlreadyFinalizedError() errorOut:error];
 		return nil;
 	}
 	uint8_t digest[32];
@@ -571,9 +556,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 		NSError *failure = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorProcessingFailed,
 													   @"The SHA-256 backend failed while finalizing the digest.",
 													   NO, 0, YES, _byteCount, hasStatus, status, nil);
-		if (error != NULL) {
-			*error = [self recordFailure:failure];
-		}
+		[self failWithError:failure errorOut:error];
 		return nil;
 	}
 	_finalized = YES;
@@ -611,15 +594,6 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 		}
 		return nil;
 	}
-#if defined(_WIN32)
-	NSError *modeError = nil;
-	if (!MADStreamingSHA256PrepareBinaryDescriptor(descriptor, &modeError)) {
-		if (error != NULL) {
-			*error = modeError;
-		}
-		return nil;
-	}
-#endif
 	uint8_t *buffer = (uint8_t *)malloc(MADStreamingSHA256ChunkSize);
 	if (buffer == NULL) {
 		if (error != NULL) {
@@ -653,7 +627,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 				probingBeyondExpected = YES;
 			}
 		}
-		int systemError = 0;
+		long long systemError = 0;
 		BOOL cancelledDuringRead = NO;
 		int count = MADStreamingSHA256ReadDescriptor(descriptor,
 													 buffer,
@@ -667,13 +641,7 @@ static BOOL MADStreamingSHA256PrepareBinaryDescriptor(int descriptor, NSError * 
 													  @"The SHA-256 operation was cancelled before a digest was produced.",
 													  hasExpectedLength, expectedLength, YES, observed, NO, 0, nil);
 			} else {
-				NSError *underlying = nil;
-				if (systemError != 0) {
-					underlying = [NSError errorWithDomain:NSPOSIXErrorDomain
-													 code:systemError
-												 userInfo:@{ NSLocalizedDescriptionKey :
-													 [NSString stringWithFormat:@"The descriptor read failed with system error %d.", systemError] }];
-				}
+				NSError *underlying = MADStreamingSHA256UnderlyingReadError(systemError);
 				failure = MADStreamingSHA256MakeError(MADStreamingSHA256ErrorReadFailed,
 													  @"Reading from the descriptor failed.",
 													  hasExpectedLength, expectedLength, YES, observed,

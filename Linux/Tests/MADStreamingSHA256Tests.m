@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #if defined(_WIN32)
+#include <io.h>
 #include <windows.h>
 #define MADTEST_O_RDONLY _O_RDONLY
 #define MADTEST_O_WRONLY _O_WRONLY
@@ -168,6 +169,78 @@ static const char *MADTestErrorText(NSError *error) {
 	if (text == nil) return "(no description)";
 	return text.UTF8String ?: "(no description)";
 }
+
+static BOOL MADTestErrorSystemCodeEquals(NSError *error, long long expected) {
+	id value = error.userInfo[MADStreamingSHA256SystemErrorCodeErrorKey];
+	return [value isKindOfClass:[NSNumber class]] && [(NSNumber *)value longLongValue] == expected;
+}
+
+// Private backend entry points exercised through an isolated test subclass to
+// inject deterministic update/finalization failures without adding production
+// fault hooks or process-wide state.
+@interface MADStreamingSHA256 (MADTestBackendInjection)
+- (BOOL)feedBytes:(const uint8_t *)bytes
+		   length:(size_t)length
+  systemErrorCode:(long long *)statusOut
+	  hasSystemCode:(BOOL *)hasStatusOut;
+- (BOOL)finishDigest:(uint8_t[32])digest
+	 systemErrorCode:(long long *)statusOut
+		 hasSystemCode:(BOOL *)hasStatusOut;
+@end
+
+@interface MADTestFaultySHA256 : MADStreamingSHA256 {
+	NSInteger _feedCalls;
+	NSInteger _finishCalls;
+	NSInteger _failFeedOnCall;
+	BOOL _failFinish;
+	long long _injectedStatus;
+	BOOL _injectStatus;
+}
+- (void)setFailFeedOnCall:(NSInteger)call;
+- (void)setFailFinish:(BOOL)fail injectStatus:(BOOL)injectStatus status:(long long)status;
+- (NSInteger)feedCalls;
+- (NSInteger)finishCalls;
+@end
+
+@implementation MADTestFaultySHA256
+- (void)setFailFeedOnCall:(NSInteger)call {
+	_failFeedOnCall = call;
+}
+- (void)setFailFinish:(BOOL)fail injectStatus:(BOOL)injectStatus status:(long long)status {
+	_failFinish = fail;
+	_injectStatus = injectStatus;
+	_injectedStatus = status;
+}
+- (NSInteger)feedCalls {
+	return _feedCalls;
+}
+- (NSInteger)finishCalls {
+	return _finishCalls;
+}
+- (BOOL)feedBytes:(const uint8_t *)bytes
+		   length:(size_t)length
+  systemErrorCode:(long long *)statusOut
+	  hasSystemCode:(BOOL *)hasStatusOut {
+	_feedCalls += 1;
+	if (_failFeedOnCall > 0 && _feedCalls == _failFeedOnCall) {
+		if (statusOut != NULL) *statusOut = _injectedStatus;
+		if (hasStatusOut != NULL) *hasStatusOut = _injectStatus;
+		return NO;
+	}
+	return [super feedBytes:bytes length:length systemErrorCode:statusOut hasSystemCode:hasStatusOut];
+}
+- (BOOL)finishDigest:(uint8_t[32])digest
+	 systemErrorCode:(long long *)statusOut
+		 hasSystemCode:(BOOL *)hasStatusOut {
+	_finishCalls += 1;
+	if (_failFinish) {
+		if (statusOut != NULL) *statusOut = _injectedStatus;
+		if (hasStatusOut != NULL) *hasStatusOut = _injectStatus;
+		return NO;
+	}
+	return [super finishDigest:digest systemErrorCode:statusOut hasSystemCode:hasStatusOut];
+}
+@end
 
 static NSData *MADTestDigestIncremental(MADStreamingSHA256Backend backend,
 										const uint8_t *bytes,
@@ -807,6 +880,268 @@ static void testCancellationAndStickyFailure(void) {
 	MADTestRemoveFile(path);
 }
 
+static void testTerminalFailureWithNullError(void) {
+	const size_t chunk = (size_t)1 << 20;
+	uint8_t *twoMiB = MADTestPatternAlloc(2 * chunk);
+	MAD_PASS(twoMiB != NULL, "null-error terminal-failure buffer allocated");
+	if (twoMiB == NULL) return;
+	MADStreamingSHA256Backend backends[2] = { MADStreamingSHA256BackendPortable,
+		MADStreamingSHA256BackendPlatform };
+	for (size_t index = 0; index < 2; index++) {
+		MADStreamingSHA256Backend backend = backends[index];
+
+		// Minimum reproduction: cancel before the second chunk with error:NULL.
+		__block NSUInteger polls = 0;
+		BOOL (^cancelOnSecondPoll)(void) = ^BOOL {
+			polls += 1;
+			return polls >= 2;
+		};
+		NSError *initError = nil;
+		MADStreamingSHA256 *hasher = [[MADStreamingSHA256 alloc] initWithBackend:backend error:&initError];
+		MAD_PASS(hasher != nil, "null-error cancellation hasher backend %ld initializes: %s",
+				 (long)backend, MADTestErrorText(initError));
+		if (hasher != nil) {
+			BOOL updated = [hasher updateWithBytes:twoMiB length:2 * chunk cancellation:cancelOnSecondPoll error:NULL];
+			MAD_PASS(!updated, "null-error cancelled update backend %ld returns NO", (long)backend);
+			MAD_PASS(polls == 2, "null-error cancelled update stops at second poll backend %ld (%lu polls)",
+					 (long)backend, (unsigned long)polls);
+			MAD_PASS(hasher.byteCount == chunk, "null-error cancellation byteCount backend %ld (%llu)",
+					 (long)backend, (unsigned long long)hasher.byteCount);
+			NSError *error = nil;
+			NSData *digest = [hasher finalizeDigestWithError:&error];
+			MAD_PASS(digest == nil, "null-error cancelled stream returns no digest backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorCancelled),
+					 "null-error cancelled stream reports cancellation backend %ld: %s",
+					 (long)backend, MADTestErrorText(error));
+			MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == chunk,
+					 "null-error cancellation error observed count backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == chunk, "byteCount unchanged after failed finalize backend %ld", (long)backend);
+			NSError *original = error;
+
+			// Alternating NULL and non-NULL outputs keep the original failure.
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:NULL],
+					 "failed stream rejects update with error:NULL backend %ld", (long)backend);
+			NSError *later = nil;
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:&later],
+					 "failed stream rejects update backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(later, MADStreamingSHA256ErrorCancelled),
+					 "failed stream update keeps cancellation backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorCount(later, MADStreamingSHA256ObservedByteCountErrorKey) == chunk,
+					 "failed stream update preserves observed count backend %ld", (long)backend);
+			MAD_PASS(original != nil && [later isEqual:original],
+					 "failed stream update returns the original error backend %ld", (long)backend);
+			MAD_PASS([hasher finalizeDigestWithError:NULL] == nil,
+					 "failed stream rejects finalize with error:NULL backend %ld", (long)backend);
+			NSError *repeat = nil;
+			MAD_PASS([hasher finalizeDigestWithError:&repeat] == nil,
+					 "failed stream rejects repeated finalize backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(repeat, MADStreamingSHA256ErrorCancelled),
+					 "repeated finalize keeps cancellation backend %ld", (long)backend);
+			MAD_PASS(original != nil && [repeat isEqual:original],
+					 "repeated finalize returns the original error backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == chunk, "byteCount unchanged after repeated calls backend %ld", (long)backend);
+		}
+
+		// Immediate cancellation with error:NULL.
+		__block NSUInteger immediatePolls = 0;
+		hasher = [[MADStreamingSHA256 alloc] initWithBackend:backend error:NULL];
+		MAD_PASS(hasher != nil, "immediate null-error cancellation hasher backend %ld initializes", (long)backend);
+		if (hasher != nil) {
+			BOOL updated = [hasher updateWithBytes:twoMiB length:16 cancellation:^BOOL {
+				immediatePolls += 1;
+				return YES;
+			} error:NULL];
+			MAD_PASS(!updated, "immediate null-error cancellation returns NO backend %ld", (long)backend);
+			MAD_PASS(immediatePolls == 1, "immediate cancellation polls once backend %ld (%lu polls)",
+					 (long)backend, (unsigned long)immediatePolls);
+			MAD_PASS(hasher.byteCount == 0, "immediate cancellation processes no bytes backend %ld", (long)backend);
+			NSError *error = nil;
+			NSData *digest = [hasher finalizeDigestWithError:&error];
+			MAD_PASS(digest == nil, "immediate cancellation stream returns no digest backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorCancelled),
+					 "immediate cancellation reports cancellation backend %ld: %s",
+					 (long)backend, MADTestErrorText(error));
+			MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == 0,
+					 "immediate cancellation observed count backend %ld", (long)backend);
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:NULL],
+					 "immediate cancellation remains sticky backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == 0, "immediate cancellation keeps byteCount 0 backend %ld", (long)backend);
+		}
+
+		// Zero-length update cancellation with error:NULL.
+		hasher = [[MADStreamingSHA256 alloc] initWithBackend:backend error:NULL];
+		MAD_PASS(hasher != nil, "zero-length null-error cancellation hasher backend %ld initializes", (long)backend);
+		if (hasher != nil) {
+			BOOL updated = [hasher updateWithBytes:NULL length:0 cancellation:^BOOL { return YES; } error:NULL];
+			MAD_PASS(!updated, "zero-length null-error cancellation returns NO backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == 0, "zero-length cancellation processes no bytes backend %ld", (long)backend);
+			NSError *error = nil;
+			NSData *digest = [hasher finalizeDigestWithError:&error];
+			MAD_PASS(digest == nil, "zero-length cancellation stream returns no digest backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorCancelled),
+					 "zero-length cancellation reports cancellation backend %ld: %s",
+					 (long)backend, MADTestErrorText(error));
+			MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == 0,
+					 "zero-length cancellation observed count backend %ld", (long)backend);
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:NULL],
+					 "zero-length cancellation remains sticky backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == 0, "zero-length cancellation keeps byteCount 0 backend %ld", (long)backend);
+		}
+
+		// Cancellation at the final poll after successfully feeding the input.
+		__block NSUInteger finalPolls = 0;
+		hasher = [[MADStreamingSHA256 alloc] initWithBackend:backend error:NULL];
+		MAD_PASS(hasher != nil, "final-poll cancellation hasher backend %ld initializes", (long)backend);
+		if (hasher != nil) {
+			BOOL updated = [hasher updateWithBytes:twoMiB length:chunk cancellation:^BOOL {
+				finalPolls += 1;
+				return finalPolls >= 2;
+			} error:NULL];
+			MAD_PASS(!updated, "final-poll cancellation returns NO backend %ld", (long)backend);
+			MAD_PASS(finalPolls == 2, "final-poll cancellation reaches the final poll backend %ld (%lu polls)",
+					 (long)backend, (unsigned long)finalPolls);
+			MAD_PASS(hasher.byteCount == chunk, "final-poll cancellation keeps fed byteCount backend %ld", (long)backend);
+			NSError *error = nil;
+			NSData *digest = [hasher finalizeDigestWithError:&error];
+			MAD_PASS(digest == nil, "final-poll cancellation stream returns no digest backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorCancelled),
+					 "final-poll cancellation reports cancellation backend %ld: %s",
+					 (long)backend, MADTestErrorText(error));
+			MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == chunk,
+					 "final-poll cancellation observed count backend %ld", (long)backend);
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:NULL],
+					 "final-poll cancellation remains sticky backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == chunk, "final-poll cancellation preserves byteCount backend %ld", (long)backend);
+		}
+
+		// Over-limit rejection with error:NULL (safely rejected before reading).
+		if ((uint64_t)(NSUInteger)-1 > MADStreamingSHA256MaximumInputBytes) {
+			hasher = [[MADStreamingSHA256 alloc] initWithBackend:backend error:NULL];
+			MAD_PASS(hasher != nil, "over-limit null-error hasher backend %ld initializes", (long)backend);
+			if (hasher != nil) {
+				MAD_PASS([hasher updateWithBytes:"abc" length:3 error:NULL],
+						 "prefix update before over-limit rejection backend %ld", (long)backend);
+				NSUInteger tooLong = (NSUInteger)(MADStreamingSHA256MaximumInputBytes + 1ULL);
+				MAD_PASS(![hasher updateWithBytes:twoMiB length:tooLong error:NULL],
+						 "over-limit update with error:NULL returns NO backend %ld", (long)backend);
+				MAD_PASS(hasher.byteCount == 3, "over-limit rejection leaves byteCount unchanged backend %ld", (long)backend);
+				NSError *error = nil;
+				NSData *digest = [hasher finalizeDigestWithError:&error];
+				MAD_PASS(digest == nil, "over-limit stream returns no digest backend %ld", (long)backend);
+				MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorInputTooLong),
+						 "over-limit stream reports InputTooLong backend %ld: %s",
+						 (long)backend, MADTestErrorText(error));
+				MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == 3,
+						 "over-limit error preserves observed byte count backend %ld", (long)backend);
+				NSError *later = nil;
+				MAD_PASS(![hasher updateWithBytes:"x" length:1 error:&later],
+						 "over-limit stream rejects later update backend %ld", (long)backend);
+				MAD_PASS(MADTestErrorMatches(later, MADStreamingSHA256ErrorInputTooLong),
+						 "later update keeps InputTooLong backend %ld", (long)backend);
+				MAD_PASS(hasher.byteCount == 3, "later update leaves byteCount unchanged backend %ld", (long)backend);
+			}
+		}
+	}
+	free(twoMiB);
+}
+
+static void testInjectedBackendFailureStickyWithNullError(void) {
+	const size_t chunk = (size_t)1 << 20;
+	uint8_t *twoMiB = MADTestPatternAlloc(2 * chunk);
+	MAD_PASS(twoMiB != NULL, "backend fault-injection buffer allocated");
+	if (twoMiB == NULL) return;
+	MADStreamingSHA256Backend backends[2] = { MADStreamingSHA256BackendPortable,
+		MADStreamingSHA256BackendPlatform };
+	for (size_t index = 0; index < 2; index++) {
+		MADStreamingSHA256Backend backend = backends[index];
+
+		// Update failure reported with error:NULL stays terminal.
+		MADTestFaultySHA256 *hasher = [[MADTestFaultySHA256 alloc] initWithBackend:backend error:NULL];
+		MAD_PASS(hasher != nil, "update-failure faulty hasher backend %ld initializes", (long)backend);
+		if (hasher != nil) {
+			[hasher setFailFeedOnCall:2];
+			[hasher setFailFinish:NO injectStatus:YES status:-4242];
+			BOOL updated = [hasher updateWithBytes:twoMiB length:2 * chunk error:NULL];
+			MAD_PASS(!updated, "injected update failure with error:NULL returns NO backend %ld", (long)backend);
+			MAD_PASS([hasher feedCalls] == 2, "injected update failure reached second chunk backend %ld", (long)backend);
+			MAD_PASS([hasher finishCalls] == 0, "injected update failure does not finalize backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == chunk, "injected update failure keeps processed byteCount backend %ld", (long)backend);
+			NSError *error = nil;
+			NSData *digest = [hasher finalizeDigestWithError:&error];
+			MAD_PASS(digest == nil, "injected update failure stream returns no digest backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorProcessingFailed),
+					 "injected update failure reports ProcessingFailed backend %ld: %s",
+					 (long)backend, MADTestErrorText(error));
+			MAD_PASS(MADTestErrorSystemCodeEquals(error, -4242),
+					 "injected update failure preserves system code backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == chunk,
+					 "injected update failure preserves observed count backend %ld", (long)backend);
+			MAD_PASS([hasher finishCalls] == 0, "failed update stream never reaches finalization backend %ld", (long)backend);
+			NSError *later = nil;
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:&later],
+					 "injected update failure rejects later update backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(later, MADStreamingSHA256ErrorProcessingFailed),
+					 "later update keeps ProcessingFailed backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorSystemCodeEquals(later, -4242),
+					 "later update preserves original system code backend %ld", (long)backend);
+			MAD_PASS(error != nil && [later isEqual:error],
+					 "later update returns the original processing error backend %ld", (long)backend);
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:NULL],
+					 "injected update failure rejects error:NULL update backend %ld", (long)backend);
+			MAD_PASS([hasher feedCalls] == 2, "failed update never re-enters the backend backend %ld", (long)backend);
+			MAD_PASS([hasher finalizeDigestWithError:NULL] == nil,
+					 "injected update failure rejects error:NULL finalize backend %ld", (long)backend);
+			MAD_PASS([hasher finishCalls] == 0, "error:NULL finalize never re-enters the backend backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == chunk, "injected update failure keeps byteCount backend %ld", (long)backend);
+		}
+
+		// Finalization failure reported with error:NULL stays terminal and never
+		// re-enters the released backend.
+		hasher = [[MADTestFaultySHA256 alloc] initWithBackend:backend error:NULL];
+		MAD_PASS(hasher != nil, "finalize-failure faulty hasher backend %ld initializes", (long)backend);
+		if (hasher != nil) {
+			[hasher setFailFeedOnCall:2];
+			MAD_PASS([hasher updateWithBytes:"abc" length:3 error:NULL],
+					 "pre-finalize update with error:NULL backend %ld", (long)backend);
+			MAD_PASS([hasher feedCalls] == 1, "pre-finalize update feeds once backend %ld", (long)backend);
+			[hasher setFailFinish:YES injectStatus:YES status:-4343];
+			MAD_PASS([hasher finalizeDigestWithError:NULL] == nil,
+					 "injected finalize failure with error:NULL returns nil backend %ld", (long)backend);
+			MAD_PASS([hasher finishCalls] == 1, "injected finalize failure attempted once backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == 3, "injected finalize failure keeps byteCount backend %ld", (long)backend);
+			NSError *error = nil;
+			NSData *digest = [hasher finalizeDigestWithError:&error];
+			MAD_PASS(digest == nil, "injected finalize failure stream returns no digest backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorProcessingFailed),
+					 "injected finalize failure reports ProcessingFailed backend %ld: %s",
+					 (long)backend, MADTestErrorText(error));
+			MAD_PASS(MADTestErrorSystemCodeEquals(error, -4343),
+					 "injected finalize failure preserves system code backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorCount(error, MADStreamingSHA256ObservedByteCountErrorKey) == 3,
+					 "injected finalize failure preserves observed count backend %ld", (long)backend);
+			MAD_PASS([hasher finishCalls] == 1, "repeated finalize does not re-enter released backend backend %ld", (long)backend);
+			NSError *later = nil;
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:&later],
+					 "injected finalize failure rejects later update backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorMatches(later, MADStreamingSHA256ErrorProcessingFailed),
+					 "later update keeps ProcessingFailed backend %ld", (long)backend);
+			MAD_PASS(MADTestErrorSystemCodeEquals(later, -4343),
+					 "later update preserves original finalize system code backend %ld", (long)backend);
+			MAD_PASS(error != nil && [later isEqual:error],
+					 "later update returns the original finalize error backend %ld", (long)backend);
+			MAD_PASS([hasher feedCalls] == 1, "failed finalize stream accepts no additional bytes backend %ld", (long)backend);
+			MAD_PASS(![hasher updateWithBytes:"x" length:1 error:NULL],
+					 "injected finalize failure rejects error:NULL update backend %ld", (long)backend);
+			MAD_PASS([hasher feedCalls] == 1, "error:NULL update accepts no bytes backend %ld", (long)backend);
+			MAD_PASS([hasher finalizeDigestWithError:NULL] == nil,
+					 "injected finalize failure rejects error:NULL repeat backend %ld", (long)backend);
+			MAD_PASS([hasher finishCalls] == 1, "error:NULL repeat never re-enters released backend backend %ld", (long)backend);
+			MAD_PASS(hasher.byteCount == 3, "injected finalize failure keeps byteCount unchanged backend %ld", (long)backend);
+		}
+	}
+	free(twoMiB);
+}
+
 static void testOneShotFinalizeAndProgrammerErrors(void) {
 	NSError *error = nil;
 	MADStreamingSHA256 *hasher = [[MADStreamingSHA256 alloc] initWithBackend:MADStreamingSHA256BackendPlatform error:&error];
@@ -995,26 +1330,191 @@ static void testFourGiBGeneratedStreamOptIn(void) {
 	free(block);
 }
 
-static void testWindowsTextModeDescriptorRejected(void) {
+static void testWindowsDescriptorModesPreserved(void) {
 #if defined(_WIN32)
-	uint8_t bytes[] = { 'a', 'b', 'c', 0x1A, 'd' };
-	NSString *path = MADTestTempPath("textmode");
-	MAD_PASS(MADTestWriteFile(path, bytes, sizeof(bytes)), "text-mode fixture written");
-	int descriptor = MADTestOpenFileWindowsFlags(path, _O_RDONLY | _O_TEXT);
-	MAD_PASS(descriptor >= 0, "text-mode descriptor opens");
-	if (descriptor >= 0) {
+	const uint8_t bytes[] = { 0x41, 0x42, 0x0d, 0x0a, 0x43, 0x1a, 0x44, 0x00, 0xff, 0x45 };
+	NSString * const rawHex = @"1b00a8a9dae979a3020b7d3caa19ce832270d5368327a4ff277cf56c2a4ab461";
+	NSString *path = MADTestTempPath("descriptor-modes");
+	MAD_PASS(MADTestWriteFile(path, bytes, sizeof(bytes)), "descriptor-mode fixture written");
+	int modeFlags[] = { _O_BINARY, _O_TEXT, _O_WTEXT, _O_U16TEXT, _O_U8TEXT };
+	const char *modeNames[] = { "_O_BINARY", "_O_TEXT", "_O_WTEXT", "_O_U16TEXT", "_O_U8TEXT" };
+	MADStreamingSHA256Backend backends[2] = { MADStreamingSHA256BackendPortable,
+		MADStreamingSHA256BackendPlatform };
+	for (size_t modeIndex = 0; modeIndex < 5; modeIndex++) {
+		int flags = _O_RDONLY | modeFlags[modeIndex];
+		const char *modeName = modeNames[modeIndex];
+
+		// Baseline: what does this CRT mode report and return through _read?
+		int baselineDescriptor = MADTestOpenFileWindowsFlags(path, flags);
+		MAD_PASS(baselineDescriptor >= 0, "baseline %s descriptor opens", modeName);
+		if (baselineDescriptor < 0) continue;
+		int baselineMode = _setmode(baselineDescriptor, _O_BINARY);
+		MAD_PASS(baselineMode >= 0, "baseline %s mode query succeeds", modeName);
+		MAD_PASS(baselineMode >= 0 && _setmode(baselineDescriptor, baselineMode) == _O_BINARY,
+				 "baseline %s mode query restores the original mode", modeName);
+		MAD_PASS(MADTestSeek(baselineDescriptor, 0, SEEK_SET) == 0, "baseline %s rewinds", modeName);
+		uint8_t baselineBytes[64];
+		memset(baselineBytes, 0, sizeof(baselineBytes));
+		int baselineCount = _read(baselineDescriptor, baselineBytes, (unsigned int)sizeof(baselineBytes));
+		MAD_PASS(baselineCount >= 0, "baseline %s _read succeeds", modeName);
+		_close(baselineDescriptor);
+
+		for (size_t backendIndex = 0; backendIndex < 2; backendIndex++) {
+			MADStreamingSHA256Backend backend = backends[backendIndex];
+			int descriptor = MADTestOpenFileWindowsFlags(path, flags);
+			MAD_PASS(descriptor >= 0, "%s descriptor opens backend %ld", modeName, (long)backend);
+			if (descriptor < 0) continue;
+
+			int beforeMode = _setmode(descriptor, _O_BINARY);
+			MAD_PASS(beforeMode == baselineMode, "%s initial mode matches baseline backend %ld (0x%x vs 0x%x)",
+					 modeName, (long)backend, (unsigned)beforeMode, (unsigned)baselineMode);
+			MAD_PASS(beforeMode >= 0 && _setmode(descriptor, beforeMode) == _O_BINARY,
+					 "%s initial mode restored backend %ld", modeName, (long)backend);
+
+			// Verify translation before hashing, then rewind for raw hashing.
+			MAD_PASS(MADTestSeek(descriptor, 0, SEEK_SET) == 0,
+					 "%s descriptor rewinds before hashing backend %ld", modeName, (long)backend);
+			uint8_t beforeBytes[64];
+			memset(beforeBytes, 0, sizeof(beforeBytes));
+			int beforeCount = _read(descriptor, beforeBytes, (unsigned int)sizeof(beforeBytes));
+			MAD_PASS(beforeCount == baselineCount && (beforeCount <= 0
+					 || memcmp(beforeBytes, baselineBytes, (size_t)beforeCount) == 0),
+					 "%s CRT translation matches baseline before hashing backend %ld", modeName, (long)backend);
+			MAD_PASS(MADTestSeek(descriptor, 0, SEEK_SET) == 0,
+					 "%s descriptor rewinds after baseline read backend %ld", modeName, (long)backend);
+
+			uint64_t observed = 999;
+			NSError *error = nil;
+			NSData *digest = [MADStreamingSHA256 digestOfDescriptor:descriptor
+															 expectedLength:(uint64_t)sizeof(bytes)
+															hasExpectedLength:YES
+																	backend:backend
+															 cancellation:nil
+														observedByteCount:&observed
+																  error:&error];
+			MAD_PASS_EQUAL(MADTestHex(digest), rawHex,
+						   "%s hashes untranslated raw bytes backend %ld: %s",
+						   modeName, (long)backend, MADTestErrorText(error));
+			MAD_PASS(observed == sizeof(bytes), "%s observed raw byte count backend %ld", modeName, (long)backend);
+			MAD_PASS(MADTestSeek(descriptor, 0, SEEK_CUR) == (long long)sizeof(bytes),
+					 "%s success leaves shared offset at EOF backend %ld", modeName, (long)backend);
+
+			// The descriptor remains open, usable, in its original mode and translation.
+			MAD_PASS(MADTestSeek(descriptor, 0, SEEK_SET) == 0,
+					 "%s descriptor can be rewound after success backend %ld", modeName, (long)backend);
+			uint8_t afterBytes[64];
+			memset(afterBytes, 0, sizeof(afterBytes));
+			int afterCount = _read(descriptor, afterBytes, (unsigned int)sizeof(afterBytes));
+			MAD_PASS(afterCount == baselineCount && (afterCount <= 0
+					 || memcmp(afterBytes, baselineBytes, (size_t)afterCount) == 0),
+					 "%s CRT translation unchanged after success backend %ld", modeName, (long)backend);
+			int afterMode = _setmode(descriptor, _O_BINARY);
+			MAD_PASS(afterMode == baselineMode, "%s CRT mode unchanged after success backend %ld (0x%x vs 0x%x)",
+					 modeName, (long)backend, (unsigned)afterMode, (unsigned)baselineMode);
+			MAD_PASS(afterMode >= 0 && _setmode(descriptor, afterMode) == _O_BINARY,
+					 "%s CRT mode restored after success check backend %ld", modeName, (long)backend);
+			_close(descriptor);
+
+			// A rejected operation (expected length mismatch) also preserves mode,
+			// offset semantics and translation usability.
+			descriptor = MADTestOpenFileWindowsFlags(path, flags);
+			MAD_PASS(descriptor >= 0, "%s rejection descriptor opens backend %ld", modeName, (long)backend);
+			if (descriptor < 0) continue;
+			observed = 999;
+			error = nil;
+			digest = [MADStreamingSHA256 digestOfDescriptor:descriptor
+														 expectedLength:(uint64_t)sizeof(bytes) + 1ULL
+														 hasExpectedLength:YES
+																  backend:backend
+															 cancellation:nil
+													 observedByteCount:&observed
+																 error:&error];
+			MAD_PASS(digest == nil, "%s rejected expected length returns no digest backend %ld", modeName, (long)backend);
+			MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorPrematureEndOfInput),
+					 "%s rejected expected length reports premature EOF backend %ld: %s",
+					 modeName, (long)backend, MADTestErrorText(error));
+			MAD_PASS(observed == sizeof(bytes), "%s rejected operation observed count backend %ld", modeName, (long)backend);
+			MAD_PASS(MADTestSeek(descriptor, 0, SEEK_CUR) == (long long)sizeof(bytes),
+					 "%s rejected operation leaves offset at EOF backend %ld", modeName, (long)backend);
+			MAD_PASS(MADTestSeek(descriptor, 0, SEEK_SET) == 0,
+					 "%s rejected descriptor can be rewound backend %ld", modeName, (long)backend);
+			uint8_t rejectedBytes[64];
+			memset(rejectedBytes, 0, sizeof(rejectedBytes));
+			int rejectedCount = _read(descriptor, rejectedBytes, (unsigned int)sizeof(rejectedBytes));
+			MAD_PASS(rejectedCount == baselineCount && (rejectedCount <= 0
+					 || memcmp(rejectedBytes, baselineBytes, (size_t)rejectedCount) == 0),
+					 "%s CRT translation unchanged after rejection backend %ld", modeName, (long)backend);
+			int rejectedMode = _setmode(descriptor, _O_BINARY);
+			MAD_PASS(rejectedMode == baselineMode, "%s CRT mode unchanged after rejection backend %ld (0x%x vs 0x%x)",
+					 modeName, (long)backend, (unsigned)rejectedMode, (unsigned)baselineMode);
+			MAD_PASS(rejectedMode >= 0 && _setmode(descriptor, rejectedMode) == _O_BINARY,
+					 "%s CRT mode restored after rejection check backend %ld", modeName, (long)backend);
+			_close(descriptor);
+		}
+	}
+
+	// A write-only text-mode descriptor still fails as a read error and keeps its mode.
+	int writeDescriptor = MADTestOpenFileWindowsFlags(path, _O_WRONLY | _O_TEXT);
+	MAD_PASS(writeDescriptor >= 0, "write-only text-mode descriptor opens");
+	if (writeDescriptor >= 0) {
 		uint64_t observed = 999;
 		NSError *error = nil;
-		NSData *digest = [MADStreamingSHA256 digestOfDescriptor:descriptor expectedLength:sizeof(bytes)
-												hasExpectedLength:YES backend:MADStreamingSHA256BackendAutomatic
-												   cancellation:nil observedByteCount:&observed error:&error];
-		MAD_PASS(digest == nil, "text-mode descriptor returns no digest");
-		MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorDescriptorNotBinary), "text-mode error code: %s", MADTestErrorText(error));
-		MAD_PASS(observed == 0, "text-mode refusal reads nothing");
-		int previous = _setmode(descriptor, _O_BINARY);
-		MAD_PASS(previous == _O_TEXT, "text-mode refusal restores the previous mode");
-		_setmode(descriptor, previous);
-		close(descriptor);
+		NSData *digest = [MADStreamingSHA256 digestOfDescriptor:writeDescriptor
+														 expectedLength:(uint64_t)sizeof(bytes)
+														 hasExpectedLength:YES
+																  backend:MADStreamingSHA256BackendAutomatic
+															 cancellation:nil
+													 observedByteCount:&observed
+																 error:&error];
+		MAD_PASS(digest == nil, "write-only text-mode descriptor returns no digest");
+		MAD_PASS(MADTestErrorMatches(error, MADStreamingSHA256ErrorReadFailed),
+				 "write-only text-mode descriptor reports ReadFailed: %s", MADTestErrorText(error));
+		MAD_PASS(observed == 0, "write-only text-mode descriptor reads nothing");
+		if (error != nil) {
+			uint64_t code = MADTestErrorCount(error, MADStreamingSHA256SystemErrorCodeErrorKey);
+			MAD_PASS(code != UINT64_MAX && code != 0, "write-only read failure carries system error code");
+			MAD_PASS([error.userInfo[NSUnderlyingErrorKey] isKindOfClass:[NSError class]],
+					 "write-only read failure preserves an underlying NSError");
+		}
+		int writeMode = _setmode(writeDescriptor, _O_BINARY);
+		MAD_PASS(writeMode == _O_TEXT, "write-only text-mode descriptor mode unchanged after read failure");
+		MAD_PASS(writeMode >= 0 && _setmode(writeDescriptor, writeMode) == _O_BINARY,
+				 "write-only text-mode descriptor mode restored");
+		_close(writeDescriptor);
+	}
+
+	// Text-mode pipe: raw bytes are hashed through EOF (ERROR_BROKEN_PIPE) without
+	// changing the pipe descriptor's CRT mode.
+	int pipeDescriptors[2] = { -1, -1 };
+	if (_pipe(pipeDescriptors, 65536, _O_TEXT) == 0) {
+		int pipeMode = _setmode(pipeDescriptors[0], _O_BINARY);
+		MAD_PASS(pipeMode == _O_TEXT, "text-mode pipe opens in text mode");
+		MAD_PASS(pipeMode >= 0 && _setmode(pipeDescriptors[0], pipeMode) == _O_BINARY,
+				 "text-mode pipe mode restored");
+		HANDLE writeHandle = (HANDLE)_get_osfhandle(pipeDescriptors[1]);
+		DWORD written = 0;
+		BOOL wrote = writeHandle != INVALID_HANDLE_VALUE
+			&& WriteFile(writeHandle, bytes, (DWORD)sizeof(bytes), &written, NULL);
+		MAD_PASS(wrote && written == sizeof(bytes), "raw bytes written to text-mode pipe");
+		_close(pipeDescriptors[1]);
+		uint64_t observed = 999;
+		NSError *error = nil;
+		NSData *digest = [MADStreamingSHA256 digestOfDescriptor:pipeDescriptors[0]
+														 expectedLength:0
+														 hasExpectedLength:NO
+																  backend:MADStreamingSHA256BackendAutomatic
+															 cancellation:nil
+													 observedByteCount:&observed
+																 error:&error];
+		MAD_PASS_EQUAL(MADTestHex(digest), rawHex, "text-mode pipe hashes raw bytes through EOF: %s",
+					   MADTestErrorText(error));
+		MAD_PASS(observed == sizeof(bytes), "text-mode pipe observed raw byte count");
+		int pipeAfterMode = _setmode(pipeDescriptors[0], _O_BINARY);
+		MAD_PASS(pipeAfterMode == _O_TEXT, "text-mode pipe mode unchanged after hashing");
+		if (pipeAfterMode >= 0) _setmode(pipeDescriptors[0], pipeAfterMode);
+		_close(pipeDescriptors[0]);
+	} else {
+		MAD_PASS(NO, "text-mode pipe created");
 	}
 	MADTestRemoveFile(path);
 #else
@@ -1035,8 +1535,10 @@ MAD_TEST_MAIN("MADStreamingSHA256Tests",
 	MAD_TEST(testDescriptorShortReadsFromPipe),
 	MAD_TEST(testDescriptorReadFailure),
 	MAD_TEST(testCancellationAndStickyFailure),
+	MAD_TEST(testTerminalFailureWithNullError),
+	MAD_TEST(testInjectedBackendFailureStickyWithNullError),
 	MAD_TEST(testOneShotFinalizeAndProgrammerErrors),
 	MAD_TEST(testConcurrentIndependentInstances),
 	MAD_TEST(testLargeStreamingGeneratedInput),
 	MAD_TEST(testFourGiBGeneratedStreamOptIn),
-	MAD_TEST(testWindowsTextModeDescriptorRejected));
+	MAD_TEST(testWindowsDescriptorModesPreserved));

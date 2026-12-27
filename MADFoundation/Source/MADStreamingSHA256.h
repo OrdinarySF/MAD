@@ -45,28 +45,52 @@
 //    exceeding it fails with MADStreamingSHA256ErrorInputTooLong.
 //  - Any update or finalize failure is sticky: later calls return the same
 //    error and never return a digest.  A digest is returned only after a
-//    completely successful finalize.
+//    completely successful finalize.  A failure is recorded even when the
+//    caller passes `error:NULL`, so a failed stream cannot accept more input
+//    or produce a digest through a later call.
 //  - Distinct instances are independent and have no shared mutable digest
 //    state or locks.  A single instance is not thread-safe and must not be
-//    used concurrently.  The cancellation block is invoked synchronously on
-//    the calling thread.
+//    used concurrently.
+//  - Cancellation blocks are invoked synchronously on the calling thread and
+//    may be called multiple times during one operation (before each bounded
+//    read/chunk and before returning a digest).  A cancellation block must
+//    not call update or finalize on the same hasher, must not start or
+//    re-enter hashing on the same descriptor, and must not close, seek, read,
+//    write or otherwise modify that descriptor.  Reentrant cancellation
+//    callbacks are not supported; mutating the instance or descriptor from
+//    inside a cancellation block is outside the contract.
 //
 //  Descriptor contract (+digestOfDescriptor:...)
 //  ---------------------------------------------
 //  - The descriptor is a caller-owned open readable POSIX/CRT file descriptor
 //    (the same `int` returned by open()/_open()/_pipe()).  The component
 //    never opens, closes, duplicates, seeks, rewinds or changes descriptor
-//    flags.  The caller retains ownership and may keep using the same file
-//    through the same descriptor after success or failure.
+//    flags or CRT translation mode.  The caller retains ownership and may
+//    keep using the same file through the same descriptor after success or
+//    failure.  The descriptor must remain open and valid for the duration of
+//    the call; behavior for a closed/invalid descriptor is the platform CRT
+//    invalid-parameter behavior, as with _read().
+//  - Exclusive access: the descriptor must be used only by this operation
+//    while it runs.  The caller must not concurrently read, write, seek,
+//    close, duplicate or change flags/mode of the descriptor, or use a
+//    buffered FILE* associated with it, and must not access it from a
+//    cancellation block.  Flush or synchronize any buffered CRT stream state
+//    before starting.  After the call returns, the descriptor remains usable
+//    in its original mode at the shared file position.
 //  - Reading starts at the descriptor's current offset and advances it by the
 //    bytes read.  No lseek()/SetFilePointer() is issued.  On success the
 //    offset is at end of input; on failure it is wherever reading stopped.
 //    The caller is responsible for positioning the descriptor first.
-//  - On Windows the descriptor must be open in binary mode (_O_BINARY).  A
-//    text/wide translation mode is detected and rejected with
-//    MADStreamingSHA256ErrorDescriptorNotBinary (the previous mode is
-//    restored), rather than silently hashing translated bytes.  POSIX has no
-//    text/binary distinction.
+//  - On Windows the descriptor is read in raw binary form with ReadFile() on
+//    the underlying OS handle returned by _get_osfhandle(), regardless of
+//    whether the CRT descriptor is in _O_BINARY, _O_TEXT, _O_WTEXT,
+//    _O_U16TEXT or _O_U8TEXT mode.  CRT text/wide translation is never
+//    applied, the CRT mode is never changed, and text/wide descriptors are
+//    accepted and hash the underlying raw bytes rather than translated text.
+//    ReadFile() advances the shared OS file position, so _lseeki64()/_tell()
+//    and subsequent CRT reads observe that offset and the original CRT mode.
+//    Windows ERROR_BROKEN_PIPE and ERROR_HANDLE_EOF read results are treated
+//    as EOF.  POSIX descriptors have no text/binary distinction.
 //  - When hasExpectedLength is YES, the input from the current offset must
 //    contain exactly expectedLength bytes.  EOF before it fails with
 //    MADStreamingSHA256ErrorPrematureEndOfInput; any byte beyond it fails
@@ -80,14 +104,19 @@
 //  - Short reads are normal and are not errors; reading continues until EOF
 //    or the expected length is reached.  A read returning -1 fails with
 //    MADStreamingSHA256ErrorReadFailed carrying the system error code and an
-//    underlying error; EINTR is retried unless cancellation is requested.
-//    Other conditions (including EAGAIN on a non-blocking descriptor) are
-//    reported as read failures, not retried.
+//    underlying error; EINTR is retried on POSIX unless cancellation is
+//    requested.  Other conditions (including EAGAIN on a non-blocking
+//    descriptor) are reported as read failures, not retried.  On POSIX the
+//    system code is errno and the underlying error domain is
+//    NSPOSIXErrorDomain; on Windows the system code is the Win32 error from
+//    GetLastError() (or errno for a handle lookup failure) and the underlying
+//    error domain is com.everydayapps.mad.sha256.win32.
 //  - Cancellation: the optional block is polled before every bounded read and
 //    update chunk (at most 1 MiB) and before returning a digest.  Returning
 //    YES fails with MADStreamingSHA256ErrorCancelled and returns no digest.
 //    Bytes already read/hashed are reported through observedByteCount and
-//    the error's observed-byte key.
+//    the error's observed-byte key.  The reentrancy restrictions on the block
+//    are described in the streaming contract above.
 //  - Memory: descriptor hashing allocates one 1 MiB buffer independent of
 //    input length; the rest is fixed backend state.  Incremental updates
 //    allocate no buffer.
@@ -129,8 +158,6 @@ typedef NS_ENUM(NSInteger, MADStreamingSHA256ErrorCode) {
 	MADStreamingSHA256ErrorPrematureEndOfInput,
 	/// At least one byte was present beyond expectedLength.
 	MADStreamingSHA256ErrorUnexpectedAdditionalBytes,
-	/// The Windows descriptor is not in binary mode.
-	MADStreamingSHA256ErrorDescriptorNotBinary,
 	/// The stream was already finalized.
 	MADStreamingSHA256ErrorAlreadyFinalized,
 };
@@ -145,9 +172,11 @@ FOUNDATION_EXPORT NSString * const MADStreamingSHA256ExpectedByteCountErrorKey;
 /// UnexpectedAdditionalBytes this is expectedLength + 1 (one byte beyond the
 /// expected input was read and not hashed).
 FOUNDATION_EXPORT NSString * const MADStreamingSHA256ObservedByteCountErrorKey;
-/// NSNumber (long long): the underlying system/backend status code: errno for
-/// read failures, NTSTATUS for CNG failures, or the OpenSSL error queue code
-/// for Linux EVP failures.  0 when the backend reports no code.
+/// NSNumber (long long): the underlying system/backend status code: errno on
+/// POSIX or the Win32 GetLastError() code on Windows for read failures (errno
+/// when Windows handle lookup fails), NTSTATUS for CNG failures, or the
+/// OpenSSL error queue code for Linux EVP failures.  0 when the backend
+/// reports no code.
 FOUNDATION_EXPORT NSString * const MADStreamingSHA256SystemErrorCodeErrorKey;
 
 /// The largest byte length accepted by SHA-256 (2^61 - 1): the largest
@@ -193,7 +222,9 @@ typedef NS_ENUM(NSInteger, MADStreamingSHA256Backend) {
 /// Feeds raw bytes with cooperative cancellation.  `cancellation` is polled
 /// before each 1 MiB chunk and once after the last chunk; returning YES fails
 /// with MADStreamingSHA256ErrorCancelled and no digest can be produced from
-/// this instance.  `cancellation` may be nil.
+/// this instance.  `cancellation` may be nil and may be called multiple times;
+/// it must not re-enter this hasher or mutate the hasher's state (see the
+/// reentrancy contract at the top of this header).
 - (BOOL)updateWithBytes:(nullable const void *)bytes
 				 length:(NSUInteger)length
 		   cancellation:(nullable BOOL (^)(void))cancellation
@@ -211,9 +242,9 @@ typedef NS_ENUM(NSInteger, MADStreamingSHA256Backend) {
 - (nullable NSData *)finalizeDigestWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 /// Streams the caller-owned descriptor through a fresh hasher and returns
-/// the 32-byte digest, or nil with `error` on failure.  Ownership, offset,
-/// expected-length, read-error and cancellation semantics are defined at the
-/// top of this header.
+/// the 32-byte digest, or nil with `error` on failure.  Ownership, exclusive
+/// access, offset, Windows raw-mode reading, expected-length, read-error and
+/// cancellation semantics are defined at the top of this header.
 ///
 /// `backend` selects the backend as for -initWithBackend:error:.
 /// `observedByteCount`, when non-NULL, is always written: the number of

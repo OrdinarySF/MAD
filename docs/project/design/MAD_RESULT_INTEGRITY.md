@@ -737,13 +737,21 @@ SQLite row or cache behavior.
   updates, checked `uint64_t` byte counts up to 2^61-1 bytes, cancellation
   polling, sticky structured errors in `com.everydayapps.mad.sha256`, one-shot
   finalization, caller-owned descriptor offset/close contract with no reopen of
-  pathnames, Windows binary-mode refusal). Backend selection is fixed at
-  initialization: CommonCrypto on Apple, OpenSSL EVP on Linux builds compiled
-  with `MAD_HAVE_OPENSSL_EVP` (the existing repository static OpenSSL linked to
-  `madfoundation`; no new third-party dependency), CNG BCrypt on Windows, and
-  the existing portable `MADSHA256` implementation otherwise. An initialization
-  or processing failure never falls back or retries on another backend.
-  Existing `MADSHA256` and its consumers are unchanged.
+  pathnames, Windows raw-binary descriptor reading). Failure recording is
+  unconditional even when callers pass `error:NULL`; every terminal failure
+  preserves the first error/byte count and prevents later bytes, digests or
+  released-backend re-entry. On Windows the underlying OS handle is read with
+  `ReadFile()` regardless of the CRT `_O_BINARY`/`_O_TEXT`/`_O_WTEXT`/
+  `_O_U16TEXT`/`_O_U8TEXT` mode; CRT translation is never applied and the CRT
+  mode is never changed. Exclusive descriptor access and non-reentrant
+  cancellation-block rules are documented in the public header. Backend
+  selection is fixed at initialization: CommonCrypto on Apple, OpenSSL EVP on
+  Linux builds compiled with `MAD_HAVE_OPENSSL_EVP` (the existing repository
+  static OpenSSL linked to `madfoundation`; no new third-party dependency), CNG
+  BCrypt on Windows, and the existing portable `MADSHA256` implementation
+  otherwise. An initialization or processing failure never falls back or
+  retries on another backend. Existing `MADSHA256` and its consumers are
+  unchanged.
 - **Permanent tests:** `MADFoundation/MADFoundationTests/MADStreamingSHA256Tests.m`
   (XCTest), `Linux/Tests/MADStreamingSHA256Tests.m` and
   `Windows/Engine/Tests/MADStreamingSHA256Tests.m` cover published known-answer
@@ -754,18 +762,26 @@ SQLite row or cache behavior.
   cancellation and sticky failure (no partial digest), descriptor offset and
   caller ownership, concurrent independent instances, a 4 MiB generated stream
   and an opt-in 4 GiB + 1 byte generated boundary (`MAD_SHA256_LARGE_TEST=1`,
-  bounded memory). The Windows binary-mode refusal test runs on Windows.
-- **Verification (pre-commit dirty branch tree; final-head verification and CI
-  recorded in the PR evidence):** iOS Simulator full `MADFoundation` suite
-  300 tests / 0 failures / 2 skips (new class 17 tests / 1 opt-in skip);
-  ASan+UBSan and TSan runs of the new class on iOS Simulator 0 failures;
-  Linux product `MADStreamingSHA256Tests` 17 tests / 724 checks / 1 opt-in
-  skip and 729 checks with the 4 GiB opt-in; Linux ASan+UBSan 0 failures
-  (MRC test coverage with leak detection disabled; ARC harness hash/cancel
-  paths clean with leak detection enabled); Windows native engine build 136
-  executables / 0 failures; Windows suite 17 tests / 730 checks normal and
-  735 checks with the 4 GiB opt-in; smoke passes. Tier 0 docs, links,
-  registers, localization and source-list checks pass.
+  bounded memory). Independent-review regression coverage adds terminal
+  failure with `error:NULL` (two-chunk cancellation, immediate/zero-length/final
+  poll cancellation, over-limit rejection, alternating error outputs, both
+  backends), deterministic update/finalization backend failure injection via an
+  isolated test subclass, and Windows binary/text/wide mode raw hashing with
+  mode, translation, shared offset, success, rejection, read-failure and pipe
+  preservation.
+- **Verification (independent-review corrections, final branch tree; final-head
+  verification and CI recorded in the PR evidence):** regression tests failed
+  against reviewed production code `53c444cb` on Apple/Linux/Windows (64
+  assertions each) before the corrections. After correction, iOS Simulator full
+  `MADFoundation` suite 302 tests / 0 failures / 2 skips (new class 19 tests /
+  1 opt-in skip); ASan+UBSan and TSan runs of the new class on iOS Simulator 19
+  tests / 0 failures (1 opt-in skip); Linux product `MADStreamingSHA256Tests`
+  19 tests / 914 checks / 1 opt-in skip and 919 checks with the 4 GiB opt-in;
+  Linux ASan+UBSan 19 tests / 914 checks / 0 failures (MRC test coverage with
+  leak detection disabled); Windows native engine build 136 executables / 0
+  failures; Windows suite 19 tests / 1174 checks normal and 1179 checks with
+  the 4 GiB opt-in; smoke passes. Tier 0 docs, links, registers,
+  localization and source-list checks pass.
 - **Benchmarks (compiled component harness, raw JSON in private evidence):**
   warm-cache medians (macOS Release -Os framework with CommonCrypto; Linux
   product Debug `-O0` with OpenSSL EVP; Windows product `-O0` with CNG BCrypt):
@@ -783,7 +799,12 @@ SQLite row or cache behavior.
   best-effort on Linux (1 GiB 847 ms vs 346 ms warm); macOS `F_NOCACHE`
   measurements matched warm after the file had been cached and are not claimed
   as cold-cache; Windows cold-cache was not measured and is explicitly
-  unclaimed.
+  unclaimed. Focused Windows product remeasurement after replacing
+  `_read()` with non-mutating `ReadFile()` preserved steady-state performance
+  (331k platform ~67.5 ms / portable ~1,302 ms; 100 MiB platform ~360 ms /
+  portable ~6,649 ms; 1 GiB platform median ~3,633 ms) and identical digests;
+  no full benchmark campaign was rerun because the incremental hash hot path
+  did not change.
 - **Design clarifications (revision 3, proposal only; not approval):**
   canonical JSON/`metadataSha256` and single-LF receipt bytes (§5.2); opaque
   `MAD-SOURCE-IDENTITY-V1` sources reconciled across §2.3/§5.3/schema/examples
