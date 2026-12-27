@@ -724,6 +724,85 @@ report contains the separate independent-review reconciliation section and
 raw evidence index.
 
 
+### R1.0D1 implementation status (2026-12-27, branch `feat/r10d1-streaming-sha256`, not merged)
+
+PR #142 merged the R1.0C architecture at `f5aebeb0b`; R1.0D1 is based on that
+revision. R1.0D1 implements the shared streaming SHA-256 infrastructure and
+applies the Engineering Director's design clarifications in the same change;
+it does not activate receipt-v3 writing/reading or change existing publication,
+SQLite row or cache behavior.
+
+- **Component:** `MADFoundation/Source/MADStreamingSHA256.{h,m}` exposes
+  `MADStreamingSHA256` (bounded 1 MiB descriptor streaming and incremental
+  updates, checked `uint64_t` byte counts up to 2^61-1 bytes, cancellation
+  polling, sticky structured errors in `com.everydayapps.mad.sha256`, one-shot
+  finalization, caller-owned descriptor offset/close contract with no reopen of
+  pathnames, Windows binary-mode refusal). Backend selection is fixed at
+  initialization: CommonCrypto on Apple, OpenSSL EVP on Linux builds compiled
+  with `MAD_HAVE_OPENSSL_EVP` (the existing repository static OpenSSL linked to
+  `madfoundation`; no new third-party dependency), CNG BCrypt on Windows, and
+  the existing portable `MADSHA256` implementation otherwise. An initialization
+  or processing failure never falls back or retries on another backend.
+  Existing `MADSHA256` and its consumers are unchanged.
+- **Permanent tests:** `MADFoundation/MADFoundationTests/MADStreamingSHA256Tests.m`
+  (XCTest), `Linux/Tests/MADStreamingSHA256Tests.m` and
+  `Windows/Engine/Tests/MADStreamingSHA256Tests.m` cover published known-answer
+  vectors, empty/single/multi-block/padding-boundary lengths, embedded zero
+  bytes and binary data, chunk-boundary equivalence, accelerated/portable
+  equivalence, independent Python/OpenSSL-derived expected digests, expected
+  length/truncation/extra-byte handling, short-read pipes, read failures,
+  cancellation and sticky failure (no partial digest), descriptor offset and
+  caller ownership, concurrent independent instances, a 4 MiB generated stream
+  and an opt-in 4 GiB + 1 byte generated boundary (`MAD_SHA256_LARGE_TEST=1`,
+  bounded memory). The Windows binary-mode refusal test runs on Windows.
+- **Verification (pre-commit dirty branch tree; final-head verification and CI
+  recorded in the PR evidence):** iOS Simulator full `MADFoundation` suite
+  300 tests / 0 failures / 2 skips (new class 17 tests / 1 opt-in skip);
+  ASan+UBSan and TSan runs of the new class on iOS Simulator 0 failures;
+  Linux product `MADStreamingSHA256Tests` 17 tests / 724 checks / 1 opt-in
+  skip and 729 checks with the 4 GiB opt-in; Linux ASan+UBSan 0 failures
+  (MRC test coverage with leak detection disabled; ARC harness hash/cancel
+  paths clean with leak detection enabled); Windows native engine build 136
+  executables / 0 failures; Windows suite 17 tests / 730 checks normal and
+  735 checks with the 4 GiB opt-in; smoke passes. Tier 0 docs, links,
+  registers, localization and source-list checks pass.
+- **Benchmarks (compiled component harness, raw JSON in private evidence):**
+  warm-cache medians (macOS Release -Os framework with CommonCrypto; Linux
+  product Debug `-O0` with OpenSSL EVP; Windows product `-O0` with CNG BCrypt):
+  1 GiB 366 ms / 346 ms / 3,691 ms platform and 2,621 ms / 15,507 ms /
+  68,230 ms portable; 20.4 MB ledger 6.7 ms / 6.8 ms / 95.9 ms platform and
+  49.8 ms / 291 ms / 1,329 ms portable (Windows first passes show CPU warm-up;
+  steady samples 67.5 ms platform / 1,295 ms portable match R1.0C's 69.3 /
+  1,298 ms). Optimized comparison builds match R1.0C portable measurements
+  (Linux `-O2` 1 GiB 3,504 ms vs 3,512 ms; Windows `-O2` 6,433 ms vs
+  6,490 ms). Peak RSS is flat across input size (~9 MB macOS, ~22–25 MB Linux,
+  ~19–21 MB Windows including GNUstep/runtime baseline); digests are identical
+  across backends/platforms for all deterministic fixtures. Cancellation at
+  100 MiB/10 ms returned `cancelled` with no digest in ~10 ms platform and
+  ~10–67 ms portable (one 1 MiB chunk granularity). Cache-bypass hints were
+  best-effort on Linux (1 GiB 847 ms vs 346 ms warm); macOS `F_NOCACHE`
+  measurements matched warm after the file had been cached and are not claimed
+  as cold-cache; Windows cold-cache was not measured and is explicitly
+  unclaimed.
+- **Design clarifications (revision 3, proposal only; not approval):**
+  canonical JSON/`metadataSha256` and single-LF receipt bytes (§5.2); opaque
+  `MAD-SOURCE-IDENTITY-V1` sources reconciled across §2.3/§5.3/schema/examples
+  with raw endpoint/account/parameter persistence forbidden; commit-attempt
+  `publishedAt`/checksum finalization under the lock after revalidation and
+  maintenance identity revalidation before auxiliary writes (§4.2–§4.5);
+  per-adapter new-connection verified-result proof/fallback and mandatory
+  replacement-after-digest-before-SQLite-open test (§3.3–§3.6); D4 activation
+  prerequisites including safe rendering/layout bypass, native invalid-result
+  withdrawal/refusal, BUG-083 storage remediation and BUG-084 Investigate
+  (§9.1, §10.1). Updated schema/examples validated 65/65 (4 schema positives,
+  17 negatives, 44 semantic cases) with independent Python and Node canonical
+  serializers recomputing all example checksums; composed/zero-row checksums
+  preserved; no production receipt validator/reader/writer was implemented.
+  `BUG-083`/`BUG-084` remain open/Investigate; `DESIGN-014`/`DESIGN-017` notes
+  updated; `UI_COVERAGE` has no new user-facing capability (intentionally
+  internal infrastructure).
+
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:
