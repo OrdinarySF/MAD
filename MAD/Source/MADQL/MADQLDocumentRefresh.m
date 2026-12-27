@@ -294,6 +294,12 @@ static BOOL MADQLRefreshResultColumnMatchesOutput(MADQueryColumn *column, MADQLB
 	}
 	MADDataTableFast *table = staged.dataTable;
 	[table removeAllObjects];
+	if (table.storageError != nil) {
+		[document discardPendingResult];
+		restorePublicationValues();
+		if (error) *error = table.storageError;
+		return NO;
+	}
 	for (MADQueryColumn *column in result.columns) {
 		MADDataColumn *dataColumn = [[MADDataColumn alloc] initWithIdentifier: column.key];
 		dataColumn.fieldName = column.key;
@@ -303,6 +309,12 @@ static BOOL MADQLRefreshResultColumnMatchesOutput(MADQueryColumn *column, MADQLB
 		[table addColumn: dataColumn];
 	}
 	[table beginBulkInsert];
+	if (table.storageError != nil) {
+		[document discardPendingResult];
+		restorePublicationValues();
+		if (error) *error = table.storageError;
+		return NO;
+	}
 	BOOL rowsOK = YES;
 	NSError *rowError = nil;
 	for (NSUInteger rowIndex = 0; rowIndex < result.returned; rowIndex++) {
@@ -328,6 +340,10 @@ static BOOL MADQLRefreshResultColumnMatchesOutput(MADQueryColumn *column, MADQLB
 		}
 	}
 	[table endBulkInsert];
+	if (rowsOK && table.storageError != nil) {
+		rowsOK = NO;
+		rowError = table.storageError;
+	}
 	if (!rowsOK) {
 		[document discardPendingResult];
 		restorePublicationValues();

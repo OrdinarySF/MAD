@@ -97,6 +97,8 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 	@property (nonatomic, readwrite, assign) MADArrayCachingState state;
 
 - (BOOL)reopenDatabaseAtUrl:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error;
+- (void)arrayResetLegacyRuntimeState;
+- (void)layoutResetRuntimeState;
 - (BOOL)addColumn:(MADDataColumn *)column
 		   toTable:(NSString *)table
 		columnName:(NSString *)columnName
@@ -122,6 +124,57 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 - (NSError *)layoutErrorWithCode:(MADLayoutRecordErrorCode)code reason:(nullable NSString *)reason;
 
 @end
+
+
+// Managed cache directories produced by MADURLFactory live under the shared
+// Caches root or an Apple app-group Cache container.  When namespace
+// preparation fails the factory still returns a URL for document-only work,
+// so the cache must verify or re-establish that directory before opening its
+// SQLite file.  Caller-supplied temporary directories keep their contract.
+static BOOL MADArrayCachingPathIsCallerTemporary(NSString *path) {
+	if (path.length == 0) return NO;
+	static NSString *temporary = nil;
+	static NSString *homeTemporary = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		temporary = NSTemporaryDirectory().stringByStandardizingPath;
+		homeTemporary = [[NSHomeDirectory() stringByAppendingPathComponent:@"tmp"] stringByStandardizingPath];
+	});
+	NSString *standard = path.stringByStandardizingPath;
+	if (temporary.length > 0 && ([standard isEqualToString:temporary] ||
+								 [standard hasPrefix:[temporary stringByAppendingString:@"/"]])) return YES;
+	if (homeTemporary.length > 0 && ([standard isEqualToString:homeTemporary] ||
+									 [standard hasPrefix:[homeTemporary stringByAppendingString:@"/"]])) return YES;
+	return NO;
+}
+
+static BOOL MADArrayCachingPrepareStorageDirectory(NSURL *fileURL, NSError **outError) {
+	NSURL *parent = fileURL.URLByDeletingLastPathComponent;
+	NSString *parentPath = parent.path;
+	if (parentPath.length == 0) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADPrivateStorageErrorDomain
+											 code:MADPrivateStorageErrorInvalidPath
+										 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The array cache directory could not be resolved.", @"Error when an array cache file has no parent directory.") }];
+		}
+		return NO;
+	}
+	if (MADArrayCachingPathIsCallerTemporary(parentPath)) return YES;
+	NSError *directoryError = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:parent createIfMissing:YES error:&directoryError]) {
+		if (outError != NULL) {
+			*outError = directoryError ?: [NSError errorWithDomain:MADPrivateStorageErrorDomain
+															  code:MADPrivateStorageErrorIO
+														  userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The array cache directory could not be prepared privately.",
+					@"Error when the array cache directory failed privacy preparation."),
+				NSFilePathErrorKey: parentPath }];
+		}
+		return NO;
+	}
+	return YES;
+}
 
 @implementation MADArrayCaching {
 	MADObjectInitalized _hasNumberOfRows;
@@ -197,12 +250,12 @@ void sqliteCallbackFunc(void *foo, const char* statement) {
 		[self layoutCloseDatabase];
 		return;
 	}
-	sqlite3_finalize(_statementInsert);
-	sqlite3_finalize(_statementSelect);
-	sqlite3_finalize(_statementCount);
-	_statementCount = NULL;
-	_statementInsert = NULL;
-	_statementSelect = NULL;
+	if (_statementInsert != NULL) { sqlite3_finalize(_statementInsert); _statementInsert = NULL; }
+	if (_statementSelect != NULL) { sqlite3_finalize(_statementSelect); _statementSelect = NULL; }
+	if (_statementCount != NULL) { sqlite3_finalize(_statementCount); _statementCount = NULL; }
+	[_cachedElements removeAllObjects];
+	_numberOfRows = 0;
+	_hasNumberOfRows = MADObjectInitalizedNotSets;
 	// Close the handle so a caller discarding scratch can remove its files
 	// (Windows refuses to delete a file with an open handle).  The object is
 	// only finalized when it is being discarded; endBulkInserts reopens instead.
@@ -294,29 +347,37 @@ static NSError *MADArrayCachingInitializationErrorWithUnderlying(NSInteger code,
 																   NSError *underlying);
 
 - (BOOL)reopenDatabaseAtUrl:(NSURL *)url error:(NSError * _Nullable __autoreleasing *)error {
-	if (url != nil) {
-		NSError *privacyError = nil;
-		if (![MADPrivateStorage prepareManagedFileAtURL: url
-										 createIfMissing: YES
-												   error: &privacyError]) {
-			if (error != NULL) {
-				*error = MADArrayCachingInitializationErrorWithUnderlying(
-					MADDatabaseSqlite3ErrorConnectFailed,
-					privacyError.localizedDescription ?: NSLocalizedString(@"The cached row database could not be opened.",
-						@"Error when the array cache database could not be initialized."),
-					privacyError);
-			}
-			return NO;
-		}
+	if (url == nil) {
+		NSError *failure = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorFileNotFound,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache location could not be resolved."));
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	NSError *privacyError = nil;
+	BOOL directoryOK = MADArrayCachingPrepareStorageDirectory(url, &privacyError);
+	if (!directoryOK || ![MADPrivateStorage prepareManagedFileAtURL: url
+													   createIfMissing: YES
+																 error: &privacyError]) {
+		NSError *failure = MADArrayCachingInitializationErrorWithUnderlying(
+			MADDatabaseSqlite3ErrorConnectFailed,
+			privacyError.localizedDescription ?: NSLocalizedString(@"The cached row database could not be opened.",
+				@"Error when the array cache database could not be initialized."),
+			privacyError);
+		if (error != NULL) *error = failure;
+		return NO;
 	}
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 	[database setDatabaseConnection:databaseConnection];
+	NSError *openError = nil;
 	BOOL opened = [database openDatabaseWithFlags:(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
 													SQLITE_OPEN_SHAREDCACHE | SQLITE_OPEN_FULLMUTEX)
-											error:error];
+											error:&openError];
 	if (!opened) {
 		[database closeDatabaseConnectionIfOpen];
+		if (error != NULL) *error = openError ?: MADArrayCachingInitializationError(
+			MADDatabaseSqlite3ErrorConnectFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache database could not be initialized."));
 		return NO;
 	}
 
@@ -344,6 +405,33 @@ static NSError *MADArrayCachingInitializationErrorWithUnderlying(NSInteger code,
 	return [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain code: code userInfo: userInfo];
 }
 
+- (void)arrayResetLegacyRuntimeState {
+	if (_statementInsert != NULL) { sqlite3_finalize(_statementInsert); _statementInsert = NULL; }
+	if (_statementSelect != NULL) { sqlite3_finalize(_statementSelect); _statementSelect = NULL; }
+	if (_statementCount != NULL) { sqlite3_finalize(_statementCount); _statementCount = NULL; }
+	if (self.database != nil) {
+		[self.database closeDatabaseConnectionIfOpen];
+		self.database = nil;
+	}
+	[_cachedElements removeAllObjects];
+	_numberOfRows = 0;
+	_hasNumberOfRows = MADObjectInitalizedNotSets;
+}
+
+- (void)layoutResetRuntimeState {
+	[self layoutFinalizeStatements];
+	[self layoutClearDecodedCache];
+	if (self.database != nil) {
+		[self.database closeDatabaseConnectionIfOpen];
+		self.database = nil;
+	}
+	_layoutBulkOpen = NO;
+	_layoutBuildFailed = NO;
+	_layoutBulkCount = 0;
+	_numberOfRows = 0;
+	_hasNumberOfRows = MADObjectInitalizedNotSets;
+}
+
 #if defined(MAD_TEST_HOOKS)
 static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	const char *hook = getenv("MAD_TEST_FAIL_ARRAY_CACHE_INIT");
@@ -357,6 +445,7 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 
 - (BOOL)initializeDatabaseWithError:(NSError * _Nullable __autoreleasing *)error {
 	self.state = MADArrayCachingStateLoading;
+	_bulkInsertError = nil;
 #if defined(MAD_TEST_HOOKS)
 	if (getenv("MAD_TEST_THROW_ARRAY_CACHE_INIT") != NULL) {
 		@throw [NSException exceptionWithName: @"MADTestInjectedException"
@@ -365,27 +454,35 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	}
 	if (MADArrayCachingTestFailureHooked(self.identifier)) {
 		self.state = MADArrayCachingStateUnknown;
-		if (error != NULL) {
-			*error = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorConnectFailed,
-				NSLocalizedString(@"The report could not be rendered.", @"Error when array cache initialization is injected to fail."));
-		}
+		NSError *failure = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorConnectFailed,
+			NSLocalizedString(@"The report could not be rendered.", @"Error when array cache initialization is injected to fail."));
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 #endif
 	if (_usesLayoutRecords) {
 		return [self initializeLayoutDatabaseWithError:error];
 	}
+	// A reinitialization never keeps the previous connection or statements.
+	[self arrayResetLegacyRuntimeState];
 	NSURL *url = [self url];
 	if (url == nil) {
 		self.state = MADArrayCachingStateUnknown;
-		if (error != NULL) {
-			*error = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorFileNotFound,
-				NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache location could not be resolved."));
-		}
+		NSError *failure = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorFileNotFound,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache location could not be resolved."));
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
-	if (![self reopenDatabaseAtUrl: url error: error]) {
+	NSError *openError = nil;
+	if (![self reopenDatabaseAtUrl: url error: &openError]) {
+		[self arrayResetLegacyRuntimeState];
 		self.state = MADArrayCachingStateUnknown;
+		NSError *failure = openError ?: MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorConnectFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache database could not be initialized."));
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	if (![self.database tableExist:MTArrayCachedTableName]) {
@@ -395,15 +492,18 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		columnKey.notNull = YES;
 		columnKey.autoIncrement = NO;
 
+		NSError *columnError = nil;
 		if (![self addColumn: columnKey toTable: MTArrayCachedTableName
 				  columnName: columnKey.identifier
 				 createTable: YES
 					  unique: NO
-					   error: error]) {
-			[self finalizeDatabase];
-			[self.database closeDatabaseConnectionIfOpen];
-			self.database = nil;
+					   error: &columnError]) {
+			[self arrayResetLegacyRuntimeState];
 			self.state = MADArrayCachingStateUnknown;
+			NSError *failure = columnError ?: MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
+				NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache table could not be created."));
+			[self layoutSetBulkError:failure];
+			if (error != NULL) *error = failure;
 			return NO;
 		}
 
@@ -414,15 +514,17 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		columnValue.autoIncrement = NO;
 
 		if (![self addColumn: columnValue
-					 toTable: MTArrayCachedTableName
-				  columnName: columnValue.identifier
-				 createTable: NO
-					  unique: NO
-					   error: error]) {
-			[self finalizeDatabase];
-			[self.database closeDatabaseConnectionIfOpen];
-			self.database = nil;
+					   toTable: MTArrayCachedTableName
+					columnName: columnValue.identifier
+					createTable: NO
+						unique: NO
+						 error: &columnError]) {
+			[self arrayResetLegacyRuntimeState];
 			self.state = MADArrayCachingStateUnknown;
+			NSError *failure = columnError ?: MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
+				NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache table could not be created."));
+			[self layoutSetBulkError:failure];
+			if (error != NULL) *error = failure;
 			return NO;
 		}
 
@@ -432,18 +534,17 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		self.state = MADArrayCachingStateLoaded;
 	}
 	if (![self prepareStatements]) {
-		[self finalizeDatabase];
-		[self.database closeDatabaseConnectionIfOpen];
-		self.database = nil;
+		[self arrayResetLegacyRuntimeState];
 		self.state = MADArrayCachingStateUnknown;
-		if (error != NULL) {
-			*error = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
-				NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache statements could not be prepared."));
-		}
+		NSError *failure = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache statements could not be prepared."));
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	_numberOfRows = 0;
 	_hasNumberOfRows = MADObjectInitalizedNo;
+	_bulkInsertError = nil;
 	return YES;
 }
 
@@ -463,6 +564,20 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		_layoutBulkOpen = YES;
 		return;
 	}
+	// Legacy cache: a new bulk build starts from a clean count/cache and
+	// records the first failure if the connection is no longer usable.
+	_bulkInsertError = nil;
+	if (self.database == nil || self.database.databaseHandle == NULL) {
+		NSError *failure = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorConnectFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache database is not usable."));
+		[self layoutSetBulkError:failure];
+		self.state = MADArrayCachingStateUnknown;
+		return;
+	}
+	[_cachedElements removeAllObjects];
+	_numberOfRows = 0;
+	_hasNumberOfRows = MADObjectInitalizedYes;
+	self.state = MADArrayCachingStateEmpty;
 	[self.database beginBulkInsert];
 }
 
@@ -522,10 +637,38 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		_layoutBulkCount = 0;
 		return;
 	}
-	[self.database endBulkInsert];
+	// Legacy cache: finish the driver transaction, finalize our statements
+	// before the driver closes its handle, then reopen and prepare statements.
+	// Both results are checked and recorded; a failure leaves no stale
+	// connection, row count, cached object or successful state.
+	if (_statementInsert != NULL) { sqlite3_finalize(_statementInsert); _statementInsert = NULL; }
+	if (_statementSelect != NULL) { sqlite3_finalize(_statementSelect); _statementSelect = NULL; }
+	if (_statementCount != NULL) { sqlite3_finalize(_statementCount); _statementCount = NULL; }
+	if (self.database != nil) {
+		[self.database endBulkInsert];
+		self.database = nil;
+	}
 	NSURL *url = [self url];
-	[self reopenDatabaseAtUrl: url error: NULL];
-	[self prepareStatements];
+	NSError *reopenError = nil;
+	if (url == nil || ![self reopenDatabaseAtUrl: url error: &reopenError]) {
+		NSError *failure = reopenError ?: MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorFileNotFound,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache location could not be resolved."));
+		[self layoutSetBulkError:failure];
+		[self arrayResetLegacyRuntimeState];
+		self.state = MADArrayCachingStateUnknown;
+		return;
+	}
+	if (![self prepareStatements]) {
+		NSError *failure = MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache statements could not be prepared."));
+		[self layoutSetBulkError:failure];
+		[self arrayResetLegacyRuntimeState];
+		self.state = MADArrayCachingStateUnknown;
+		return;
+	}
+	[_cachedElements removeAllObjects];
+	_hasNumberOfRows = MADObjectInitalizedYes;
+	self.state = _numberOfRows > 0 ? MADArrayCachingStateLoaded : MADArrayCachingStateEmpty;
 
 }
 
@@ -544,9 +687,15 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 }
 
 - (BOOL)prepareStatements {
-	return [self prepareStatementInsert] &&
-		[self prepareStatementSelect] &&
-		[self prepareStatementCount];
+	BOOL ok = [self prepareStatementInsert];
+	if (ok) ok = [self prepareStatementSelect];
+	if (ok) ok = [self prepareStatementCount];
+	if (!ok) {
+		if (_statementInsert != NULL) { sqlite3_finalize(_statementInsert); _statementInsert = NULL; }
+		if (_statementSelect != NULL) { sqlite3_finalize(_statementSelect); _statementSelect = NULL; }
+		if (_statementCount != NULL) { sqlite3_finalize(_statementCount); _statementCount = NULL; }
+	}
+	return ok;
 }
 
 - (BOOL)prepareStatementInsert {
@@ -561,21 +710,28 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	__block BOOL success = YES;
 	if (_statementInsert == NULL) {
 		MADDatabaseSqlite3 *database = self.database;
+		if (database == nil || database->_database == NULL) return NO;
 		__block sqlite3_stmt *stmt_insert = _statementInsert;
-		dispatch_sync(self.archivingQueue, ^{
+		void (^prepareBlock)(void) = ^{
 			@autoreleasepool {
-				
 				int prepare_result = sqlite3_prepare_v2(database->_database, queryString.UTF8String, -1, &stmt_insert, NULL);
 				success = prepare_result == SQLITE_OK;
 				if (!success) {
-					os_log_error(caching_log, "sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+					if (database->_database != NULL) {
+						os_log_error(caching_log, "sqlite3_prepare_v2 failed (%s).", (char *)sqlite3_errmsg(database->_database));
+					}
 					if (stmt_insert != NULL) {
 						sqlite3_finalize(stmt_insert);
 						stmt_insert = NULL;
 					}
 				}
 			}
-		});
+		};
+		if (self.archivingQueue != nil) {
+			dispatch_sync(self.archivingQueue, prepareBlock);
+		} else {
+			prepareBlock();
+		}
 		_statementInsert = stmt_insert;
 	}
 	return success;
@@ -593,6 +749,7 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	BOOL success = YES;
 	if (_statementSelect == NULL) {
 		MADDatabaseSqlite3 *database = self.database;
+		if (database == nil || database->_database == NULL) return NO;
 		int prepare_result = sqlite3_prepare_v2(database->_database, queryString.UTF8String, -1,
 									 &_statementSelect, NULL);
 		success = prepare_result == SQLITE_OK;
@@ -620,6 +777,7 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	BOOL success = YES;
 	if (_statementCount == NULL) {
 		MADDatabaseSqlite3 *database = self.database;
+		if (database == nil || database->_database == NULL) return NO;
 		int prepare_result = sqlite3_prepare_v2(database->_database, queryString.UTF8String, -1, &_statementCount, NULL);
 		success = prepare_result == SQLITE_OK;
 		if (!success) {
@@ -737,6 +895,13 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		}
 		return;
 	}
+	if (_bulkInsertError != nil || self.database == nil || _statementInsert == NULL) {
+		NSError *failure = _bulkInsertError ?: MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache database is not usable."));
+		[self layoutSetBulkError:failure];
+		self.state = MADArrayCachingStateUnknown;
+		return;
+	}
 	long long numberOfRows = _numberOfRows;
 	sqlite3_stmt *statementInsert = _statementInsert;
 	id objectToAdd = object;
@@ -784,6 +949,11 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	if (outObject != NULL) *outObject = nil;
 	if (error != NULL) *error = nil;
 	if (_usesLayoutRecords) {
+		if (self.state == MADArrayCachingStateUnknown) {
+			NSError *failure = _bulkInsertError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+			if (error != NULL) *error = failure;
+			return NO;
+		}
 		if (index >= self.count) return YES;
 		NSNumber *key = @(index);
 		id cached = [self layoutDecodedObjectForKey:key];
@@ -808,6 +978,12 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		return YES;
 	}
 
+	if (_bulkInsertError != nil || self.database == nil || self.database.databaseHandle == NULL || _statementSelect == NULL) {
+		NSError *failure = _bulkInsertError ?: MADArrayCachingInitializationError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The cached row database could not be opened.", @"Error when the array cache database is not usable."));
+		if (error != NULL) *error = failure;
+		return NO;
+	}
 	// Legacy NSKeyedArchiver cache path: the render cache is read many times a
 	// second during layout, and the disk read plus the unarchive dominate each
 	// access.  Serve every element from memory after its first read; NSNull
@@ -914,6 +1090,11 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	if (_hasNumberOfRows != MADObjectInitalizedYes) {
 		sqlite_int64 count = 0;
 		sqlite3_stmt *stmt_count = _statementCount;
+		if (stmt_count == NULL) {
+			_hasNumberOfRows = MADObjectInitalizedYes;
+			_numberOfRows = 0;
+			return 0;
+		}
 
 		int stepResult = sqlite3_step(stmt_count);
 		if (stepResult == SQLITE_ROW) {
@@ -1022,14 +1203,15 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 		return NO;
 	}
 	NSError *privacyError = nil;
-	if (![MADPrivateStorage prepareManagedFileAtURL: url
-									 createIfMissing: YES
-											   error: &privacyError]) {
+	BOOL directoryOK = MADArrayCachingPrepareStorageDirectory(url, &privacyError);
+	if (!directoryOK || ![MADPrivateStorage prepareManagedFileAtURL: url
+													   createIfMissing: YES
+																 error: &privacyError]) {
+		NSError *layoutError = [self layoutErrorWithCode: MADLayoutRecordErrorStoreRead
+												 reason: privacyError.localizedDescription];
+		NSMutableDictionary *userInfo = [layoutError.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+		if (privacyError != nil) userInfo[NSUnderlyingErrorKey] = privacyError;
 		if (error != NULL) {
-			NSError *layoutError = [self layoutErrorWithCode: MADLayoutRecordErrorStoreRead
-													 reason: privacyError.localizedDescription];
-			NSMutableDictionary *userInfo = [layoutError.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
-			if (privacyError != nil) userInfo[NSUnderlyingErrorKey] = privacyError;
 			*error = [NSError errorWithDomain: layoutError.domain code: layoutError.code userInfo: userInfo];
 		}
 		return NO;
@@ -1037,10 +1219,12 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:url];
 	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 	[database setDatabaseConnection:databaseConnection];
+	NSError *openError = nil;
 	BOOL opened = [database openDatabaseWithFlags:(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
-											error:error];
+											error:&openError];
 	if (!opened) {
 		[database closeDatabaseConnectionIfOpen];
+		if (error != NULL) *error = openError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
 		return NO;
 	}
 	sqlite3_busy_timeout((sqlite3 *)database->_database, 5000);
@@ -1217,36 +1401,50 @@ static BOOL MADArrayCachingTestFailureHooked(NSString *identifier) {
 }
 
 - (BOOL)initializeLayoutDatabaseWithError:(NSError * _Nullable __autoreleasing *)error {
+	// A reinitialization never keeps previous statements, decoded pages,
+	// connection or row count; any failure below leaves the store unusable.
+	[self layoutResetRuntimeState];
+	_bulkInsertError = nil;
 	self.state = MADArrayCachingStateLoading;
 	NSURL *url = [self url];
 	if (url == nil) {
 		self.state = MADArrayCachingStateUnknown;
-		if (error != NULL) *error = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		NSError *failure = [self layoutErrorWithCode:MADLayoutRecordErrorStoreSchema reason:nil];
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	NSString *urlPath = url.path;
 	BOOL existed = urlPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:urlPath];
-	if (![self layoutOpenDatabaseWithError:error]) {
+	NSError *openError = nil;
+	if (![self layoutOpenDatabaseWithError:&openError]) {
+		[self layoutResetRuntimeState];
 		self.state = MADArrayCachingStateUnknown;
+		NSError *failure = openError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	BOOL ok = NO;
+	NSError *stepError = nil;
 	if (!existed) {
-		if ([self layoutCreateSchemaWithError:error]) {
+		if ([self layoutCreateSchemaWithError:&stepError]) {
 			_numberOfRows = 0;
 			_hasNumberOfRows = MADObjectInitalizedYes;
 			self.state = MADArrayCachingStateEmpty;
-			ok = [self layoutPrepareStatementsWithError:error];
+			ok = [self layoutPrepareStatementsWithError:&stepError];
 		}
 	} else {
-		if ([self layoutValidateExistingStoreWithError:error]) {
-			ok = [self layoutPrepareStatementsWithError:error];
+		if ([self layoutValidateExistingStoreWithError:&stepError]) {
+			ok = [self layoutPrepareStatementsWithError:&stepError];
 		}
 	}
 	if (!ok) {
-		[self layoutFinalizeStatements];
-		[self layoutCloseDatabase];
+		[self layoutResetRuntimeState];
 		self.state = MADArrayCachingStateUnknown;
+		NSError *failure = stepError ?: [self layoutErrorWithCode:MADLayoutRecordErrorStoreRead reason:nil];
+		[self layoutSetBulkError:failure];
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	_bulkInsertError = nil;

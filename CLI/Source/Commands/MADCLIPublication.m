@@ -485,6 +485,33 @@ static BOOL MADCLICopyPublicationFileAtomically(NSURL *source,
 	return YES;
 }
 
+/// Copies a result row database with SQLite's online backup API so an active
+/// session connection's POSIX locks are preserved (the generic byte copy opens
+/// and closes the source descriptor independently).  The destination is still
+/// written through an owner-private temporary and atomic replacement.
+static BOOL MADCLICopyPublicationDatabaseAtomically(NSURL *source,
+												   NSURL *destination,
+												   NSError **error) {
+	if (source == nil || destination == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The publication database path is missing.", @"refresh", nil, nil);
+		return NO;
+	}
+	if ([source.path isEqualToString: destination.path]) return YES;
+	NSError *copyError = nil;
+	if (![MADDatabaseSqlite3 copyDatabaseAtURL: source toURL: destination durable: YES error: &copyError]) {
+		if (error) *error = copyError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+			@"The staged publication database could not be copied privately.", @"refresh", nil, nil);
+		return NO;
+	}
+	if (!MADPublicationSyncParentDirectory(destination.path)) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The staged publication directory could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
 /// Stages a result that was computed in a session cache into the shared cache
 /// under its generation name.  The row database is checkpointed and both files
 /// are copied before the receipt transaction starts; the receipt names the
@@ -507,7 +534,7 @@ static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
 		[result.identifier stringByAppendingPathExtension: @"maddb"]];
 	NSURL *destinationMap = [cacheDirectory URLByAppendingPathComponent:
 		[result.identifier stringByAppendingPathExtension: @"mdcache"]];
-	if (!MADCLICopyPublicationFileAtomically(sourceRow, destinationRow, error)) return NO;
+	if (!MADCLICopyPublicationDatabaseAtomically(sourceRow, destinationRow, error)) return NO;
 	if (!MADCLICopyPublicationFileAtomically(sourceMap, destinationMap, error)) return NO;
 	NSString *sidecarName = [result.identifier stringByAppendingString: @".telemetry.json"];
 	NSURL *sourceSidecar = [sourceMap.URLByDeletingLastPathComponent URLByAppendingPathComponent: sidecarName];

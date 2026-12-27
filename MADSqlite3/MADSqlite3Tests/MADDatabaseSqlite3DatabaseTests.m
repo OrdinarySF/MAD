@@ -14,6 +14,8 @@
 //
 
 #import <XCTest/XCTest.h>
+#import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADURLFactory.h>
 
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
@@ -1182,6 +1184,8 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
 	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
 	sqlite3_close(handle);
+	NSError *protectError = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:live createIfMissing:NO error:&protectError], @"%@", protectError);
 
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
 	table.cacheDelegate = delegate;
@@ -1195,6 +1199,66 @@ static BOOL MADLayoutTestWriteRecord(NSURL *url, NSUInteger page, NSData *record
 
 	NSURL *resolved = [reloaded valueForKey: @"urlFastCache"];
 	XCTAssertEqualObjects(resolved.path, live.path);
+}
+
+- (void)testLoadWithPlistRefusesHistoricalAbsoluteUrlOutsideNamespace {
+	NSURL *tempDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+	NSURL *otherDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-historical-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	NSFileManager *fm = [NSFileManager defaultManager];
+	XCTAssertTrue([fm createDirectoryAtURL:tempDirectory withIntermediateDirectories:YES attributes:nil error:NULL]);
+	XCTAssertTrue([fm createDirectoryAtURL:otherDirectory withIntermediateDirectories:YES attributes:nil error:NULL]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = tempDirectory;
+	NSURL *unrelated = [otherDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	XCTAssertEqual(sqlite3_open(unrelated.path.UTF8String, &handle), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(handle);
+	[[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0644} ofItemAtPath:unrelated.path error:NULL];
+	NSData *beforeBytes = [NSData dataWithContentsOfURL:unrelated];
+	NSDictionary *beforeAttrs = [fm attributesOfItemAtPath:unrelated.path error:NULL];
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
+	plist[@"urlFastCache"] = unrelated.absoluteString;
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	NSError *error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:plist error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:unrelated], beforeBytes);
+	XCTAssertEqual([[fm attributesOfItemAtPath:unrelated.path error:NULL][NSFilePosixPermissions] unsignedShortValue],
+				   [beforeAttrs[NSFilePosixPermissions] unsignedShortValue]);
+	[fm removeItemAtURL:tempDirectory error:NULL];
+	[fm removeItemAtURL:otherDirectory error:NULL];
+}
+
+- (void)testLoadWithPlistRefusesPermissiveHistoricalAbsoluteUrlInNamespace {
+	NSURL *tempDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+	NSFileManager *fm = [NSFileManager defaultManager];
+	XCTAssertTrue([fm createDirectoryAtURL:tempDirectory withIntermediateDirectories:YES attributes:nil error:NULL]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = tempDirectory;
+	NSURL *live = [tempDirectory URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	sqlite3 *handle = NULL;
+	XCTAssertEqual(sqlite3_open(live.path.UTF8String, &handle), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE t7 (c INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(handle);
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegate;
+	NSMutableDictionary *plist = [[table copyPlist] mutableCopy];
+	plist[@"urlFastCache"] = live.absoluteString;
+	MADDataTableFast *reloaded = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	reloaded.cacheDelegate = delegate;
+	[[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0644} ofItemAtPath:live.path error:NULL];
+	XCTAssertFalse([MADPrivateStorage managedFileIsPrivateAtURL:live]);
+	NSError *error = nil;
+	XCTAssertFalse([reloaded loadWithPlist:plist error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertFalse([MADPrivateStorage managedFileIsPrivateAtURL:live], @"historical absolute URL load must not tighten the file");
+	XCTAssertEqual([[fm attributesOfItemAtPath:live.path error:NULL][NSFilePosixPermissions] unsignedShortValue] & 0777, 0644);
+	[fm removeItemAtURL:tempDirectory error:NULL];
 }
 
 - (void)testLoadWithPlistFailsWhenTheRowFileIsMissingWithoutCreatingIt {
@@ -2497,6 +2561,340 @@ static MADDatabaseDataBinding *MADDatabaseTestMalformedBinding(MADDataType datat
 	sqlite3_finalize(statement);
 	XCTAssertEqualObjects(rows, (@[ @[@7, @8, @9], @[@13, @14, @15] ]),
 						  @"only the two completely bound rows exist");
+}
+
+#pragma mark - BUG-083 correction: failed reconnect, bulk failure and layout state
+
+static long long MADCorrectionRowCount(NSURL *url) {
+	sqlite3 *handle = NULL;
+	if (sqlite3_open_v2(url.path.UTF8String, &handle, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+		if (handle != NULL) sqlite3_close(handle);
+		return -1;
+	}
+	sqlite3_stmt *statement = NULL;
+	long long count = -1;
+	if (sqlite3_prepare_v2(handle, "SELECT COUNT(*) FROM t7;", -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		count = sqlite3_column_int64(statement, 0);
+	}
+	if (statement != NULL) sqlite3_finalize(statement);
+	sqlite3_close(handle);
+	return count;
+}
+
+- (void)testDataTableFastFailedReconnectDetachesStaleConnections {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *directoryA = self.tempDirectory;
+	NSURL *directoryB = [self.tempDirectory URLByAppendingPathComponent:@"other" isDirectory:YES];
+	XCTAssertTrue([fm createDirectoryAtURL:directoryB withIntermediateDirectories:YES attributes:nil error:NULL]);
+	NSURL *blockedPath = [directoryB URLByAppendingPathComponent:@"7.maddb" isDirectory:YES];
+	XCTAssertTrue([fm createDirectoryAtURL:blockedPath withIntermediateDirectories:YES attributes:nil error:NULL]);
+	MADArrayCachingDirectoryDouble *delegateA = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateA.directory = directoryA;
+	MADArrayCachingDirectoryDouble *delegateB = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateB.directory = directoryB;
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	table.cacheDelegate = delegateA;
+	XCTAssertNil(table.storageError);
+	[table addColumn:[self makeColumnWithIdentifier:@"name" type:MADDataTypeString]];
+	NSError *error = nil;
+	XCTAssertTrue([table addRowWithDataForFieldKeys:@{ @"name": @"alpha" } error:&error], @"%@", error);
+	XCTAssertNotNil([table dataForRow:1 column:@"name" error:&error], @"%@", error);
+	NSURL *rowA = [directoryA URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	NSData *bytesBefore = [NSData dataWithContentsOfURL:rowA];
+	XCTAssertGreaterThan(bytesBefore.length, (NSUInteger)0);
+	table.cacheDelegate = delegateB;
+	XCTAssertNotNil(table.storageError);
+	XCTAssertNil(table.databaseForSelects);
+	XCTAssertEqual(MADCorrectionRowCount(rowA), 1);
+	error = nil;
+	XCTAssertFalse([table addRowWithDataForFieldKeys:@{ @"name": @"beta" } error:&error]);
+	XCTAssertNotNil(error);
+	error = nil;
+	XCTAssertNil([table dataForRow:1 column:@"name" error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertFalse([table addRowWithDataForFieldKeys:@{ @"name": @"beta" } error:NULL]);
+	(void)[table dataForRow:1 column:@"name" error:NULL];
+	[table removeAllObjects];
+	[table beginBulkInsert];
+	XCTAssertNotNil(table.storageError);
+	XCTAssertFalse([table addRowWithDataForFieldKeys:@{ @"name": @"beta" } error:NULL]);
+	[table endBulkInsert];
+	XCTAssertEqual(MADCorrectionRowCount(rowA), 1);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:rowA], bytesBefore);
+
+	XCTAssertTrue([fm removeItemAtURL:blockedPath error:NULL]);
+	MADDataTableFast *seedB = [[MADDataTableFast alloc] initWithId:7 cacheDirectory:directoryB];
+	[seedB addColumn:[self makeColumnWithIdentifier:@"name" type:MADDataTypeString]];
+	XCTAssertTrue([seedB addRowWithDataForFieldKeys:@{ @"name": @"bravo" } error:&error], @"%@", error);
+	[seedB closeConnections];
+	table.cacheDelegate = delegateB;
+	XCTAssertNil(table.storageError);
+	XCTAssertNotNil(table.databaseForSelects);
+	error = nil;
+	XCTAssertNotNil([table dataForRow:1 column:@"name" error:&error], @"%@", error);
+	[table closeConnections];
+	XCTAssertEqual(MADCorrectionRowCount([directoryB URLByAppendingPathComponent:@"7.maddb"]), 1);
+	XCTAssertEqual(MADCorrectionRowCount(rowA), 1);
+}
+
+- (void)testDataTableFastFailedReadOnlyTransitionDetachesStaleConnection {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *directoryA = self.tempDirectory;
+	NSURL *directoryB = [self.tempDirectory URLByAppendingPathComponent:@"other" isDirectory:YES];
+	XCTAssertTrue([fm createDirectoryAtURL:directoryB withIntermediateDirectories:YES attributes:nil error:NULL]);
+	MADArrayCachingDirectoryDouble *delegateA = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateA.directory = directoryA;
+	MADArrayCachingDirectoryDouble *delegateB = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateB.directory = directoryB;
+	MADDataTableFast *seed = [[MADDataTableFast alloc] initWithId:7 cacheDirectory:directoryA];
+	[seed addColumn:[self makeColumnWithIdentifier:@"name" type:MADDataTypeString]];
+	NSError *error = nil;
+	XCTAssertTrue([seed addRowWithDataForFieldKeys:@{ @"name": @"alpha" } error:&error], @"%@", error);
+	[seed closeConnections];
+	NSURL *rowB = [directoryB URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:rowB createIfMissing:YES error:&error], @"%@", error);
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 fromCache:YES];
+	[table prepareForReadOnlyCache];
+	table.cacheDelegate = delegateA;
+	XCTAssertNil(table.storageError);
+	XCTAssertNotNil(table.databaseForSelects);
+	NSURL *rowA = [directoryA URLByAppendingPathComponent:@"7.maddb" isDirectory:NO];
+	NSData *bytesBefore = [NSData dataWithContentsOfURL:rowA];
+	table.cacheDelegate = delegateB;
+	XCTAssertNotNil(table.storageError);
+	XCTAssertNil(table.databaseForSelects);
+	error = nil;
+	XCTAssertNil([table dataForRow:1 column:@"name" error:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:rowA], bytesBefore);
+	table.cacheDelegate = delegateA;
+	XCTAssertNotNil(table.databaseForSelects);
+	NSMutableDictionary *badPlist = [NSMutableDictionary dictionary];
+	badPlist[@"urlFastCache"] = [NSString stringWithFormat:@"%@/%@", directoryB.path, @"7.maddb"];
+	NSError *loadError = nil;
+	XCTAssertFalse([table loadWithPlist:badPlist error:&loadError]);
+	XCTAssertNotNil(loadError);
+	XCTAssertNil(table.databaseForSelects);
+	XCTAssertNotNil(table.storageError, @"%@", table.storageError);
+}
+
+- (void)testArrayCachingLegacyBulkCompletionAndReopenFailure {
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"correctionLegacy"
+														  cachedDelegate:delegate
+																   types:[NSSet setWithObject:[NSString class]]];
+	NSError *error = nil;
+	XCTAssertTrue([cache initializeDatabaseWithError:&error], @"%@", error);
+	[cache beginBulkInserts];
+	[cache addObject:@"alpha"];
+	[cache addObject:@"bravo"];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	XCTAssertEqual(cache.state, MADArrayCachingStateLoaded);
+	XCTAssertEqual(cache.count, (NSUInteger)2);
+	XCTAssertEqualObjects([cache objectAtIndex:0], @"alpha");
+	XCTAssertEqualObjects([cache objectAtIndex:1], @"bravo");
+	[cache finalizeDatabase];
+
+	MADArrayCachingDirectoryDouble *delegateFail = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegateFail.directory = self.tempDirectory;
+	MADArrayCaching *failing = [[MADArrayCaching alloc] initWithIdentifier:@"correctionLegacyFail"
+														   cachedDelegate:delegateFail
+																	types:[NSSet setWithObject:[NSString class]]];
+	XCTAssertTrue([failing initializeDatabaseWithError:NULL]);
+	[failing beginBulkInserts];
+	[failing addObject:@"committed-in-A"];
+	NSURL *blocker = [self.tempDirectory URLByAppendingPathComponent:@"not-a-directory" isDirectory:NO];
+	XCTAssertTrue([[NSFileManager defaultManager] createFileAtPath:blocker.path contents:[NSData data] attributes:nil]);
+	delegateFail.directory = blocker;
+	[failing endBulkInserts];
+	XCTAssertNotNil(failing.bulkInsertError);
+	XCTAssertEqual(failing.state, MADArrayCachingStateUnknown);
+	XCTAssertEqual(failing.count, (NSUInteger)0);
+	error = nil;
+	id object = @"sentinel";
+	XCTAssertFalse([failing objectAtIndex:0 object:&object error:&error]);
+	XCTAssertNotNil(error);
+	NSError *firstError = [failing.bulkInsertError copy];
+	[failing endBulkInserts];
+	XCTAssertNotNil(failing.bulkInsertError);
+	XCTAssertEqualObjects(failing.bulkInsertError.domain, firstError.domain);
+	XCTAssertEqual(failing.bulkInsertError.code, firstError.code);
+	delegateFail.directory = self.tempDirectory;
+	error = nil;
+	XCTAssertTrue([failing initializeDatabaseWithError:&error], @"%@", error);
+	XCTAssertNil(failing.bulkInsertError);
+	XCTAssertEqual(failing.count, (NSUInteger)1);
+	XCTAssertEqualObjects([failing objectAtIndex:0], @"committed-in-A");
+	[failing finalizeDatabase];
+}
+
+- (void)testArrayCachingLegacyStatementPreparationFailure {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *directoryA = self.tempDirectory;
+	NSURL *directoryB = [self.tempDirectory URLByAppendingPathComponent:@"other" isDirectory:YES];
+	XCTAssertTrue([fm createDirectoryAtURL:directoryB withIntermediateDirectories:YES attributes:nil error:NULL]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = directoryA;
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"correctionPrep"
+														  cachedDelegate:delegate
+																   types:[NSSet setWithObject:[NSString class]]];
+	XCTAssertTrue([cache initializeDatabaseWithError:NULL]);
+	[cache beginBulkInserts];
+	[cache addObject:@"alpha-in-A"];
+	NSURL *badURL = [directoryB URLByAppendingPathComponent:@"correctionPrep.madac"];
+	NSError *error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:badURL createIfMissing:YES error:&error], @"%@", error);
+	sqlite3 *handle = NULL;
+	XCTAssertEqual(sqlite3_open(badURL.path.UTF8String, &handle), SQLITE_OK);
+	XCTAssertEqual(sqlite3_exec(handle, "CREATE TABLE wrong_schema (x INTEGER);", NULL, NULL, NULL), SQLITE_OK);
+	sqlite3_close(handle);
+	delegate.directory = directoryB;
+	[cache endBulkInserts];
+	XCTAssertNotNil(cache.bulkInsertError);
+	XCTAssertEqual(cache.state, MADArrayCachingStateUnknown);
+	XCTAssertEqual(cache.count, (NSUInteger)0);
+	error = nil;
+	id object = nil;
+	XCTAssertFalse([cache objectAtIndex:0 object:&object error:&error]);
+	XCTAssertNotNil(error);
+	delegate.directory = directoryA;
+	error = nil;
+	XCTAssertTrue([cache initializeDatabaseWithError:&error], @"%@", error);
+	XCTAssertEqual(cache.count, (NSUInteger)1);
+	XCTAssertEqualObjects([cache objectAtIndex:0], @"alpha-in-A");
+	[cache finalizeDatabase];
+}
+
+- (void)testLayoutInitializationFailureClearsOldStateAndDecodedPages {
+	NSURL *directoryA = self.tempDirectory;
+	NSURL *directoryB = [self.tempDirectory URLByAppendingPathComponent:@"other" isDirectory:YES];
+	XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtURL:directoryB
+											 withIntermediateDirectories:YES attributes:nil error:NULL]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = directoryA;
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"correctionLayoutih{612, 792}_gen"
+														  cachedDelegate:delegate types:types
+															  recordKind:MADLayoutRecordKindRowIDs
+														  identityDigest:MADLayoutTestDigestA()
+													   decodedByteBudget:1048576];
+	XCTAssertTrue([cache initializeDatabaseWithError:NULL]);
+	[cache beginBulkInserts];
+	for (NSUInteger i = 0; i < 2; i++) [cache addObject:[self layoutValuesForPage:i]];
+	[cache endBulkInserts];
+	XCTAssertNil(cache.bulkInsertError);
+	XCTAssertEqualObjects([cache objectAtIndex:0], [self layoutValuesForPage:0]);
+	XCTAssertGreaterThan(cache.decodedByteUsage, (NSUInteger)0);
+	NSURL *blocker = [self.tempDirectory URLByAppendingPathComponent:@"not-a-directory" isDirectory:NO];
+	XCTAssertTrue([[NSFileManager defaultManager] createFileAtPath:blocker.path contents:[NSData data] attributes:nil]);
+	delegate.directory = blocker;
+	NSError *error = nil;
+	XCTAssertFalse([cache initializeDatabaseWithError:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(cache.state, MADArrayCachingStateUnknown);
+	XCTAssertNotNil(cache.bulkInsertError);
+	XCTAssertEqual(cache.decodedByteUsage, (NSUInteger)0);
+	XCTAssertEqual(cache.count, (NSUInteger)0);
+	id object = nil;
+	error = nil;
+	XCTAssertFalse([cache objectAtIndex:0 object:&object error:&error]);
+	XCTAssertNotNil(error);
+	delegate.directory = directoryA;
+	error = nil;
+	XCTAssertTrue([cache initializeDatabaseWithError:&error], @"%@", error);
+	XCTAssertEqual(cache.state, MADArrayCachingStateLoaded);
+	XCTAssertNil(cache.bulkInsertError);
+	XCTAssertEqual(cache.count, (NSUInteger)2);
+	XCTAssertEqualObjects([cache objectAtIndex:1], [self layoutValuesForPage:1]);
+	[cache finalizeDatabase];
+}
+
+- (void)testLayoutFailedStatementPreparationIsRejected {
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = self.tempDirectory;
+	NSSet *types = [NSSet setWithObjects:[NSArray class], [NSNumber class], nil];
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"correctionPrepLayoutih{612, 792}_gen"
+														  cachedDelegate:delegate types:types
+															  recordKind:MADLayoutRecordKindRowIDs
+														  identityDigest:MADLayoutTestDigestA()
+													   decodedByteBudget:1048576];
+	XCTAssertTrue([cache initializeDatabaseWithError:NULL]);
+	[cache beginBulkInserts];
+	[cache addObject:[self layoutValuesForPage:0]];
+	[cache endBulkInserts];
+	NSURL *storeURL = cache.storeURL;
+	[cache finalizeDatabase];
+	MADLayoutTestExecSQL(storeURL,
+		@"BEGIN;"
+		@"CREATE TABLE layout_manifest_v1_new ("
+		@"id INTEGER PRIMARY KEY CHECK (id = 1),"
+		@"format_version INTEGER NOT NULL,"
+		@"kind INTEGER NOT NULL,"
+		@"identity_digest TEXT NOT NULL,"
+		@"page_count INTEGER NOT NULL,"
+		@"completed INTEGER NOT NULL GENERATED ALWAYS AS (1) STORED,"
+		@"manifest_checksum INTEGER NOT NULL);"
+		@"INSERT INTO layout_manifest_v1_new (id, format_version, kind, identity_digest, page_count, manifest_checksum) "
+		@"SELECT id, format_version, kind, identity_digest, page_count, manifest_checksum FROM layout_manifest_v1;"
+		@"DROP TABLE layout_manifest_v1;"
+		@"ALTER TABLE layout_manifest_v1_new RENAME TO layout_manifest_v1;"
+		@"COMMIT;");
+	MADArrayCaching *broken = [[MADArrayCaching alloc] initWithIdentifier:@"correctionPrepLayoutih{612, 792}_gen"
+															cachedDelegate:delegate types:types
+																recordKind:MADLayoutRecordKindRowIDs
+															identityDigest:MADLayoutTestDigestA()
+													 decodedByteBudget:1048576];
+	NSError *error = nil;
+	XCTAssertFalse([broken initializeDatabaseWithError:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(broken.state, MADArrayCachingStateUnknown);
+	XCTAssertNotNil(broken.bulkInsertError);
+	id object = nil;
+	error = nil;
+	XCTAssertFalse([broken objectAtIndex:0 object:&object error:&error]);
+	XCTAssertNotNil(error);
+}
+
+- (void)testManagedConsumersRefuseFailedNamespacePreparation {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSURL *cachesRoot = [MADURLFactory newURLForLocalCacheDirectory];
+	XCTAssertNotNil(cachesRoot);
+	NSString *handle = [NSString stringWithFormat:@"plain-cache-%@", NSUUID.UUID.UUIDString];
+	NSURL *failedDirectory = [cachesRoot URLByAppendingPathComponent:handle isDirectory:YES];
+	NSError *error = nil;
+	XCTAssertTrue([fm createDirectoryAtURL:failedDirectory withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
+	[[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0755} ofItemAtPath:failedDirectory.path error:NULL];
+	NSURL *sentinel = [failedDirectory URLByAppendingPathComponent:@"keep.txt"];
+	NSData *sentinelData = [@"keep-sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinelData writeToURL:sentinel options:NSDataWritingAtomic error:&error], @"%@", error);
+	NSURL *returned = [MADURLFactory newURLForLocalCacheDirectoryNamed:handle];
+	XCTAssertNotNil(returned);
+	XCTAssertEqualObjects(returned.path, failedDirectory.path);
+	XCTAssertFalse([MADPrivateStorage managedDirectoryIsPrivateAtURL:returned]);
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:7 cacheDirectory:returned];
+	XCTAssertNotNil(table.storageError);
+	XCTAssertNil(table.databaseForSelects);
+	XCTAssertFalse([fm fileExistsAtPath:[[failedDirectory URLByAppendingPathComponent:@"7.maddb"] path]]);
+	MADArrayCachingDirectoryDouble *delegate = [[MADArrayCachingDirectoryDouble alloc] init];
+	delegate.directory = returned;
+	MADArrayCaching *cache = [[MADArrayCaching alloc] initWithIdentifier:@"failedNamespace"
+														  cachedDelegate:delegate
+																   types:[NSSet setWithObject:[NSString class]]];
+	error = nil;
+	XCTAssertFalse([cache initializeDatabaseWithError:&error]);
+	XCTAssertNotNil(error);
+	XCTAssertEqual(cache.state, MADArrayCachingStateUnknown);
+	NSArray<NSString *> *contents = [fm contentsOfDirectoryAtPath:failedDirectory.path error:NULL];
+	for (NSString *name in contents) {
+		XCTAssertFalse([name.pathExtension isEqualToString:@"madac"]);
+		XCTAssertFalse([name.pathExtension isEqualToString:@"maddb"]);
+	}
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:sentinel], sentinelData);
+	XCTAssertEqual([[fm attributesOfItemAtPath:sentinel.path error:NULL][NSFilePosixPermissions] unsignedShortValue] & 0777, 0644);
+	[fm removeItemAtURL:failedDirectory error:nil];
 }
 
 @end

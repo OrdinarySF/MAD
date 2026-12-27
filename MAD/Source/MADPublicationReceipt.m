@@ -449,6 +449,35 @@ NSString *MADPublicationParameterDeclarationDigest(NSArray<MADQLParameterDeclara
 	return [MADSHA256 hexStringForDigest: [MADSHA256 digestOfData: message]];
 }
 
+static BOOL MADReceiptValidateParameterKeyURL(NSURL *keyURL, BOOL *outExists, NSError **error) {
+	if (outExists != NULL) *outExists = NO;
+	if (keyURL == nil) {
+		if (error) *error = MADReceiptError(@"The parameter identity key location is missing.");
+		return NO;
+	}
+	NSError *privacyError = nil;
+	if ([MADPrivateStorage validateManagedFileAtURL: keyURL error: &privacyError]) {
+		if (outExists != NULL) *outExists = YES;
+		return YES;
+	}
+	if (privacyError != nil &&
+		[privacyError.domain isEqualToString: MADPrivateStorageErrorDomain] &&
+		privacyError.code == MADPrivateStorageErrorNotFound) {
+		return YES;
+	}
+	if (error) {
+		NSString *detail = privacyError.localizedDescription ?: @"The key file could not be validated.";
+		NSString *message = [NSString stringWithFormat:
+			@"The parameter identity key for this cache is not owner-private and cannot be trusted. %@ No changes were made. Restore owner-only protection on the key file and retry, or deliberately remove the cache to refresh under a new key.",
+			detail];
+		NSError *base = MADReceiptError(message);
+		NSMutableDictionary *userInfo = [base.userInfo mutableCopy] ?: [NSMutableDictionary dictionary];
+		if (privacyError != nil) userInfo[NSUnderlyingErrorKey] = privacyError;
+		*error = [NSError errorWithDomain: base.domain code: base.code userInfo: userInfo];
+	}
+	return NO;
+}
+
 static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 									   BOOL createIfMissing,
 									   NSData **outKey,
@@ -459,10 +488,28 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 		return NO;
 	}
 	NSString *path = [cacheDirectory.path stringByAppendingPathComponent: MADReceiptParameterKeyFileName];
-	if (!MADReceiptPrepareDirectoryURL(cacheDirectory, createIfMissing, error)) return NO;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if ([fileManager fileExistsAtPath: path]) {
-		if (!MADReceiptPrepareManagedFileURL([NSURL fileURLWithPath: path], NO, error)) return NO;
+	NSURL *keyURL = [NSURL fileURLWithPath: path];
+	// Check the existing key's original protection BEFORE any generic directory
+	// repair can run: an inadequately protected key is untrusted and is never
+	// tightened and then accepted.
+	BOOL keyExists = NO;
+	NSError *keyCheckError = nil;
+	if (!MADReceiptValidateParameterKeyURL(keyURL, &keyExists, &keyCheckError)) {
+		if (error) *error = keyCheckError;
+		return NO;
+	}
+	if (keyExists) {
+		if (!MADReceiptPrepareDirectoryURL(cacheDirectory, createIfMissing, error)) return NO;
+		// Revalidate after directory preparation and before reading (defends the
+		// check against a concurrent replacement in a previously permissive path).
+		if (!MADReceiptValidateParameterKeyURL(keyURL, &keyExists, &keyCheckError)) {
+			if (error) *error = keyCheckError;
+			return NO;
+		}
+		if (!keyExists) {
+			if (error) *error = MADReceiptError(@"The parameter identity key for this cache is unavailable; cannot verify the publication's parameter identity.");
+			return NO;
+		}
 		NSData *data = [NSData dataWithContentsOfFile: path];
 		if (data.length != 32) {
 			if (error) *error = MADReceiptError(@"The parameter identity key for this cache is malformed; refresh the document under this build.");
@@ -471,6 +518,7 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 		if (outKey != NULL) *outKey = data;
 		return YES;
 	}
+	if (!MADReceiptPrepareDirectoryURL(cacheDirectory, createIfMissing, error)) return NO;
 	if (!createIfMissing) {
 		if (error) *error = MADReceiptError(@"The parameter identity key for this cache is unavailable; cannot verify the publication's parameter identity.");
 		return NO;
@@ -506,12 +554,22 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 #endif
 	if (descriptor < 0) {
 		if (errno == EEXIST) {
-			if (!MADReceiptPrepareManagedFileURL([NSURL fileURLWithPath: path], NO, error)) return NO;
+			// Another creator won the race.  The file may have been created by
+			// an older writer, so validate it without tightening and never
+			// silently trust an inadequately protected key.
+			BOOL existingExists = NO;
+			NSError *validateError = nil;
+			if (!MADReceiptValidateParameterKeyURL(keyURL, &existingExists, &validateError) || !existingExists) {
+				if (error) *error = validateError ?: MADReceiptError(@"The parameter identity key for this cache is unavailable; cannot verify the publication's parameter identity.");
+				return NO;
+			}
 			NSData *existing = [NSData dataWithContentsOfFile: path];
 			if (existing.length == 32) {
 				if (outKey != NULL) *outKey = existing;
 				return YES;
 			}
+			if (error) *error = MADReceiptError(@"The parameter identity key for this cache is malformed; refresh the document under this build.");
+			return NO;
 		}
 		if (error) *error = MADReceiptError([NSString stringWithFormat:
 			@"The parameter identity key could not be created: %s.", strerror(errno)]);
@@ -549,12 +607,18 @@ static BOOL MADReceiptReadParameterKey(NSURL *cacheDirectory,
 		if (error) *error = MADReceiptError(@"The parameter identity key could not be written durably.");
 		return NO;
 	}
-	if (!MADReceiptPrepareManagedFileURL([NSURL fileURLWithPath: path], NO, error)) {
+	// Validate the key we just created (creation-time protection only; an
+	// existing key is never repaired here).  If the created file is not
+	// owner-private, remove our own fresh key and fail closed.
+	BOOL createdExists = NO;
+	NSError *createdError = nil;
+	if (!MADReceiptValidateParameterKeyURL(keyURL, &createdExists, &createdError) || !createdExists) {
 #if defined(_WIN32)
 		_unlink(path.UTF8String);
 #else
 		unlink(path.fileSystemRepresentation);
 #endif
+		if (error) *error = createdError ?: MADReceiptError(@"The newly created parameter identity key could not be verified as owner-private.");
 		return NO;
 	}
 	MADPublicationSyncParentDirectory(path);

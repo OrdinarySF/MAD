@@ -35,6 +35,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// The row database file this table reads and writes.
 @property (nonatomic, strong, readonly, nullable) NSURL *rowDatabaseURL;
 
+/// The most recent failure of cache connection setup/reopen, plist/cache
+/// loading, or the bulk-insert connection lifecycle.  Set even when a void
+/// operation (-removeAllObjects, -beginBulkInsert, -setCacheDelegate:) or a
+/// caller-supplied error pointer would otherwise discard the diagnostic, so a
+/// failed reconnect cannot silently leave an empty, reset or stale table.
+/// Cleared by a successful reopen/load.
+@property (nonatomic, readonly, copy, nullable) NSError *storageError;
+
 /// The cache file lives in this directory.  Pass one when no cache delegate is
 /// available -- in a test, say -- and the table resolves its cache URL from it
 /// instead of reaching for the application delegate.  `nil` keeps the existing

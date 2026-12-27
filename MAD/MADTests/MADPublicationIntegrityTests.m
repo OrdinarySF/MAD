@@ -15,6 +15,9 @@
 #import <MAD/MADQLStatement.h>
 #import <MAD/MADQLDocumentPersistence.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
+#import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <sqlite3.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -670,14 +673,40 @@ static BOOL MADPIPrivateTestHasAllowACL(NSString *path, uid_t uid) {
 #if !defined(_WIN32)
 	XCTAssertEqual(MADPIPrivateTestMode(directory.path), (unsigned short)0700);
 	XCTAssertEqual(MADPIPrivateTestMode(keyURL.path), (unsigned short)0600);
-	// An existing owner-owned key with prior permissive bits is tightened.
+	NSData *originalKey = [NSData dataWithContentsOfURL: keyURL];
+	XCTAssertEqual(originalKey.length, (NSUInteger)32);
+	// A permissive directory and key: generic directory repair may repair the
+	// directory but must never conceal or tighten the untrusted key.
+	MADPIPrivateTestChmod(directory.path, 0755);
 	MADPIPrivateTestChmod(keyURL.path, 0644);
 	XCTAssertFalse([MADPrivateStorage managedFileIsPrivateAtURL: keyURL]);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL: directory createIfMissing: NO error: &error], @"%@", error);
+	XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL: directory]);
+	XCTAssertEqual(MADPIPrivateTestMode(keyURL.path), (unsigned short)0644,
+				   @"generic directory repair must not tighten or conceal an untrusted key");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL: keyURL], originalKey);
+	error = nil;
+	MADPublicationParameterIdentity *refusedRead = MADPublicationParameterIdentityForDeclarations(
+		statement.parameters, normalized, directory, NO, YES, &error);
+	XCTAssertNil(refusedRead, @"an untrusted key must be refused for verified consumption");
+	XCTAssertNotNil(error);
+	XCTAssertTrue([[error description] containsString: @"owner-private"]);
+	error = nil;
+	MADPublicationParameterIdentity *refusedCreate = MADPublicationParameterIdentityForDeclarations(
+		statement.parameters, normalized, directory, YES, YES, &error);
+	XCTAssertNil(refusedCreate, @"key creation must refuse an existing untrusted key");
+	XCTAssertNotNil(error);
+	XCTAssertEqual(MADPIPrivateTestMode(keyURL.path), (unsigned short)0644);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL: keyURL], originalKey);
+	// Deliberate owner recovery restores protection on the same key bytes and
+	// preserves the publication parameter identity.
+	MADPIPrivateTestChmod(keyURL.path, 0600);
+	XCTAssertTrue([MADPrivateStorage managedFileIsPrivateAtURL: keyURL]);
+	error = nil;
 	MADPublicationParameterIdentity *again = MADPublicationParameterIdentityForDeclarations(
 		statement.parameters, normalized, directory, NO, YES, &error);
 	XCTAssertNotNil(again, @"%@", error);
-	XCTAssertTrue([MADPrivateStorage managedFileIsPrivateAtURL: keyURL]);
-	XCTAssertEqual(MADPIPrivateTestMode(keyURL.path), (unsigned short)0600);
 	XCTAssertEqualObjects(identity.valueFingerprint[@"digest"], again.valueFingerprint[@"digest"]);
 #endif
 	NSString *generation = NSUUID.UUID.UUIDString;
@@ -713,6 +742,346 @@ static BOOL MADPIPrivateTestHasAllowACL(NSString *path, uid_t uid) {
 	}
 	[fileManager removeItemAtURL: target error: NULL];
 	[fileManager removeItemAtURL: directory error: NULL];
+}
+
+
+#pragma mark - BUG-083 correction: active locks, boundaries and partial repair
+
+static BOOL MADPICorrectionSQLExec(sqlite3 *database, const char *sql) {
+	char *message = NULL;
+	int code = sqlite3_exec(database, sql, NULL, NULL, &message);
+	if (message != NULL) sqlite3_free(message);
+	return code == SQLITE_OK;
+}
+
+static BOOL MADPICorrectionSetJournalMode(sqlite3 *database, const char *mode) {
+	char sql[64];
+	snprintf(sql, sizeof(sql), "PRAGMA journal_mode=%s;", mode);
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(database, sql, -1, &statement, NULL) != SQLITE_OK) return NO;
+	int step = sqlite3_step(statement);
+	BOOL ok = NO;
+	if (step == SQLITE_ROW) {
+		const unsigned char *value = sqlite3_column_text(statement, 0);
+		ok = value != NULL && strcasecmp((const char *)value, mode) == 0;
+	}
+	sqlite3_finalize(statement);
+	return ok;
+}
+
+static BOOL MADPICorrectionReadValue(sqlite3 *database, const char *sql, NSString **outValue) {
+	sqlite3_stmt *statement = NULL;
+	if (sqlite3_prepare_v2(database, sql, -1, &statement, NULL) != SQLITE_OK) return NO;
+	int step = sqlite3_step(statement);
+	BOOL ok = NO;
+	if (step == SQLITE_ROW) {
+		const unsigned char *text = sqlite3_column_text(statement, 0);
+		if (text != NULL) {
+			if (outValue != NULL) *outValue = [NSString stringWithUTF8String:(const char *)text];
+			ok = YES;
+		}
+	}
+	sqlite3_finalize(statement);
+	return ok;
+}
+
+static int MADPICorrectionCompetitorBegin(sqlite3 *database, const char *sql) {
+	sqlite3_busy_timeout(database, 0);
+	char *message = NULL;
+	int code = sqlite3_exec(database, sql, NULL, NULL, &message);
+	if (message != NULL) sqlite3_free(message);
+	return code;
+}
+
+static BOOL MADPICorrectionCreateHardLink(NSString *existingPath, NSString *linkPath) {
+#if defined(_WIN32)
+	return NO;
+#else
+	return link(existingPath.fileSystemRepresentation, linkPath.fileSystemRepresentation) == 0;
+#endif
+}
+
+- (void)runActiveLockCaseMode:(NSString *)mode write:(BOOL)writeTransaction {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *root = MADPIPrivateTestRoot([NSString stringWithFormat:@"lock-%@-%@", mode,
+		writeTransaction ? @"write" : @"read"]);
+	NSURL *databaseURL = [root URLByAppendingPathComponent:@"cache.maddb" isDirectory:NO];
+	NSURL *copyDestination = [root URLByAppendingPathComponent:@"copy.maddb" isDirectory:NO];
+	NSURL *backupDestination = [root URLByAppendingPathComponent:@"backup.maddb" isDirectory:NO];
+	NSError *error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:NO error:&error], @"%@", error);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:databaseURL createIfMissing:YES error:&error], @"%@", error);
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:databaseURL];
+	MADDatabaseSqlite3 *holder = [[MADDatabaseSqlite3 alloc] init];
+	holder.databaseConnection = connection;
+	error = nil;
+	XCTAssertTrue([holder openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error], @"%@", error);
+	sqlite3 *handle = (sqlite3 *)holder.databaseHandle;
+	XCTAssertTrue(handle != NULL);
+	const char *modeCString = mode.UTF8String;
+	XCTAssertTrue(MADPICorrectionSetJournalMode(handle, modeCString));
+	XCTAssertTrue(MADPICorrectionSQLExec(handle, "CREATE TABLE t (v TEXT); INSERT INTO t VALUES('before');"));
+	if (writeTransaction) {
+		XCTAssertTrue(MADPICorrectionSQLExec(handle, "BEGIN IMMEDIATE; INSERT INTO t VALUES('held');"));
+	} else {
+		XCTAssertTrue(MADPICorrectionSQLExec(handle, "BEGIN;"));
+		NSString *before = nil;
+		XCTAssertTrue(MADPICorrectionReadValue(handle, "SELECT v FROM t ORDER BY rowid LIMIT 1;", &before));
+		XCTAssertEqualObjects(before, @"before");
+	}
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage validateManagedFileAtURL:databaseURL error:&error], @"%@", error);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:databaseURL createIfMissing:NO error:&error], @"%@", error);
+	XCTAssertTrue([MADPrivateStorage managedFileIsPrivateAtURL:databaseURL]);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage writePrivateData:[@"replacement" dataUsingEncoding:NSUTF8StringEncoding]
+												  toURL:databaseURL error:&error]);
+	XCTAssertEqualObjects(error.domain, MADPrivateStorageErrorDomain);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorDatabaseInUse);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage copyPrivateFileAtURL:databaseURL toURL:copyDestination error:&error]);
+	XCTAssertEqualObjects(error.domain, MADPrivateStorageErrorDomain);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorDatabaseInUse);
+	XCTAssertFalse([fileManager fileExistsAtPath:copyDestination.path]);
+	error = nil;
+	XCTAssertTrue([MADDatabaseSqlite3 copyDatabaseAtURL:databaseURL toURL:backupDestination durable:YES error:&error], @"%@", error);
+	XCTAssertTrue([MADPrivateStorage validateManagedFileAtURL:backupDestination error:NULL]);
+
+	NSArray<NSString *> *suffixes = [mode isEqualToString:@"wal"] ? @[@"-wal", @"-shm"] : @[@"-journal"];
+	NSMutableArray<NSString *> *sidecars = [NSMutableArray array];
+	for (NSString *suffix in suffixes) {
+		NSString *candidate = [databaseURL.path stringByAppendingString:suffix];
+		if ([fileManager fileExistsAtPath:candidate]) [sidecars addObject:candidate];
+	}
+	if (sidecars.count > 0) {
+		for (NSString *sidecar in sidecars) MADPIPrivateTestChmod(sidecar, 0644);
+		MADPIPrivateTestChmod(root.path, 0755);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:NO error:&error]);
+		XCTAssertEqualObjects(error.domain, MADPrivateStorageErrorDomain);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorDatabaseInUse);
+		XCTAssertEqual(MADPIPrivateTestMode(root.path), (unsigned short)0755);
+		for (NSString *sidecar in sidecars) {
+			XCTAssertEqual(MADPIPrivateTestMode(sidecar), (unsigned short)0644);
+			MADPIPrivateTestChmod(sidecar, 0600);
+		}
+		error = nil;
+		XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:NO error:&error], @"%@", error);
+		XCTAssertEqual(MADPIPrivateTestMode(root.path), (unsigned short)0700);
+	}
+	if (!writeTransaction && [mode isEqualToString:@"wal"]) {
+		sqlite3 *competitor = NULL;
+		XCTAssertEqual(sqlite3_open_v2(databaseURL.path.fileSystemRepresentation, &competitor,
+									   SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL), SQLITE_OK);
+		XCTAssertEqual(MADPICorrectionCompetitorBegin(competitor,
+			"BEGIN IMMEDIATE; INSERT INTO t VALUES('other'); COMMIT;"), SQLITE_OK);
+		sqlite3_stmt *checkpoint = NULL;
+		int checkpointBusy = 0;
+		if (sqlite3_prepare_v2(competitor, "PRAGMA wal_checkpoint(TRUNCATE);", -1, &checkpoint, NULL) == SQLITE_OK &&
+			sqlite3_step(checkpoint) == SQLITE_ROW) {
+			checkpointBusy = sqlite3_column_int(checkpoint, 0);
+		}
+		if (checkpoint != NULL) sqlite3_finalize(checkpoint);
+		XCTAssertNotEqual(checkpointBusy, 0);
+		if (competitor != NULL) sqlite3_close(competitor);
+		NSString *snapshot = nil;
+		XCTAssertTrue(MADPICorrectionReadValue(handle, "SELECT v FROM t ORDER BY rowid LIMIT 1;", &snapshot));
+		XCTAssertEqualObjects(snapshot, @"before");
+	} else {
+		sqlite3 *competitor = NULL;
+		XCTAssertEqual(sqlite3_open_v2(databaseURL.path.fileSystemRepresentation, &competitor,
+									   SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL), SQLITE_OK);
+		if (competitor != NULL) {
+			int code = MADPICorrectionCompetitorBegin(competitor,
+				writeTransaction ? "BEGIN IMMEDIATE;" : "BEGIN EXCLUSIVE;");
+			XCTAssertTrue(code == SQLITE_BUSY || code == SQLITE_LOCKED, @"competing lock code %d", code);
+			sqlite3_close(competitor);
+		}
+	}
+	XCTAssertTrue(MADPICorrectionSQLExec(handle, writeTransaction ? "ROLLBACK;" : "COMMIT;"));
+	[holder closeDatabaseConnectionIfOpen];
+	sqlite3 *after = NULL;
+	XCTAssertEqual(sqlite3_open_v2(databaseURL.path.fileSystemRepresentation, &after,
+								   SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL), SQLITE_OK);
+	if (after != NULL) {
+		int code = MADPICorrectionCompetitorBegin(after, "BEGIN IMMEDIATE;");
+		XCTAssertEqual(code, SQLITE_OK);
+		if (code == SQLITE_OK) MADPICorrectionSQLExec(after, "ROLLBACK;");
+		sqlite3_close(after);
+	}
+	[fileManager removeItemAtURL:root error:NULL];
+}
+
+- (void)testPrivateStoragePreservesActiveSQLiteLocks {
+	[self runActiveLockCaseMode:@"delete" write:YES];
+	[self runActiveLockCaseMode:@"truncate" write:YES];
+	[self runActiveLockCaseMode:@"persist" write:YES];
+	[self runActiveLockCaseMode:@"wal" write:YES];
+	[self runActiveLockCaseMode:@"delete" write:NO];
+	[self runActiveLockCaseMode:@"wal" write:NO];
+}
+
+- (void)testPrivateStorageBoundaryProvenanceAndLinks {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSError *error = nil;
+	NSData *marker = [@"unrelated-marker" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *plainDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"plain-unrelated-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL:plainDirectory withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
+	MADPIPrivateTestChmod(plainDirectory.path, 0755);
+	NSURL *plainFile = [plainDirectory URLByAppendingPathComponent:@"data.maddb"];
+	XCTAssertTrue([marker writeToURL:plainFile options:NSDataWritingAtomic error:&error], @"%@", error);
+	MADPIPrivateTestChmod(plainFile.path, 0644);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage validateManagedFileAtURL:plainFile error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorInsecurePermissions);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage prepareManagedFileAtURL:plainFile createIfMissing:NO error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorUnsupportedLocation);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage prepareManagedFileAtURL:plainFile createIfMissing:YES error:&error]);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage writePrivateData:[@"replacement" dataUsingEncoding:NSUTF8StringEncoding]
+												  toURL:plainFile error:&error]);
+	XCTAssertEqualObjects(error.domain, MADPrivateStorageErrorDomain);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorUnsupportedLocation);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:plainFile], marker);
+	XCTAssertEqual(MADPIPrivateTestMode(plainFile.path), (unsigned short)0644);
+	XCTAssertEqual(MADPIPrivateTestMode(plainDirectory.path), (unsigned short)0755);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage prepareManagedDirectoryAtURL:plainDirectory createIfMissing:NO error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorUnsupportedLocation);
+	XCTAssertEqual(MADPIPrivateTestMode(plainDirectory.path), (unsigned short)0755);
+	MADPIPrivateTestChmod(plainFile.path, 0600);
+	error = nil;
+	XCTAssertTrue([MADPrivateStorage validateManagedFileAtURL:plainFile error:&error], @"%@", error);
+	XCTAssertTrue([MADPrivateStorage prepareManagedFileAtURL:plainFile createIfMissing:NO error:&error], @"%@", error);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:plainFile], marker);
+
+	NSURL *root = MADPIPrivateTestRoot(@"boundary");
+	NSURL *notes = [root URLByAppendingPathComponent:@"notes.txt"];
+	XCTAssertTrue([marker writeToURL:notes options:NSDataWritingAtomic error:&error], @"%@", error);
+	MADPIPrivateTestChmod(notes.path, 0644);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage prepareManagedFileAtURL:notes createIfMissing:NO error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorUnsupportedLocation);
+	XCTAssertEqual(MADPIPrivateTestMode(notes.path), (unsigned short)0644);
+	NSURL *targetDirectory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"plain-target-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL:targetDirectory withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
+	MADPIPrivateTestChmod(targetDirectory.path, 0755);
+	NSURL *targetFile = [targetDirectory URLByAppendingPathComponent:@"target.maddb"];
+	XCTAssertTrue([marker writeToURL:targetFile options:NSDataWritingAtomic error:&error], @"%@", error);
+	MADPIPrivateTestChmod(targetFile.path, 0644);
+	NSURL *intermediateLink = [root URLByAppendingPathComponent:@"linked-dir"];
+	if (MADPIPrivateTestCreateSymlink(targetDirectory.path, intermediateLink.path)) {
+		NSURL *throughLink = [intermediateLink URLByAppendingPathComponent:@"target.maddb"];
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage validateManagedFileAtURL:throughLink error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorSymbolicLink);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage prepareManagedFileAtURL:throughLink createIfMissing:NO error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorSymbolicLink);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage writePrivateData:marker toURL:throughLink error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorSymbolicLink);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:targetFile], marker);
+		XCTAssertEqual(MADPIPrivateTestMode(targetFile.path), (unsigned short)0644);
+	}
+	NSURL *source = [root URLByAppendingPathComponent:@"source.maddb"];
+	XCTAssertTrue([MADPrivateStorage writePrivateData:marker toURL:source error:&error], @"%@", error);
+	[[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0644} ofItemAtPath:plainFile.path error:NULL];
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage copyPrivateFileAtURL:source toURL:plainFile durable:YES error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorUnsupportedLocation);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:plainFile], marker);
+	NSURL *hardLink = [root URLByAppendingPathComponent:@"hard.maddb"];
+	if (MADPICorrectionCreateHardLink(source.path, hardLink.path)) {
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage validateManagedFileAtURL:hardLink error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorUnexpectedHardLink);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage prepareManagedFileAtURL:hardLink createIfMissing:NO error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorUnexpectedHardLink);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage writePrivateData:[@"replacement" dataUsingEncoding:NSUTF8StringEncoding]
+													  toURL:hardLink error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorUnexpectedHardLink);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:source], marker);
+		XCTAssertEqual(MADPIPrivateTestMode(source.path), (unsigned short)0600);
+		struct stat linkInfo;
+		XCTAssertTrue(stat(hardLink.path.fileSystemRepresentation, &linkInfo) == 0 && linkInfo.st_nlink == 2);
+	}
+	NSURL *nilURL = nil;
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage prepareManagedDirectoryAtURL:nilURL createIfMissing:YES error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorInvalidPath);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage validateManagedFileAtURL:nilURL error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorInvalidPath);
+	XCTAssertFalse([MADPrivateStorage managedDirectoryIsPrivateAtURL:nilURL]);
+	XCTAssertFalse([MADPrivateStorage managedFileIsPrivateAtURL:nilURL]);
+	error = nil;
+	XCTAssertFalse([MADPrivateStorage prepareManagedFileAtURL:nilURL createIfMissing:YES error:&error]);
+	XCTAssertEqual(error.code, MADPrivateStorageErrorInvalidPath);
+	[fileManager removeItemAtURL:root error:nil];
+	[fileManager removeItemAtURL:plainDirectory error:nil];
+	[fileManager removeItemAtURL:targetDirectory error:nil];
+}
+
+- (void)testPrivateStoragePartialDirectoryRepairAndRetry {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSError *error = nil;
+	NSURL *root = MADPIPrivateTestRoot(@"partial");
+	NSURL *namespace = [root URLByAppendingPathComponent:@"123456789" isDirectory:YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL:namespace withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
+	NSURL *nested = [namespace URLByAppendingPathComponent:@"mac-designer" isDirectory:YES];
+	XCTAssertTrue([fileManager createDirectoryAtURL:nested withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
+	NSURL *unrelated = [nested URLByAppendingPathComponent:@"notes.txt"];
+	NSData *notesData = [@"keep-notes" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([notesData writeToURL:unrelated options:NSDataWritingAtomic error:&error], @"%@", error);
+	NSURL *source = [root URLByAppendingPathComponent:@"hard-source.maddb"];
+	NSData *sourceData = [@"hard-source-later" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sourceData writeToURL:source options:NSDataWritingAtomic error:&error], @"%@", error);
+	NSURL *brokenArtifact = [nested URLByAppendingPathComponent:@"generation.json"];
+	if (MADPICorrectionCreateHardLink(source.path, brokenArtifact.path)) {
+		MADPIPrivateTestChmod(root.path, 0755);
+		MADPIPrivateTestChmod(namespace.path, 0755);
+		MADPIPrivateTestChmod(nested.path, 0755);
+		MADPIPrivateTestChmod(unrelated.path, 0644);
+		MADPIPrivateTestChmod(brokenArtifact.path, 0644);
+		MADPIPrivateTestChmod(source.path, 0644);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage prepareManagedDirectoryAtURL:namespace createIfMissing:NO error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorUnexpectedHardLink);
+		XCTAssertEqual(MADPIPrivateTestMode(namespace.path), (unsigned short)0755);
+		XCTAssertEqual(MADPIPrivateTestMode(nested.path), (unsigned short)0755);
+		XCTAssertEqual(MADPIPrivateTestMode(unrelated.path), (unsigned short)0644);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:unrelated], notesData);
+		error = nil;
+		XCTAssertFalse([MADPrivateStorage prepareManagedDirectoryAtURL:namespace createIfMissing:NO error:&error]);
+		XCTAssertEqual(error.code, MADPrivateStorageErrorUnexpectedHardLink);
+		XCTAssertEqual(MADPIPrivateTestMode(namespace.path), (unsigned short)0755);
+		XCTAssertEqual(unlink(brokenArtifact.path.fileSystemRepresentation), 0);
+		NSData *artifactData = [@"artifact" dataUsingEncoding:NSUTF8StringEncoding];
+		XCTAssertTrue([artifactData writeToURL:brokenArtifact options:NSDataWritingAtomic error:&error], @"%@", error);
+		MADPIPrivateTestChmod(brokenArtifact.path, 0644);
+		error = nil;
+		XCTAssertTrue([MADPrivateStorage prepareManagedDirectoryAtURL:namespace createIfMissing:NO error:&error], @"%@", error);
+		XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL:namespace]);
+		XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL:nested]);
+		XCTAssertTrue([MADPrivateStorage managedFileIsPrivateAtURL:brokenArtifact]);
+		XCTAssertEqual(MADPIPrivateTestMode(namespace.path), (unsigned short)0700);
+		XCTAssertEqual(MADPIPrivateTestMode(nested.path), (unsigned short)0700);
+		XCTAssertEqual(MADPIPrivateTestMode(brokenArtifact.path), (unsigned short)0600);
+		XCTAssertEqual(MADPIPrivateTestMode(unrelated.path), (unsigned short)0644);
+		XCTAssertEqual(MADPIPrivateTestMode(source.path), (unsigned short)0644);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:unrelated], notesData);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:brokenArtifact], artifactData);
+	}
+	[fileManager removeItemAtURL:root error:nil];
 }
 
 @end

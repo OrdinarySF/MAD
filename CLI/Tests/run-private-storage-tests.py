@@ -365,6 +365,29 @@ def section_report_shapes(mad: Mad, work: Path):
     check("parameterized: mismatched parameter fails closed",
           proc.returncode != 0 and payload.get("ok") is False
           and (payload.get("error") or {}).get("code") == "E_GENERATION", payload)
+    if POSIX:
+        # Owner policy correction: an inadequately protected existing key is
+        # untrusted.  Verified consumption must refuse it without tightening or
+        # replacing the key or changing the published result bytes; deliberate
+        # restoration of owner-only protection recovers the same identity.
+        original_key = key.read_bytes()
+        receipt_bytes = (pcache / "generation.json").read_bytes()
+        os.chmod(pcache, 0o755)
+        os.chmod(key, 0o644)
+        proc, payload = p.result("--param", f"minimum={secret_value}", umask=0o022)
+        check("parameterized: untrusted parameter key is refused",
+              proc.returncode != 0 and payload.get("ok") is False
+              and "owner-private" in json.dumps(payload).lower(), payload)
+        check("parameterized: untrusted key bytes and mode are preserved",
+              stat.S_IMODE(key.lstat().st_mode) == 0o644 and key.read_bytes() == original_key)
+        check("parameterized: refusal did not rewrite the receipt or key",
+              (pcache / "generation.json").read_bytes() == receipt_bytes)
+        os.chmod(key, 0o600)
+        proc, payload = p.result("--param", f"minimum={secret_value}", umask=0o022)
+        check("parameterized: deliberate key recovery preserves identity and reads the same rows",
+              proc.returncode == 0 and payload.get("ok") is True
+              and result_rows(payload) == expected_rows(rows=param_rows, minimum=int(secret_value)),
+              payload)
     p.cleanup_cache()
 
     # Composed report.
