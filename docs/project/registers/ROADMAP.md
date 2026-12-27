@@ -89,13 +89,25 @@ and `TODO.md` is never edited by agents.
   identity (`BUG-080`) remain open.
 - R1.0C receipt v3 and verified-consumption architecture is delivered on design
   branch `design/r10c-result-publication-integrity` (not merged; documentation
-  only): `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`
+  and bounded private experiments only): `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`
   proposes receipt v3 with whole-file SHA-256 binding, a shared verified-reader
   contract and verification states, historical/legacy policy, derived-layout
   content identity, the field-type boundary, measurements and the R1.0D/R1.0E
-  roadmap. All proposals await owner approval; no production change or
-  implementation is authorized by this record. New follow-ups: `BUG-081`,
-  `BUG-082`, `DEBT-018`, `DEBT-019`.
+  roadmap. **Independent architecture review reconciliation revision 2**
+  (reviewed design HEAD `d1e107469a`) adds separate identity/ownership,
+  private-by-default result storage and execution context binding,
+  engine-owned verified-result/file-identity ownership (pathname replacement
+  experiments), receipt commit authority/failure states and digest outside the
+  short publication lock, metadata integrity/associations (proposed schema and
+  four validated synthetic examples plus 60/60 private validation cases),
+  immutable-receipt/no-restamp save/edit/promotion semantics, explicit
+  verification states and streaming-delivery guarantees, historical categories/
+  snapshot requirements, per-consumed-entry layout identity, version
+  boundaries, parameter UX and a D1–D6 sequence gating v3 writer activation on
+  safe v3 consumption (no permanent dual-write). All proposals await owner
+  approval; no production change or implementation is authorized by this
+  record. New follow-ups: `BUG-081`, `BUG-082`, `BUG-083`, `BUG-084`,
+  `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
@@ -113,18 +125,24 @@ and `TODO.md` is never edited by agents.
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
   `BUG-078`) merged in PR #141; R1.0C receipt v3 architecture and compatibility
-  specification (`DESIGN-014`, `DESIGN-015`) delivered on a design branch
-  awaiting owner approval; R1.0D publication content integrity implementation
-  (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and
+  specification (`DESIGN-014`, `DESIGN-015`, `DESIGN-017`) delivered as design
+  revision 2 on a branch awaiting owner approval; R1.0D publication content
+  integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`, `BUG-083`,
+  `BUG-084`) with the D1 digest component independent and required readers/
+  verified consumption before gated v3 writer activation (no permanent
+  dual-write); R1.0E pinned verification and
   durability/performance acceptance (`DEBT-016`, `DEBT-017`); R1.1 independent
   numerical verification; R1.2 relational and reporting correctness; R1.3
   expanded fault injection and recovery; 3E.3C field-type and storage
   architecture. Each stage needs a separate assignment and owner approval.
   Approved directions (D1–D4) are recorded in
-  `docs/project/design/MAD_RESULT_INTEGRITY.md`; R1.0C proposals (receipt v3,
-  whole-file SHA-256, verification timing, legacy policy, layout identity and
-  machine contracts) are in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11 and
-  are not approved.
+  `docs/project/design/MAD_RESULT_INTEGRITY.md`; R1.0C revision-2 proposals
+  (receipt v3 identity/context/metadata/associations, whole-file SHA-256,
+  verified-result ownership, commit/lock semantics, verification states/delivery,
+  save/restamp, private context, three historical categories/snapshot
+  requirements, per-consumed-entry layout identity, parameter UX and D1–D6
+  activation sequence) are in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11
+  and are not approved.
 - **Capability coverage inventory.** `docs/project/registers/UI_COVERAGE.md`
   records platform coverage and gaps (for example iOS composition authoring,
   classic-composition viewing/refresh, typed parameters, MADQL authoring, export
@@ -170,11 +188,16 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
 Michael retains architecture and merge authority. Decisions that block or reshape the
 candidates:
 
-- Result integrity (DESIGN-014; R1.0C design §11): approve the receipt v3 schema
-  and whole-file SHA-256 binding, the accelerated SHA-256 backend/linkage stance
-  with `MADSHA256` fallback, verification timing/reuse and performance budgets,
-  legacy/unverified surface policy (D5), derived-layout content identity and the
-  error/machine contracts (including root-vs-node composition semantics). R1.0C
+- Result integrity (DESIGN-014/017; R1.0C design revision 2 §11): approve the
+  receipt v3 revision-2 schema and whole-file SHA-256 binding, accelerated
+  SHA-256 backend/linkage stance with `MADSHA256` fallback, engine-owned
+  verified-result ownership/platform adapters, receipt commit authority/lock
+  discipline/failure reporting, verification states/delivery guarantees and
+  performance budgets, private cache/context binding and explicit sharing,
+  immutable receipts/no-restamp save/edit/promotion semantics (`BUG-084`),
+  legacy/unverified surface policy (D5), derived-layout per-consumed-entry
+  content identity, separate version boundaries/parameter UX and the error/
+  machine contracts (including root-vs-node composition semantics). R1.0C
   recommendations are proposals awaiting approval; approved D1/D3 directions are
   recorded in `docs/project/design/MAD_RESULT_INTEGRITY.md`.
 - Compatibility baseline (DESIGN-015): decide when the storage/field-type

@@ -150,14 +150,31 @@ cooperative cancellation/test synchronization).
   maps, a shared verified-reader contract and verification-state policy,
   historical/legacy/unverified handling, derived-layout content identity
   (BUG-080), the DESIGN-008/3E.3C boundary and the R1.0D/R1.0E/R1.1/3E.3C
-  roadmap. Bounded synthetic experiments measured portable and accelerated
-  SHA-256, read-only SQLite access and existing CLI costs across macOS, Linux
-  container and Windows (private evidence retained). The repository change is
-  documentation/register/continuity only; no production source, test, format,
-  API, dependency, CI, skill or `TODO.md` change. New follow-ups recorded:
-  `BUG-081`, `BUG-082`, `DEBT-018`, `DEBT-019`. Receipt v3, verification timing/
-  reuse, legacy policy (D5), layout identity and error/machine contracts remain
-  owner decisions (DESIGN-014; design §11).
+  roadmap. **Independent architecture review reconciliation revision 2**
+  (reviewed design HEAD `d1e107469a`) revises it with a separate identity/
+  ownership model (document revision, execution-defining definition, execution,
+  context, publication, content, layout, historical), private-by-default
+  execution storage and opaque local context binding, engine-owned verified-
+  result lifetime/connection contract (no pathname reopen inherits verified
+  status), receipt atomic durable commit authority with non-rolling-back
+  maintenance and digest/preparation outside the short publication lock,
+  corrected `publishedAt`/`executedAt` classification plus `metadataSha256`/
+  map-marker/node associations, immutable v3 receipts/no-restamp save/edit/
+  promotion policy, explicit states/availability and atomic-vs-streaming
+  delivery guarantees, three result categories with historical snapshot
+  requirements, per-consumed-entry layout identity including nodes, separate
+  version boundaries, parameter UX requirements and a D1–D6 sequence in which
+  required readers/consumption must safely consume v3 before writer activation
+  (no permanent dual-write). Four complete synthetic receipt examples plus
+  private schema/semantic experiments (60/60) and macOS/Linux/Windows identity
+  experiments were performed; original SHA benchmark evidence is preserved.
+  The repository change is documentation/register/continuity only; no
+  production source, test, persistent format, API, dependency, CI, skill or
+  `TODO.md` change. New follow-ups recorded: `BUG-081`, `BUG-082`, `BUG-083`,
+  `BUG-084`, `DEBT-018`, `DEBT-019`, `DESIGN-017`, `UI-115`. Receipt v3,
+  verified-result ownership, private context, save/restamp, verification states/
+  delivery, legacy policy (D5), layout identity and error/machine contracts
+  remain owner decisions (DESIGN-014/017; design §11).
 - **Result-integrity sequence (intended, not authorization).** R1.0A SQLite
   read failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR
   #140; R1.0B schema validation and complete error propagation (`BUG-076`,
@@ -203,14 +220,20 @@ These are evidenced candidates, not authorization to start them:
 
 ## Owner decisions needed
 
-- **Result integrity and verification (DESIGN-014, `MAD_RESULT_INTEGRITY.md`,
-  R1.0C design §11):** decide receipt v3 schema and whole-file SHA-256 binding,
+- **Result integrity and verification (DESIGN-014/017, `MAD_RESULT_INTEGRITY.md`,
+  R1.0C design revision 2 §11):** decide receipt v3 revision-2 schema (identity/
+  execution/context/metadata/associations) and whole-file SHA-256 binding,
   accelerated SHA-256 backend/linkage stance (`MADSHA256` fallback),
-  verification timing/reuse and performance budgets, legacy/unverified surface
-  policy (D5), derived-layout content identity and error/machine contracts
-  (root-vs-node composition policy included). R1.0C recommendations are
-  recorded as proposals only; approved D1/D3 directions are in
-  `MAD_RESULT_INTEGRITY.md`; exact mechanisms are not approved.
+  verified-result ownership/platform adapters and private snapshot policy,
+  receipt commit authority/lock discipline/failure reporting, verification
+  states/delivery guarantees and performance budgets, private cache/context
+  binding and explicit sharing, save/edit/no-restamp/promotion compatibility
+  (`DESIGN-017`, `BUG-084`), legacy/unverified surface policy (D5), three
+  historical categories/snapshot requirements (DESIGN-016), per-consumed-entry
+  derived-layout content identity, field-version boundaries/parameter UX and
+  the D1–D6 activation sequence. R1.0C recommendations are recorded as
+  proposals only; approved D1/D3 directions are in `MAD_RESULT_INTEGRITY.md`;
+  exact mechanisms are not approved.
 - **Compatibility baseline (DESIGN-015):** decide when the storage and field-type
   architecture is stable enough to commit the supported containers, store
   revisions, receipt versions, logical field-type contracts, historical snapshot

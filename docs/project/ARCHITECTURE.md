@@ -46,10 +46,15 @@ static dependencies.
   Identity/metadata validation does not yet bind row content (`BUG-073`,
   `BUG-079`, `BUG-080` remain open); the owner-approved failure behavior (D1),
   integrity objective (D3), pending verification decisions and the R1.0C
-  proposed receipt v3/verified-consumption architecture (not approved, not
-  implemented) are recorded in `docs/project/design/MAD_RESULT_INTEGRITY.md`,
-  `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` and
-  `DESIGN-014`.
+  proposed receipt v3/verified-consumption architecture (independent-review
+  reconciliation revision 2: identity/context model, engine-owned verified-result
+  contract, receipt commit authority, digest outside the publication lock,
+  metadata integrity/associations, save/restamp semantics, explicit states and
+  streaming guarantees, historical snapshot requirements and gated writer
+  activation; not approved, not implemented) are recorded in
+  `docs/project/design/MAD_RESULT_INTEGRITY.md`,
+  `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`,
+  `docs/project/design/MAD_RECEIPT_V3_SCHEMA.json` and `DESIGN-014`/`DESIGN-017`.
 - **Derived layout cache:** `.madac` stores hold page membership (`reportIndexes`) and
   placement records (`reportLayout`) in a versioned SQLite namespace keyed by formatter
   identity, page size, generation and a canonical dependency digest (`MADReportFormatter`).
@@ -101,7 +106,7 @@ leak across renders, undo/redo, offline reopen or overlapping builders.
 | Expressions/formulas | `STATUS.md` (3E.3E), DESIGN-004/007, `.claude/skills/mad-report-element/SKILL.md`; bind once and evaluate in defined contexts. |
 | Data grid | `STATUS.md` (3F), DESIGN-006; bounded views over a reviewed result, comparing sorting before indexes. |
 | Derived layout cache and scheduling decisions | `docs/project/design/MAD_LAYOUT_CACHE.md` (merged PR #133, DESIGN-013), `DESIGN_ISSUES.md`, `mad-cache`/`mad-reporting`; scheduling changes remain subject to owner review. |
-| Result integrity and receipt verification | `docs/project/design/MAD_RESULT_INTEGRITY.md` (D1–D4, R1.0A merge record, R1.0B merged validation architecture/matrix and limits, R1.0C status), `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` (R1.0C proposed receipt v3, content binding and verified consumption; not approved), `DESIGN_ISSUES.md` DESIGN-008/014/015/016, `BUGS.md` BUG-073/BUG-079/BUG-080/BUG-081/BUG-082, `BUGS_FIXED.md` BUG-074–BUG-078 (R1.0A/R1.0B), `TECHNICAL_DEBT.md` DEBT-016–DEBT-019, `UI_COVERAGE.md` UI-104/UI-114, `MADDataTable.m`, `MADDatabaseSqlite3.m`, `MADDataTableFast.m`, `MADDocumentExecution.m`, `MADCLIReportCommands.m`, `MADCLIServe.m`, `mad-cache`; verify current verification state from source before relying on it. |
+| Result integrity and receipt verification | `docs/project/design/MAD_RESULT_INTEGRITY.md` (D1–D4, R1.0A merge record, R1.0B merged validation architecture/matrix and limits, R1.0C status), `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` (R1.0C proposed receipt v3, content binding and verified consumption; not approved), `DESIGN_ISSUES.md` DESIGN-008/014/015/016/017, `BUGS.md` BUG-073/BUG-079/BUG-080/BUG-081/BUG-082/BUG-083/BUG-084, `BUGS_FIXED.md` BUG-074–BUG-078 (R1.0A/R1.0B), `TECHNICAL_DEBT.md` DEBT-016–DEBT-019, `UI_COVERAGE.md` UI-027/UI-104/UI-114/UI-115, `MADDataTable.m`, `MADDatabaseSqlite3.m`, `MADDataTableFast.m`, `MADDocumentExecution.m`, `MADCLIReportCommands.m`, `MADCLIServe.m`, `mad-cache`; verify current verification state from source before relying on it. |
 | User-facing capability coverage and platform parity | `docs/project/registers/UI_COVERAGE.md`, `.claude/skills/mad-ui-coverage/SKILL.md`; composition authoring is implemented on macOS and Windows and absent on iOS (UI-040). |
 
 ## Interfaces and contracts

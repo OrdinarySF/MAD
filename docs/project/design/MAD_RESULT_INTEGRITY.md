@@ -609,6 +609,121 @@ proposed error/machine contracts remain **proposals awaiting owner approval**
 (§11 of the design). BUG-073, BUG-079 and BUG-080 remain open; new follow-ups
 are `BUG-081`, `BUG-082` and `DEBT-018`/`DEBT-019`.
 
+### R1.0C independent architecture review reconciliation (revision 2, 2026-12-27, design branch `design/r10c-result-publication-integrity`, not merged)
+
+The independent architecture review of design HEAD
+`d1e107469aa7d9325e382be17a794b7caab3f17d` accepted the fundamental direction
+(whole-file SHA-256 content binding, private results, verified-reader
+ownership, receipt authority, metadata integrity, historical categories,
+per-consumed-entry layouts and staged delivery) and required architectural
+corrections. Revision 2 of
+[`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
+implements them as **proposed design only** and changes no production source,
+test, API, persistent format, dependency, CI, skill, AGENTS or `TODO.md`:
+
+- **Identity model (§1):** separates report document, saved document revision
+  (`documentRevisionSha256`), execution-affecting definition
+  (`executionDefinition`), execution context, execution/run
+  (`execution`/`executedAt`), publication (`publicationId`/`publishedAt`),
+  result generations, content identity, layout identity and historical
+  snapshot; identity/ownership matrix and rules (parameters select input, not
+  execution/authorization; repeated identical executions may differ).
+- **Private execution and future centralized boundary (§2):** current cache/
+  permissions/namespace/parameter-key behavior separated from the proposed
+  private-by-default owner-only store and opaque local
+  `MAD-EXECUTION-CONTEXT-V1` binding; scenarios cover network/shared roots,
+  two OS users, same-user DB account/profile changes, identical parameters
+  with different permitted data, automation service accounts, RDP/multi-user,
+  future server-managed execution and explicit distribution; no implicit
+  sharing/refresh/substitution; offline reads do not detect later permission
+  changes; proposed explicit sharing/snapshot boundary; no server/scheduler/
+  enterprise authorization build. New `BUG-083` records observed `0755`/`0644`
+  cache permissions; `DESIGN-017` records private-context decisions.
+- **Verified-result ownership and file identity (§3):** reproduces the
+  Engineering Director pathname-replacement defect on macOS/Linux and records
+  Windows handle/share/in-place behavior; adds engine-owned verified-result
+  lifetime (pins, verified fd/map bytes, connection factory, leased
+  enumerators, invalidation/epoch/release, no pathname reopen inheriting
+  verified status), compares descriptor-bound/connection/identity/snapshot/VFS
+  approaches with guarantees/detected/outside-scope limits and deterministic
+  acceptance cases.
+- **Commit authority and lock discipline (§4):** receipt atomic durable
+  replacement is the v3 commit point; stable map/format marker/telemetry/prune
+  are auxiliary and never roll back a confirmed commit; distinguishes
+  before-commit, failed rename, replacement succeeded with failed durability
+  confirmation (indeterminate/possibly committed), confirmed commit and
+  maintenance failures with full failure-state table/recovery/cancellation;
+  expensive digest/preparation happens outside the short publication lock
+  under leases/ownership with precondition revalidation (default 30 s lock
+  timeout, ~3.7 s/GiB Windows measurement) and disclosed residual writer
+  limits; DEBT-016 remains deferred with no unmeasured power-loss claim.
+- **Receipt metadata integrity and associations (§5, §8.1):** corrects
+  `publishedAt` classification (used by `MADCLICheckResultAge`); distinguishes
+  `publishedAt` commit time from `executedAt` data freshness; adds
+  `metadataSha256` (canonical serialization excluding self, domain-separated),
+  `publicationId`, execution/document/definition/context fields and per-entry
+  `queryIdentifier`; map markers include publicationId/entryGeneration/
+  queryIdentifier/receiptVersion; whole-receipt semantic validation covers
+  timestamps, node completeness/swaps, substituted generations, map/column/
+  count/SQLite associations; accidental-vs-coherent boundary/valid metadata
+  changes tested in a private semantic prototype.
+- **Schema/examples (§5.7):** proposed schema
+  [`MAD_RECEIPT_V3_SCHEMA.json`](MAD_RECEIPT_V3_SCHEMA.json); four complete
+  synthetic examples (ordinary, parameterized, composed, zero-row) validated
+  with `jsonschema` 4.26.0 (4/4 positive; 14/14 schema negatives rejected);
+  private semantic experiment 60/60 cases including coherent-rewrite
+  boundaries, stale auxiliary maps and duplicate JSON keys. Experiments are
+  private, not repository/production tests.
+- **Verification states and delivery (§6):** explicit `discovered`,
+  metadata-validated, structure-validated, content-unchecked/verifying/
+  verified/invalid, unsupported, context-incompatible, cancelled and
+  unverified-historical states; `available` only after structure validation
+  with declared-vs-observed rowCount; metadata-only never implies content
+  verification; no data output before initial content verification; atomic
+  file destinations vs non-retractable streaming stdout (existing JSON atomic
+  helper, current format behavior and optional staged mode), buffered serve
+  responses, printing limitations, exit codes preserved.
+- **Saving/editing/promotion (§7):** investigates
+  `restampReceiptAfterSaveFromDigest:toDigest:error:` and records
+  `BUG-084` (Investigate: committed receipt mutation, MADQL `RptqMADQL*`
+  revision tracking gap, incomplete `MAD-ROW-SEMANTICS-V2` coverage); v3
+  receipts immutable/no restamp; execution-definition compatibility separated
+  from whole-file revision/provenance/freshness; change-classification table
+  (presentation vs query-layer/parameter/source/effective DB/relative path/
+  composition); promotion preserves execution provenance or refuses; Save As
+  does not transfer results; conservative unproven-equivalence policy.
+- **Historical categories/compatibility (§8):** working/session result,
+  managed published result and explicitly preserved historical snapshot;
+  detached requirements for `DESIGN-016` (definition/layout revision,
+  provenance, original execution time, entries/content identity, field/storage
+  versions, confidentiality, optional rendered artifact, user retention/
+  deletion, explicit sharing, offline zero-provider read-only, no cache copy/
+  local keys), proposed `UI-115`; labelled read-only legacy recovery/explicit
+  acknowledgement, unattended refusal, confirmed invalidity non-overridable,
+  v1/v2 retained read compatibility without permanent baseline, no migration.
+- **Derived layouts/field contracts/parameter UX (§9):** layout v2 binds the
+  actual consumed root/node entries' content identities and verification
+  class (root-only binding cannot authorize node reuse; unverified layouts
+  never gain verified status); separate receipt/row-storage/logical-field/
+  layout/snapshot version boundaries; scale now/precision/nullability/temporal
+  semantics via future capabilities/versioning, no speculative fields;
+  `UI-027` records required native interactive refresh-time parameter entry,
+  shared declarations with CLI/serve/future scheduling, visible safe parameter
+  context and no silent relabelling (no GUI implementation).
+- **Roadmap/decisions (§10–§12):** D1 digest component independent; D2 read
+  contract/ownership; D3 verified consumption/delivery/save/privacy; D4
+  writer/commit/activation only after required readers safely consume v3
+  (temporary test gate only, activation removes v1/v2 emission, no permanent
+  dual-write); D5 layout; D6 native UI; R1.0E acceptance; expanded objective
+  acceptance tests and diagrams; decisions remain pending (design §11).
+
+New/updated records: `BUG-083`, `BUG-084`; `DESIGN-008/014/015/016/017`;
+`DEBT-016/017` notes; `UI-027/104/114/115`. BUG-073/079/080 remain open;
+R1.0B merged record above remains authoritative. The private architecture
+report contains the separate independent-review reconciliation section and
+raw evidence index.
+
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:

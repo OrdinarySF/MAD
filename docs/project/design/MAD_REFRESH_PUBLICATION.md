@@ -182,7 +182,13 @@ rules. At the receipt/identity level:
 > [`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
 > proposes a strict receipt v3 with whole-file SHA-256 content binding of the
 > finalized row database and retained column map, explicit publication
-> completion, `rowStorage` format/version and the v3 commit ordering (receipt
-> replacement becomes the commit point; the stable map is replaced after it).
-> The implemented contract above remains in force until that proposal is
-> approved and R1.0D implements it.
+> completion, `rowStorage` format/version, identity/context/metadata/association
+> fields and revised commit semantics (independent-review revision 2: receipt
+> atomic durable replacement is the commit point; stable map/format marker/
+> telemetry/prune are auxiliary and failures after confirmed commit never roll
+> back; expensive digest/preparation runs outside the short publication lock
+> under staging leases with precondition revalidation; indeterminate durability
+> outcome and cancellation after rename are reported accurately, failure-state
+> table in §4.5). The implemented contract above remains in force until that
+> proposal is approved and R1.0D implements it; no production change is made
+> here.

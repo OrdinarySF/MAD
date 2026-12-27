@@ -259,20 +259,29 @@ offline exports/page reads test passed with no race report.
 
 The R1.0C architecture proposal
 ([`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
-§7) records the design response to BUG-080. The implemented `V1` identity above
+§9.1) records the design response to BUG-080. The implemented `V1` identity above
 is unchanged; the proposal is not approved and no code changed.
 
 - **Verified rows are the primary control.** Rendering, printing and export
   would obtain rows through the shared verified-reader contract; a healthy
   derived layout would never authorize consumption of unverified or corrupted
   authoritative rows.
-- **Layout identity v2.** A new `MAD-LAYOUT-DEPENDENCY-V2` digest would add the
-  authoritative content binding for the render result entry (for receipt v3:
-  row-file SHA-256 and byte length, retained-map SHA-256 and byte length,
-  receipt version; for v1/v2/session/legacy results an explicit `unbound`
-  marker plus the existing generation token/row count) to the existing
-  definition, schema, generation, platform, locale, geometry and render-node
-  inputs. Old v1 identities would not be reused; derived caches are disposable.
+- **Layout identity v2 (independent-review revision 2).** A new
+  `MAD-LAYOUT-DEPENDENCY-V2` digest would bind the **actual authoritative
+  result entries consumed by the layout, including non-root node entries**
+  (subreports/nested/composed nodes/formula/aggregate inputs), not only the
+  root render result. For each consumed entry it includes role/`queryIdentifier`,
+  generation UUID, receipt/generation content identity (for v3: row-file
+  SHA-256/byte length, retained-map SHA-256/byte length, storage/column contract
+  and capability/version tokens) and verification class (`content-verified`
+  vs `unbound`/session/historical for v1/v2/legacy); root-only content binding
+  must not authorize reuse of a layout whose inputs include changed/unverified
+  node entries. Existing definition/schema/platform/locale/geometry/render-node
+  inputs remain; old v1 identities are not reused and derived caches are
+  disposable. A layout built from unverified/historical/session rows records
+  `unbound` and never acquires verified status; if later rendered for a
+  verified result it is rebuilt with verified consumed-entry binding. The
+  proposal is not approved or implemented.
 - **Invalidation and recovery.** Identity/content/definition/schema changes,
   failed or cancelled verification and damaged derived records discard only that
   identity's derived namespace and rebuild once from verified rows; a second

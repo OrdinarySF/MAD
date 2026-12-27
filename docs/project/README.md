@@ -92,10 +92,15 @@ gitignored local-only scratch; they are not in version control.
   corrections), authoritative metadata/validation matrix and pending
   verification decisions (DESIGN-014–016).
 * [MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md](design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md) —
-  R1.0C proposed receipt v3 specification, content-binding comparison,
-  shared verified-reader contract, historical/legacy policy, derived-layout
-  content identity, field-type boundary, measurements and roadmap; proposals
-  awaiting owner approval, not implemented.
+  R1.0C proposed receipt v3 specification (independent-review reconciliation
+  revision 2: identity/ownership model, private execution context, verified
+  result ownership/file identity, commit authority and lock discipline,
+  metadata integrity/associations, verification states and streaming delivery,
+  save/edit/promotion semantics, historical snapshot requirements (§8.4),
+  per-consumed-entry layout identity, field-type boundaries, parameter UX,
+  measurements and gated implementation sequence); proposals awaiting owner
+  approval, not implemented. Proposed schema in
+  [MAD_RECEIPT_V3_SCHEMA.json](design/MAD_RECEIPT_V3_SCHEMA.json).
 
 ## Build
 
