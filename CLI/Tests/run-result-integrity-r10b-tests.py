@@ -33,6 +33,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 from decimal import Decimal
 from pathlib import Path
 
@@ -432,12 +433,23 @@ class ServeSession:
         self.fixture = fixture
         self.proc = None
         self.next_id = 1
+        self.stderr_lines = []
+
+    def _drain_stderr(self):
+        try:
+            for line in self.proc.stderr:
+                self.stderr_lines.append(line)
+                if len(self.stderr_lines) > 200:
+                    del self.stderr_lines[:100]
+        except Exception:
+            pass
 
     def __enter__(self):
         env = self.fixture.mad.env(self.fixture.home)
         self.proc = subprocess.Popen(
             [str(self.fixture.mad.binary), "serve"], cwd=str(self.fixture.case), env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        threading.Thread(target=self._drain_stderr, daemon=True).start()
         return self
 
     def __exit__(self, *exc):
@@ -461,7 +473,7 @@ class ServeSession:
         self.proc.stdin.flush()
         line = self.proc.stdout.readline()
         if not line:
-            return {"__empty__": self.proc.stderr.read()[:500]}
+            return {"__empty__": "".join(self.stderr_lines)[:500]}
         try:
             return json.loads(line)
         except Exception:
