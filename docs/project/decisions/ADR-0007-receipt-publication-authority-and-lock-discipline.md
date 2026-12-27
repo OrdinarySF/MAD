@@ -76,7 +76,11 @@ failure handling can mix them with the commit outcome.
   force. R1.0A/B fault/rollback tests cover a subset at process-termination
   boundaries. No v3 staging lease, commit-authority split, outside-lock
   digesting, supersession check, maintenance identity revalidation or
-  indeterminate-durability status is implemented.
+  indeterminate-durability status is implemented. R1.0D2A (2026-12-27,
+  implementation commit `20d42fafe`, in review) adds only the metadata model
+  (including `publication.state == committed` validation), the pure
+  `metadataSha256` helper and canonical receipt-file serialization; no writer,
+  commit ordering, lock/lease or publication activation changes.
 
 ### Deferred or unresolved
 

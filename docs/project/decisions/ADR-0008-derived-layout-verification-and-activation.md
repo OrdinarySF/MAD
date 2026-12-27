@@ -79,6 +79,9 @@ defect.
   bind row content or per-node consumption; `BUG-080` remains open.
 - No `MAD-LAYOUT-DEPENDENCY-V2`, verification-class binding, layout bypass or
   v3 writer/activation exists. R1.0D1.5 adds no production layout changes.
+  R1.0D2A (2026-12-27, implementation commit `20d42fafe`, in review) adds only
+  receipt v3 metadata infrastructure and makes no derived layout storage or
+  identity changes; `BUG-080` remains open and D5 pending.
 
 ### Deferred or unresolved
 

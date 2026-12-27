@@ -1,6 +1,6 @@
 # ADR-0001 — SQLite result storage with independent physical-storage and logical-field version boundaries
 
-- **Status:** Accepted — architectural direction; implementation details proposed/deferred
+- **Status:** Accepted — architectural direction; receipt v3 metadata reader/validator implemented in R1.0D2A (in review); writer and field-type contract proposed/deferred
 - **Decision date:** Not recorded separately; direction recorded in revision 3 of the specification on 2026-12-27
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Owner and Engineering Director directions recorded in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1; receipt v3 details remain subject to independent review and implementation acceptance
@@ -53,7 +53,16 @@ would either freeze the other axes or silently reinterpret existing data.
   integrity and error propagation. R1.0B (PR #141, master `bef96a590`) validates
   ordinary-rowid table identity, physical column/declared-type consistency,
   logical map types/scales and cell storage classes within the current receipt
-  format. No receipt v3 field or parser is implemented.
+  format.
+- **R1.0D2A (2026-12-27, branch `feat/r10d2a-receipt-v3-metadata`,
+  implementation commit `20d42fafe`, in review):** `MAD/Source/MADReceiptV3*.{h,m}`
+  implements the strict receipt v3 metadata reader and validator:
+  `rowStorage` `mad-sqlite-result` version 1, sorted baseline capabilities,
+  ordered column key/type/deterministic-encoding and authoritative positive
+  scale 1–38 only for Decimal/Number, unknown column types refused
+  unsupported, and no precision/nullability/temporal inference. Existing
+  production writers still emit v1/v2, no v3 writer/publication is enabled,
+  and `DESIGN-008`/3E.3C remain pending.
 
 ### Deferred or unresolved
 

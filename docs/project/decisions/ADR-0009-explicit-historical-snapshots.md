@@ -67,6 +67,9 @@ stable map, telemetry, `.madac` caches or absolute machine paths.
   separation remains in force: `.mad` never carries materialized results;
   caches are disposable; v1/v2 receipts and legacy caches keep their existing
   labels/behavior. No snapshot format, extension, manifest or UI is implemented.
+  R1.0D2A (2026-12-27, implementation commit `20d42fafe`, in review) adds
+  receipt v3 metadata only; it implements no snapshot behavior and leaves
+  `DESIGN-016` pending.
 
 ### Deferred or unresolved
 
