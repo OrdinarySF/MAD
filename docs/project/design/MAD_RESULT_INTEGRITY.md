@@ -875,6 +875,119 @@ changes.
   internal documentation/fixture work).
 
 
+### BUG-083 owner-private managed result storage (2026-12-27, branch `fix/bug083-private-result-storage`, in review)
+
+The BUG-083 assignment implements the filesystem ownership/privacy portion of
+the private-results direction in ADR-0004. It does not implement receipt v3,
+execution-context binding (`MAD-EXECUTION-CONTEXT-V1` remains proposed under
+DESIGN-017), explicit sharing, historical snapshots or a new document/cache
+format. Implementation status is in review on the branch until merged; the
+fixed-bug record is in [`../registers/BUGS_FIXED.md`](../registers/BUGS_FIXED.md).
+
+- **Shared boundary.** `MADFoundation/Source/MADPrivateStorage.{h,m}` owns
+  creation, validation, safe tightening and private atomic write/copy for
+  MAD-managed result storage. All producers and readers of managed results use
+  it; there are no per-row permission checks and no recursion over arbitrary
+  directories. Cache-root and namespace naming/hash identity are unchanged.
+- **POSIX/Apple contract.** Managed namespace directories are real,
+  current-user-owned directories at mode `0700`; managed files are real,
+  current-user-owned regular files at mode `0600` (more restrictive owner bits
+  are preserved, never widened). Creation uses owner-only creation primitives
+  (umask-independent `openat`/`mkdir` paths and private sibling temporaries),
+  not a public-mode write followed by chmod. On Apple, extended ACLs are
+  inspected: explicit/inherited ALLOW entries for other principals are removed
+  (or cause refusal when an unknown entry cannot be interpreted), while DENY
+  and owner ALLOW entries are preserved. `chmod 700` alone is not treated as
+  proof of privacy when a foreign ACL exists. On iOS managed atomic writes
+  retain `NSFileProtectionCompleteUnlessOpen`; app-group `Cache` leaves remain
+  reachable by sandboxed apps in the same group (same POSIX user). Linux
+  effective access follows POSIX mode/ACL mask rules; no Linux extended-ACL
+  inspection is claimed beyond mode/owner validation. Existing restrictive
+  modes are never widened.
+- **Windows contract.** Managed directories receive a protected DACL granting
+  only the current user, `SYSTEM` and `Administrators`, and files receive the
+  equivalent file DACL; inherited broader grants are not accepted as privacy
+  for a directory. Existing objects are inspected with
+  `GetSecurityInfo`/`GetAce`, ownership is checked against the current token,
+  deny entries are preserved, unknown ACE types fail closed, and a NULL DACL is
+  replaced with the owner-private defaults. Fresh/atomic files are created
+  with the private security descriptor before sensitive bytes are written.
+  The volume must be local and report persistent ACLs; UNC/device paths,
+  mapped/remote drives and non-ACL filesystems are refused. Repair of an
+  existing permissive directory applies the protected DACL through the open
+  handle without a tree-wide inheritance rewrite, so unrelated direct
+  children keep their stored ACLs (matching POSIX leaf repair) while newly
+  created children inherit the protected DACL normally; recognized managed
+  artifacts are tightened one level individually. `SYSTEM` and privileged
+  administrators are platform-trusted owners and are not isolated by this
+  contract. Paths beyond the engine's legacy Windows `MAX_PATH` limits are not
+  specifically supported or tested. Windows ACL behavior was compiled and
+  exercised through the native engine suite on the workstation; ordinary
+  non-elevated execution and a second interactive Windows account are not
+  available in that environment and are recorded as coverage limits in the
+  private review.
+- **Ownership and path safety.** Exact home, temporary, general
+  Caches/Application Support/Documents roots, system/library/volume roots and
+  Windows profile/temp/drive roots are protected containers and refused as
+  managed leaves without modification. Managed result directories must lie
+  below a supported per-user cache, temporary or Apple app-group root;
+  arbitrary document/export/system paths are refused untouched. Paths inside
+  a supported root are acted on only at their own leaf. Existing non-private
+  directories are only tightened when their leaf has a recognizable
+  MAD-managed namespace name (numeric hash/handle, `Cache`, `mac-designer`,
+  a `mad-*` workspace, or a UUID temporary workspace); an arbitrary existing
+  directory is refused unchanged.
+  Symlinks/reparse points, unexpected file/directory types and ownership
+  mismatches are refused with structured errors without following or
+  modifying a target. Unsupported/network/shared locations refuse publication
+  and managed-result consumption instead of silently relocating storage.
+  Report definitions remain shareable and document-only operations remain
+  usable.
+- **Existing cache treatment.** Only a demonstrably MAD-managed, current-user
+  leaf namespace can be tightened in place, and tightening removes group/other
+  access only. When a directory was not already private, recognized direct MAD
+  artifacts (and the `mac-designer` cache subdirectory, one level) are also
+  tightened; unrelated files/directories and unexpected non-regular/shape-only
+  entries are preserved untouched. There is no recursive migration,
+  chown/chmod of arbitrary directories, deletion, rewrite or implicit refresh;
+  a healthy previous generation is preserved on a failed refresh. Existing
+  result bytes and publication identity are unchanged by a read-only repair.
+- **Coverage.** Managed artifacts include cache namespaces, row `.maddb`
+  databases (pre-created privately before SQLite opens them, so SQLite never
+  creates the main database permissively; sidecars inherit the private parent),
+  retained/stable maps, receipts, publication-format markers, parameter keys,
+  telemetry sidecars, publication locks, pins/stage markers, composer scratch,
+  operation layout `.madac` scratch and session/preview/workspace directories
+  (including their `rows.sqlite3`). Explicit export destinations, document
+  archives/guts/thumbnails, definitions/recovery/credential stores and unrelated
+  application caches are intentionally unchanged; the private evidence
+  inventory records each path and disposal.
+- **Failure behavior.** `MADPrivateStorage` returns `NO` with
+  `MADPrivateStorageErrorDomain` (and works with `error:NULL`); owning
+  surfaces preserve their established domains where callers depend on them
+  (publication lock `E_GENERATION`, receipt/loader `E_GENERATION`, layout and
+  SQLite initialization errors with the privacy error as underlying). The CLI,
+  `serve` and native loaders report actionable privacy refusal instead of
+  returning rows, expose no result content or parameter values in diagnostics,
+  and keep the definition usable for document-only operations.
+- **Lock/pin lifetime and read-only consumption.** Cached reads continue to use
+  the existing short publication lock and durable generation pins (the pin
+  markers are created owner-private and released on close); the managed cache
+  namespace therefore remains owner-writable. Read-only/offline consumption
+  makes no source connection and does not rewrite existing result files,
+  receipt or maps, as verified by byte/mtime/identity checks; a filesystem
+  namespace made non-writable is refused by the existing lock/pin contract
+  rather than silently bypassing publication coordination.
+- **Verification and performance.** Permanent Apple/Linux/Windows unit and
+  integration coverage is in `MAD/MADTests/MADPublicationIntegrityTests.m`,
+  `Linux/Tests/MADPublicationIntegrityTests.m` and
+  `Windows/Engine/Tests/MADPublicationIntegrityTests.m`, plus the compiled-CLI
+  process suite `CLI/Tests/run-private-storage-tests.py`. Exact test commands,
+  results, platform limits, before/after permission evidence and the focused
+  large-ledger performance comparison are retained in the private BUG-083
+  engineering review and sanitized PR artifacts; this document does not claim
+  unmerged verification as merged status.
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:

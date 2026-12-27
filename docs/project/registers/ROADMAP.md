@@ -132,6 +132,16 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
+- **BUG-083 owner-private managed result storage (in review on
+  `fix/bug083-private-result-storage`, implementation/tests commit `54537b0f6`,
+  not merged).** Implements the approved
+  filesystem privacy boundary only: owner-private managed cache namespaces and
+  artifacts on Apple/Linux/Windows, safe tightening of recognizable existing
+  MAD namespaces, refusal of protected/unsafe/shared/network locations and
+  links, preserved definitions/exports/previous publications, structured
+  privacy errors, and cross-platform/performance evidence in the private review
+  and PR artifacts. Execution-context binding and explicit sharing remain
+  pending `DESIGN-017`.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -140,10 +150,13 @@ and `TODO.md` is never edited by agents.
   `f5aebeb0b` (revision 3 clarifications merged in PR #143 at `34c35e383`;
   proposal awaiting owner approval); R1.0D1 streaming SHA-256 component merged
   in PR #143; R1.0D1.5 Architecture Decision Records and independent receipt
-  conformance fixtures/checker in review on `feat/r10d15-adr-conformance-fixtures`
-  (not merged; documentation/fixture-only); R1.0D publication content
-  integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`, `BUG-083`,
-  `BUG-084`) with the D1 digest component independent and required readers/
+  conformance fixtures/checker merged in PR #144 at `3f1349302`
+  (documentation/fixture-only); `BUG-083` owner-private managed result storage
+  implemented in review on `fix/bug083-private-result-storage` (filesystem
+  ownership only; no receipt v3 or execution-context binding); R1.0D
+  publication content integrity implementation (`BUG-073`, `BUG-079`,
+  `BUG-080`, `BUG-084`) with the D1 digest component independent and required
+  readers/
   verified consumption before gated v3 writer activation (no permanent
   dual-write); R1.0E pinned verification and
   durability/performance acceptance (`DEBT-016`, `DEBT-017`); R1.1 independent

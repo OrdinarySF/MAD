@@ -1,6 +1,6 @@
 # ADR-0004 — Private results by default, shared definitions, explicit distribution and separate execution/access context
 
-- **Status:** Accepted — architectural direction; private-store and context details proposed
+- **Status:** Accepted — architectural direction; owner-private filesystem storage implemented in review (BUG-083); execution-context/import details proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification and R1.0C review reconciliation
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Owner product context and Engineering Director directions in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1, §2; implementation details remain proposed
@@ -62,22 +62,46 @@ distribution design is not authorized here.
 
 ### Implemented today
 
-- Existing cache roots are normally per OS user and namespaces hash the
-  canonical document path; v2 receipts record parameter declaration digest and
+- Owner-private managed result storage (BUG-083, authorized implementation
+  branch `fix/bug083-private-result-storage`, implementation/tests commit
+  `54537b0f6`, in review until merged):
+  `MADFoundation/Source/MADPrivateStorage.{h,m}` establishes and validates the
+  filesystem privacy boundary for MAD-managed cache namespaces and artifacts
+  (row databases, maps, receipts, markers, keys, telemetry, locks, pins/stage
+  markers, scratch/session/workspace stores). POSIX/Apple directories are
+  `0700` and files `0600` with Apple ACL inspection/removal of foreign ALLOW
+  entries; Windows uses protected per-user DACLs plus SYSTEM/Administrators,
+  refusing remote/non-ACL volumes; symlinks/reparse points, unexpected types,
+  ownership mismatches and protected containers are refused; existing
+  recognizable MAD namespaces are safely tightened without recursive migration
+  or unrelated-file changes (Windows repair avoids tree-wide inheritance
+  propagation so unrelated child ACLs stay untouched, while new children
+  inherit the protected DACL). Explicit exports, report definitions, recovery
+  and credential stores are unchanged. See `MAD_RESULT_INTEGRITY.md` and the
+  private BUG-083 review for contract details and platform limits.
+- Existing cache roots remain per OS user and namespaces still hash the
+  canonical document path; v2 receipts record parameter declaration digest,
   keyed value fingerprint and source endpoint metadata, but no authorization
-  context identity and no owner-only permission enforcement. `BUG-083` is open.
-- Existing parameter identity prevents plaintext value persistence and detects
-  value mismatch within the same cache key; it does not bind the execution
-  account/profile/session.
-- No private store, context binding or explicit sharing contract is
-  implemented; `DESIGN-017` remains a pending owner decision.
+  context identity. Existing parameter identity prevents plaintext value
+  persistence and detects value mismatch within the same cache key; it does not
+  bind the execution account/profile/session.
+- No receipt v3, execution-context binding, explicit sharing/import contract or
+  historical snapshot is implemented. `DESIGN-017` remains pending for the
+  execution-context descriptor/key/sharing decisions.
 
 ### Deferred or unresolved
 
-- Exact local descriptor fields, key derivation/rotation, Windows ACL and
-  network-share policy, whether a non-secret display label is retained, legacy
-  cache treatment and explicit share/import UX — all tracked in `DESIGN-017`
-  and `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11 rows 5–6.
+- Exact local execution-context descriptor fields, key derivation/rotation,
+  whether a non-secret display label is retained, explicit share/import UX and
+  historical snapshot import semantics — tracked in `DESIGN-017` and
+  `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11 rows 5–6.
+- Local filesystem privacy for the current OS user is implemented, but
+  execution-context compatibility (database account/profile/session overrides)
+  is not inferred from filesystem ownership and is not yet bound in receipts.
+  Cross-user Windows runtime verification and ordinary non-elevated execution
+  remain environment coverage limits recorded in the private BUG-083 review;
+  network/roamed cache locations are refused for managed results while report
+  definitions remain shareable.
 
 ## Alternatives and rationale
 
@@ -98,9 +122,11 @@ distribution design is not authorized here.
 
 ## Consequences and trade-offs
 
-- Private file permissions and context binding must be implemented before
-  production v3 activation; existing development-era caches are not migrated
-  automatically and are treated as unverified/context-unbound or refreshed.
+- Owner-private filesystem permissions are implemented in review under
+  `BUG-083`; execution-context binding must still be implemented before
+  production v3 activation. Existing development-era caches are not migrated
+  automatically, are safely tightened when recognizable/owned, and remain
+  context-unbound/unverified until context binding exists.
 - Offline verification cannot detect later provider permission or data changes
   that leave local bytes/descriptor unchanged; UI wording must not claim
   "currently authorized".
@@ -128,16 +154,30 @@ schema `$defs/source`, `executionContext`, `parameter`.
 ## Enforcement and regression tests
 
 - Existing: parameter declaration digest/value fingerprint tests in the CLI and
-  `serve` suites; offline credential/provider non-contact tests. None verifies
-  private permissions or authorization-context separation.
+  `serve` suites; offline credential/provider non-contact tests.
+- Owner-private filesystem enforcement added under BUG-083: unit/integration
+  tests in `MAD/MADTests/MADPublicationIntegrityTests.m`,
+  `Linux/Tests/MADPublicationIntegrityTests.m` and
+  `Windows/Engine/Tests/MADPublicationIntegrityTests.m` cover creation/repair,
+  preservation, protected containers, links/unexpected types, unrepairable
+  directories, foreign Apple ACL stripping, Windows protected DACL/inheritance
+  behavior, parameter keys and pins, and `error:NULL`; the compiled-CLI process
+  suite `CLI/Tests/run-private-storage-tests.py` covers umasks 000/022/077,
+  ordinary/zero-row/parameterized/composed reports, existing permissive
+  read repair, refusals, failed/concurrent refresh, read-only consumption,
+  explicit export destination preservation and `serve` pins. Raw platform
+  evidence, including the Windows environment coverage limits, is retained in
+  the private BUG-083 review.
 - Added in R1.0D1.5: conformance fixtures reject raw endpoint/credential fields
   in `sources`/`executionContext` through the proposed schema and include
   semantic expectations for context-binding mismatch, source identity key
   mismatch and parameter binding; they are reference/specification assets, not
   production runtime tests.
-- Pending: permission/ACL tests across macOS/Linux/Windows, separate-user and
-  DB-account/profile/override context cases, zero provider/credential events on
-  offline attempts, and native parameter UX (`UI-027`/`UI-104`/`UI-115`).
+- Pending: separate-user effective-access and non-elevated Windows runtime
+  cases, DB-account/profile/override context cases, zero provider/credential
+  events on direct context-incompatible attempts, explicit sharing/import, and
+  native parameter UX (`UI-027`/`UI-104`/`UI-115`). The permission portion no
+  longer lacks coverage; context separation remains unimplemented.
 
 ## Related issues, PRs and superseding decisions
 
