@@ -11,6 +11,8 @@
 		4CE200000000000000000002 /* MADSHA256.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000002 /* MADSHA256.m */; };
 		4CE200000000000000000017 /* MADStreamingSHA256.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000017 /* MADStreamingSHA256.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CE200000000000000000018 /* MADStreamingSHA256.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000018 /* MADStreamingSHA256.m */; };
+		4CE200000000000000000019 /* MADPrivateStorage.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000019 /* MADPrivateStorage.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4CE20000000000000000001A /* MADPrivateStorage.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE10000000000000000001A /* MADPrivateStorage.m */; };
 		4CE200000000000000000003 /* MADEndpointDescriptor.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000003 /* MADEndpointDescriptor.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4CE200000000000000000004 /* MADEndpointDescriptor.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000004 /* MADEndpointDescriptor.m */; };
 		4CE200000000000000000005 /* MADCredentialProfile.h in Headers */ = {isa = PBXBuildFile; fileRef = 4CE100000000000000000005 /* MADCredentialProfile.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -156,6 +158,8 @@
 		4CE100000000000000000002 /* MADSHA256.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADSHA256.m; sourceTree = "<group>"; };
 		4CE100000000000000000017 /* MADStreamingSHA256.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADStreamingSHA256.h; sourceTree = "<group>"; };
 		4CE100000000000000000018 /* MADStreamingSHA256.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADStreamingSHA256.m; sourceTree = "<group>"; };
+		4CE100000000000000000019 /* MADPrivateStorage.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPrivateStorage.h; sourceTree = "<group>"; };
+		4CE10000000000000000001A /* MADPrivateStorage.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPrivateStorage.m; sourceTree = "<group>"; };
 		4CE100000000000000000003 /* MADEndpointDescriptor.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADEndpointDescriptor.h; sourceTree = "<group>"; };
 		4CE100000000000000000004 /* MADEndpointDescriptor.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADEndpointDescriptor.m; sourceTree = "<group>"; };
 		4CE100000000000000000005 /* MADCredentialProfile.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADCredentialProfile.h; sourceTree = "<group>"; };
@@ -452,6 +456,8 @@
 				4CE100000000000000000002 /* MADSHA256.m */,
 				4CE100000000000000000017 /* MADStreamingSHA256.h */,
 				4CE100000000000000000018 /* MADStreamingSHA256.m */,
+				4CE100000000000000000019 /* MADPrivateStorage.h */,
+				4CE10000000000000000001A /* MADPrivateStorage.m */,
 				4CE100000000000000000003 /* MADEndpointDescriptor.h */,
 				4CE100000000000000000004 /* MADEndpointDescriptor.m */,
 				4CE100000000000000000005 /* MADCredentialProfile.h */,
@@ -544,6 +550,7 @@
 				4C2D78581F56F34B005415F7 /* madlib.h in Headers */,
 				4CE200000000000000000001 /* MADSHA256.h in Headers */,
 				4CE200000000000000000017 /* MADStreamingSHA256.h in Headers */,
+				4CE200000000000000000019 /* MADPrivateStorage.h in Headers */,
 				4CE200000000000000000003 /* MADEndpointDescriptor.h in Headers */,
 				4CE200000000000000000005 /* MADCredentialProfile.h in Headers */,
 				4CE200000000000000000007 /* MADCredentialBinding.h in Headers */,
@@ -686,6 +693,7 @@
 				4CB98E151F47BA720043B583 /* MADOperationConditionMissingResultString.m in Sources */,
 				4CE200000000000000000002 /* MADSHA256.m in Sources */,
 				4CE200000000000000000018 /* MADStreamingSHA256.m in Sources */,
+				4CE20000000000000000001A /* MADPrivateStorage.m in Sources */,
 				4CE200000000000000000004 /* MADEndpointDescriptor.m in Sources */,
 				4CE200000000000000000006 /* MADCredentialProfile.m in Sources */,
 				4CE200000000000000000008 /* MADCredentialBinding.m in Sources */,

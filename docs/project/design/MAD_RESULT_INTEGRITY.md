@@ -875,6 +875,249 @@ changes.
   internal documentation/fixture work).
 
 
+### BUG-083 owner-private managed result storage (2026-12-27, branch `fix/bug083-private-result-storage`, in review)
+
+The BUG-083 assignment implements the filesystem ownership/privacy portion of
+the private-results direction in ADR-0004. It does not implement receipt v3,
+execution-context binding (`MAD-EXECUTION-CONTEXT-V1` remains proposed under
+DESIGN-017), explicit sharing, historical snapshots or a new document/cache
+format. Implementation status is in review on the branch until merged; the
+fixed-bug record is in [`../registers/BUGS_FIXED.md`](../registers/BUGS_FIXED.md).
+
+- **Shared boundary.** `MADFoundation/Source/MADPrivateStorage.{h,m}` owns
+  creation, validation, safe tightening and private atomic write/copy for
+  MAD-managed result storage. All producers and readers of managed results use
+  it; there are no per-row permission checks and no recursion over arbitrary
+  directories. Cache-root and namespace naming/hash identity are unchanged.
+- **POSIX/Apple contract.** Managed namespace directories are real,
+  current-user-owned directories at mode `0700`; managed files are real,
+  current-user-owned regular files at mode `0600` (more restrictive owner bits
+  are preserved, never widened). Creation uses owner-only creation primitives
+  (umask-independent `openat`/`mkdir` paths and private sibling temporaries),
+  not a public-mode write followed by chmod. On Apple, extended ACLs are
+  inspected: explicit/inherited ALLOW entries for other principals are removed
+  (or cause refusal when an unknown entry cannot be interpreted), while DENY
+  and owner ALLOW entries are preserved. `chmod 700` alone is not treated as
+  proof of privacy when a foreign ACL exists. On iOS managed atomic writes
+  retain `NSFileProtectionCompleteUnlessOpen`; app-group `Cache` leaves remain
+  reachable by sandboxed apps in the same group (same POSIX user). Linux
+  effective access follows POSIX mode/ACL mask rules; no Linux extended-ACL
+  inspection is claimed beyond mode/owner validation. Existing restrictive
+  modes are never widened.
+- **Windows contract.** Managed directories receive a protected DACL granting
+  only the current user, `SYSTEM` and `Administrators`, and files receive the
+  equivalent file DACL; inherited broader grants are not accepted as privacy
+  for a directory. Existing objects are inspected with
+  `GetSecurityInfo`/`GetAce`, ownership is checked against the current token,
+  deny entries are preserved, unknown ACE types fail closed, and a NULL DACL is
+  replaced with the owner-private defaults. Fresh/atomic files are created
+  with the private security descriptor before sensitive bytes are written.
+  The volume must be local and report persistent ACLs; UNC/device paths,
+  mapped/remote drives and non-ACL filesystems are refused. Repair of an
+  existing permissive directory applies the protected DACL through the open
+  handle without a tree-wide inheritance rewrite, so unrelated direct
+  children keep their stored ACLs (matching POSIX leaf repair) while newly
+  created children inherit the protected DACL normally; recognized managed
+  artifacts are tightened one level individually. `SYSTEM` and privileged
+  administrators are platform-trusted owners and are not isolated by this
+  contract. Paths beyond the engine's legacy Windows `MAX_PATH` limits are not
+  specifically supported or tested. Windows ACL behavior was compiled and
+  exercised through the native engine suite on the workstation; ordinary
+  non-elevated execution and a second interactive Windows account are not
+  available in that environment and are recorded as coverage limits in the
+  private review.
+- **Ownership and path safety.** Exact home, temporary, general
+  Caches/Application Support/Documents roots, system/library/volume roots and
+  Windows profile/temp/drive roots are protected containers and refused as
+  managed leaves without modification. Managed result directories must lie
+  below a supported per-user cache, temporary or Apple app-group root;
+  arbitrary document/export/system paths are refused untouched. Paths inside
+  a supported root are acted on only at their own leaf. Existing non-private
+  directories are only tightened when their leaf has a recognizable
+  MAD-managed namespace name (numeric hash/handle, `Cache`, `mac-designer`,
+  a `mad-*` workspace, or a UUID temporary workspace); an arbitrary existing
+  directory is refused unchanged.
+  Symlinks/reparse points, unexpected file/directory types and ownership
+  mismatches are refused with structured errors without following or
+  modifying a target. Unsupported/network/shared locations refuse publication
+  and managed-result consumption instead of silently relocating storage.
+  Report definitions remain shareable and document-only operations remain
+  usable.
+- **Existing cache treatment.** Only a demonstrably MAD-managed, current-user
+  leaf namespace can be tightened in place, and tightening removes group/other
+  access only. When a directory was not already private, recognized direct MAD
+  artifacts (and the `mac-designer` cache subdirectory, one level) are also
+  tightened; unrelated files/directories and unexpected non-regular/shape-only
+  entries are preserved untouched. There is no recursive migration,
+  chown/chmod of arbitrary directories, deletion, rewrite or implicit refresh;
+  a healthy previous generation is preserved on a failed refresh. Existing
+  result bytes and publication identity are unchanged by a read-only repair.
+- **Coverage.** Managed artifacts include cache namespaces, row `.maddb`
+  databases (pre-created privately before SQLite opens them, so SQLite never
+  creates the main database permissively; sidecars inherit the private parent),
+  retained/stable maps, receipts, publication-format markers, parameter keys,
+  telemetry sidecars, publication locks, pins/stage markers, composer scratch,
+  operation layout `.madac` scratch and session/preview/workspace directories
+  (including their `rows.sqlite3`). Explicit export destinations, document
+  archives/guts/thumbnails, definitions/recovery/credential stores and unrelated
+  application caches are intentionally unchanged; the private evidence
+  inventory records each path and disposal.
+- **Failure behavior.** `MADPrivateStorage` returns `NO` with
+  `MADPrivateStorageErrorDomain` (and works with `error:NULL`); owning
+  surfaces preserve their established domains where callers depend on them
+  (publication lock `E_GENERATION`, receipt/loader `E_GENERATION`, layout and
+  SQLite initialization errors with the privacy error as underlying). The CLI,
+  `serve` and native loaders report actionable privacy refusal instead of
+  returning rows, expose no result content or parameter values in diagnostics,
+  and keep the definition usable for document-only operations.
+- **Lock/pin lifetime and read-only consumption.** Cached reads continue to use
+  the existing short publication lock and durable generation pins (the pin
+  markers are created owner-private and released on close); the managed cache
+  namespace therefore remains owner-writable. Read-only/offline consumption
+  makes no source connection and does not rewrite existing result files,
+  receipt or maps, as verified by byte/mtime/identity checks; a filesystem
+  namespace made non-writable is refused by the existing lock/pin contract
+  rather than silently bypassing publication coordination.
+- **Verification and performance.** Permanent Apple/Linux/Windows unit and
+  integration coverage is in `MAD/MADTests/MADPublicationIntegrityTests.m`,
+  `Linux/Tests/MADPublicationIntegrityTests.m` and
+  `Windows/Engine/Tests/MADPublicationIntegrityTests.m`, plus the compiled-CLI
+  process suite `CLI/Tests/run-private-storage-tests.py`. Exact test commands,
+  results, platform limits, before/after permission evidence and the focused
+  large-ledger performance comparison are retained in the private BUG-083
+  engineering review and sanitized PR artifacts; this document does not claim
+  unmerged verification as merged status.
+
+### BUG-083 correction — independent review reconciliation
+
+The independent Engineering Director review of `54537b0f6`/`20e9e1c03`
+identified six implementation concerns. The correction on the same branch
+(`fix/bug083-private-result-storage`, code/tests commit `daf936e4b`) and the
+final targeted reconciliation after review of `ff3370b0e` (code/tests commit
+`261b3829d`, pending independent re-review) refine the filesystem contract
+above without changing its scope, format or ownership direction:
+
+- **Active SQLite database lifetime and advisory locks.** On POSIX/Apple,
+  SQLite advisory locks are process-associated and can be silently released by
+  closing any independent descriptor for the database file (or, in WAL mode,
+  its `-shm` sidecar). An in-process active-database registry
+  (`+registerActiveDatabaseAtURL:` / `+unregisterActiveDatabaseAtURL:`) now
+  coordinates every storage helper: validation of an active file is
+  metadata-only and never opens it; permission repair of an active file or
+  active sidecar is refused with `MADPrivateStorageErrorDatabaseInUse`;
+  plain-file copy and atomic write refuse active destinations/sources; SQLite
+  online backup (`MADDatabaseSqlite3 +copyDatabaseAtURL:toURL:durable:error:`)
+  is the supported database copy path. The registration follows the actual
+  SQLite connection lifetime: open registers before `sqlite3_open_v2` and
+  transfers the active token to a private connection-attached function whose
+  `xDestroy` callback unregisters only when SQLite actually destroys the
+  handle (including after deferred `sqlite3_close_v2`). `sqlite3_close()` is
+  attempted first so `SQLITE_BUSY` is handled explicitly; outstanding
+  statements, BLOB handles or backups keep both locks and registration until
+  the external owner releases them. Only statements owned by
+  `MADDatabaseSqlite3` are finalized; unrelated statements are never finalized.
+  A failed close retains the handle for retry instead of overwriting or losing
+  ownership, and the direct own-connection checkpoint/copy paths fully
+  finalize their private handles before releasing registration. This avoids
+  silently invalidating another active `MADDatabaseSqlite3` connection's
+  transaction locks and does not add global serialization or change
+  journal/locking semantics. SQLite-created sidecars (`-journal`, `-wal`,
+  `-shm`) may carry ambient `0644` modes while the connection is active; the
+  owner-private `0700` namespace directory protects effective access, active
+  repair is refused rather than tightening a sidecar independently, and a
+  closed namespace can be repaired later. D2 content-hash verification must
+  retain this constraint: it must not open and close an active SQLite database
+  (or sidecar) independently; it must use an active registered
+  connection/snapshot or wait for legitimate close. Permanent regressions cover
+  DELETE/TRUNCATE/PERSIST/WAL write transactions and DELETE/WAL read
+  transactions through actual production helpers, a SQLite online backup, and
+  a competing process which must remain blocked until the holder
+  commits/rolls back and closes or until an externally owned stepped statement
+  is finalized (Linux fork regression, Windows real spawned-process
+  regression including outstanding-statement protection, Apple in-process
+  regression plus a native macOS `/usr/bin/sqlite3` competing-process
+  regression; the iOS simulator process model does not provide `fork`, and
+  host macOS probe evidence is retained in the private review). Additional
+  lifetime regressions cover failed initialization cleanup, ordinary and
+  repeated closure, multiple simultaneous connections, wrapper-dealloc bulk
+  statement cleanup and subsequent legitimate private-storage operations.
+- **Failed reopen/transition state.** `MADDataTableFast` detaches previous
+  connections before transition, records the first reopen/load failure in
+  `storageError` even when `error:NULL`, leaves both connection slots nil, and
+  refuses subsequent reads/writes/reset/bulk operations; it never reads,
+  drops, vacuums or inserts through a previous database under a new identity.
+  The four convenience enumerators
+  (`enumeratorForAllObjectsSortedRowIdOnly`, `enumeratorForKeyObjectsSorted`,
+  `enumeratorForAllObjectsSorted`, `enumeratorForRowIds:`) and ordinary/slice
+  enumeration check `storageError` before constructing any connection from a
+  possibly stale `urlFastCache`; a failed table returns an error-carrying empty
+  enumerator (or nil plus the copied error for the explicit error-pointer
+  slice contract) and never reopens or mutates the prior database, including
+  when a map/plist load fails before replacing the previous URL. Successful
+  explicit recovery clears the failure and enumerates only the new location.
+  `MADArrayCaching` records legacy and layout reopen/prepare/open failures as
+  first-class `bulkInsertError` state, resets legacy/layout runtime state to
+  `Unknown` on failure, finalizes partially prepared statements, and rejects
+  reads/counts rather than returning stale rows, stale decoded pages or a
+  successful reset/refresh. Successful reopen/load/initialization clears the
+  recorded error; existing zero-row, read-only, historical and layout
+  contracts are preserved.
+- **Managed ownership and repair boundaries.** Validation-only operations
+  (`+validateManagedFileAtURL:error:`, diagnostics) accept an existing
+  owner-private file without modifying it. Permission mutation/automatic
+  repair of an existing non-private file or directory requires both a
+  validated supported-root path and recognized managed namespace/artifact
+  provenance, plus current-user ownership, no intermediate/final symlink or
+  reparse point, no mount crossing and no unexpected hard link
+  (`MADPrivateStorageErrorUnexpectedHardLink`). Caller-provided temporary
+  directories keep their established creation contract; historical absolute
+  row URLs are accepted only for the current cache directory, validated
+  read-only and never tightened (including `MADDataTableFast` load). A
+  `MADURLFactory` URL returned after namespace preparation logged a failure is
+  not trusted by `MADDataTableFast`, `MADArrayCaching` or the
+  `MADFileUtilities` cache-removal helpers: managed Caches and app-group
+  directories are verified/re-prepared before opening SQLite files, removal
+  refuses an unsafe namespace without traversal/deletion, and nil URLs fail
+  cleanly. Replacing an existing non-private file through the private write or
+  copy helpers follows the same provenance gate; creating a new file in a
+  validated caller directory or rewriting an already-private caller file
+  preserves the legitimate storage contract. Unrelated files/directories,
+  intermediate symlinks, hard-linked targets, protected containers and foreign
+  ownership remain unchanged.
+- **Parameter identity key policy (owner decision).** An existing
+  `.publication-param.key` with group/other access is treated as untrusted and
+  is never automatically tightened then implicitly trusted. Receipt validation
+  checks the existing key read-only before any generic directory repair; the
+  key is excluded from automatic repair artifact names; verified consumption
+  dependent on an untrusted key is refused with a structured actionable error;
+  existing key bytes, data and publication identity are preserved; and
+  deliberate owner recovery (restoring owner-only protection on the same key
+  bytes) remains compatible with publication identity. No key regeneration or
+  rotation occurs during reads, and no future execution-context HMAC/credential
+  work is implied here.
+- **Partial repair sequencing.** Child repair completes (or fails) before the
+  parent directory is tightened, on both POSIX and Windows; the first error is
+  preserved and traversal stops on failure. A failed partial repair therefore
+  leaves the parent non-private so a later retry rescans the incomplete child
+  instead of taking the already-private shortcut; nested managed directories
+  (`mac-designer`) and unrelated children are preserved. Windows now stops on
+  the first nested failure instead of overwriting it with a later success.
+  Routine reads do not enumerate directories unconditionally; repair scans are
+  bounded to recognized managed children one level when repair is requested.
+- **Verification additions.** Permanent regression coverage for the above is
+  in `MAD/MADTests/MADPublicationIntegrityTests.m`,
+  `Linux/Tests/MADPublicationIntegrityTests.m`,
+  `Windows/Engine/Tests/MADPublicationIntegrityTests.m`,
+  `MADSqlite3/MADSqlite3Tests/MADDatabaseSqlite3DatabaseTests.m` and the
+  corresponding Linux/Windows ported database suites, plus the compiled-CLI
+  private-storage process suite. Public error codes appended for the
+  correction are `MADPrivateStorageErrorNotFound` (9),
+  `MADPrivateStorageErrorDatabaseInUse` (10) and
+  `MADPrivateStorageErrorUnexpectedHardLink` (11); existing codes/domains are
+  preserved. Raw failing-before probes, multi-process locking experiments,
+  platform verification and performance evidence are retained in the private
+  BUG-083 engineering review.
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:

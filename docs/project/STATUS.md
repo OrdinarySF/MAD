@@ -5,9 +5,11 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-27. **Integrated master at this date:** `34c35e383`
-(PR #143 merged R1.0D1 shared streaming SHA-256 and revision-3 design
-clarifications; PR #142 merged the R1.0C receipt-v3/verified-consumption
+**Snapshot date:** 2026-12-27. **Integrated master at this date:** `3f1349302`
+(PR #144 merged R1.0D1.5 Architecture Decision Records and independent receipt
+conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
+revision-3 design clarifications; PR #142 merged the R1.0C
+receipt-v3/verified-consumption
 architecture design at `f5aebeb0b`; PR #141 merged R1.0B result-schema
 integrity at `bef96a590`, tested production
 commit `6194f8655`; PR #140 merged R1.0A result-read integrity at base
@@ -155,17 +157,41 @@ cooperative cancellation/test synchronization).
   remain open/pending; `DEBT-020` (documentation-only CI optimization) and
   `DEBT-021` (optional-NSError/state-transition bounded review) were recorded
   with the R1.0D1.5 record.
-- **Architecture decisions and receipt conformance assets (R1.0D1.5, in review
-  on branch `feat/r10d15-adr-conformance-fixtures`, not merged).**
-  `docs/project/decisions/` establishes ADR-0001–ADR-0009 preserving accepted
-  architectural directions and rationale separately from pending DESIGN
-  decisions and normative specs; `scripts/conformance/` adds independent
-  receipt-v3 revision-3 fixtures, fixed expected bytes/digests and a
-  standard-library reference checker (specification conformance only; no
-  production receipt enforcement or user-facing capability). Details and
-  verification stay in the PR/review record.
+- **Architecture decisions and receipt conformance assets (R1.0D1.5, merged in
+  PR #144 at `3f1349302`).** `docs/project/decisions/` establishes
+  ADR-0001–ADR-0009 preserving accepted architectural directions and rationale
+  separately from pending DESIGN decisions and normative specs;
+  `scripts/conformance/` adds independent receipt-v3 revision-3 fixtures,
+  fixed expected bytes/digests and a standard-library reference checker
+  (specification conformance only; no production receipt enforcement or
+  user-facing capability). Details and verification stay in the PR/review
+  record.
 
 ## Candidates for upcoming work
+
+- **BUG-083 owner-private managed result storage (in review on branch
+  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`,
+  `daf936e4b` for the independent-review correction and `261b3829d` for the
+  final targeted reconciliation, not merged).**
+  Implements the approved filesystem privacy portion of ADR-0004/DESIGN-017
+  without receipt v3 or execution-context binding: a shared
+  `MADPrivateStorage` boundary enforces owner-only modes/Apple ACL checks and
+  Windows protected per-user DACLs for managed cache namespaces, row
+  databases, maps, receipts, keys, markers, locks, pins/stage and
+  scratch/session workspaces; recognizable existing MAD namespaces are safely
+  tightened without recursive migration or unrelated-file changes; protected
+  containers, links/reparse points, ownership mismatches and
+  network/roamed cache locations are refused with structured errors,
+  preserving definitions, explicit export destinations and previous healthy
+  publications. The correction pass adds active-SQLite-lifetime coordination
+  (metadata-only validation, DatabaseInUse repair refusal, SQLite backup copy),
+  failed-reopen/ArrayCaching failure propagation, validation-vs-provenance
+  boundaries, the owner-policy untrusted parameter-key refusal with deliberate
+  recovery, and child-first partial-repair sequencing/retry. Report
+  definitions remain shareable. Platform verification, live-provider matrix,
+  performance evidence, limits and the fixed-bug record are retained in the
+  PR/review record; execution-context binding and explicit sharing remain
+  pending `DESIGN-017`.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification

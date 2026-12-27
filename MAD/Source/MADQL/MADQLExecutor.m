@@ -30,6 +30,7 @@
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADDataType.h>
 #import <MADFoundation/MADDataTableVirtual.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <sqlite3.h>
 #if defined(__APPLE__)
 #import <CoreFoundation/CoreFoundation.h>
@@ -4301,12 +4302,11 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 - (BOOL)openLocalDatabaseWithError:(NSError **)error {
 	_temporaryDirectory = [NSTemporaryDirectory() stringByAppendingPathComponent:
 						   [NSString stringWithFormat: @"mad-run-%@", NSUUID.UUID.UUIDString]];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSError *createError = nil;
-	if (![fileManager createDirectoryAtPath: _temporaryDirectory
-				withIntermediateDirectories: YES
-								 attributes: @{ NSFilePosixPermissions: @(0700) }
-									  error: &createError]) {
+	NSURL *workspaceURL = [NSURL fileURLWithPath: _temporaryDirectory isDirectory: YES];
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: workspaceURL
+										   createIfMissing: YES
+													 error: &createError]) {
 		if (error) {
 			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
 									[NSString stringWithFormat: @"Could not create a temporary workspace: %@",
@@ -4316,6 +4316,17 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 		return NO;
 	}
 	_temporaryDatabasePath = [_temporaryDirectory stringByAppendingPathComponent: @"rows.sqlite3"];
+	if (![MADPrivateStorage prepareManagedFileAtURL: [NSURL fileURLWithPath: _temporaryDatabasePath]
+									 createIfMissing: YES
+											   error: &createError]) {
+		if (error) {
+			*error = MADQLMakeError(MADQLErrorInternal, @"E_INTERNAL",
+									[NSString stringWithFormat: @"Could not create the local workspace store: %@",
+									 createError.localizedDescription ?: @"unknown error"],
+									@"execute", nil, nil, nil);
+		}
+		return NO;
+	}
 	int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
 	if (sqlite3_open_v2(_temporaryDatabasePath.UTF8String, &_sqlite, flags, NULL) != SQLITE_OK) {
 		if (error) {
@@ -4435,8 +4446,6 @@ static NSString *MADQLWorkspaceSelectSQL(NSString *tableName,
 	sqlite3_create_function(_sqlite, "mad_cast_value", 6, SQLITE_UTF8, NULL,
 							MADQLCastFunc, NULL, NULL);
 	sqlite3_create_collation(_sqlite, "mad_decimal", SQLITE_UTF8, NULL, MADQLDecimalCollation);
-	[fileManager setAttributes: @{ NSFilePosixPermissions: @(0600) }
-				  ofItemAtPath: _temporaryDatabasePath error: NULL];
 	return YES;
 }
 

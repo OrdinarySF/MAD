@@ -11,11 +11,21 @@
 
 #import "MADTestSupport.h"
 #import <MADFileManager/MADFileUtilities.h>
+#import <MADFoundation/MADURLFactory.h>
+#if defined(_WIN32)
+#include <windows.h>
+#include <stdlib.h>
+#include <wchar.h>
+#include <string.h>
+#else
+#include <unistd.h>
+#endif
 
 @interface MADFileUtilities (TestAccess)
 + (BOOL)createDirectoryForUrlIfItDoesNotExist:(NSURL *)url;
 + (NSArray <NSURL *> *)contentsOfDirectory:(NSURL *)directory withPathExtension:(NSString *)extension;
 + (BOOL)removeContentsOfDirectory:(NSURL *)directory;
++ (void)removeCachedFileForDocumentUrl:(NSURL *)documentUrl;
 @end
 
 static NSURL *uniqueTempDirectoryURL(void) {
@@ -105,10 +115,63 @@ static void testRemoveNilFileReportsAnError(void) {
 	[error release];
 }
 
+
+static BOOL MADFileUtilitiesTestCreateSymlink(NSString *target, NSString *link) {
+#if defined(_WIN32)
+	const char *targetUTF8 = target.UTF8String;
+	const char *linkUTF8 = link.UTF8String;
+	if (targetUTF8 == NULL || linkUTF8 == NULL) return NO;
+	int targetLength = MultiByteToWideChar(CP_UTF8, 0, targetUTF8, -1, NULL, 0);
+	int linkLength = MultiByteToWideChar(CP_UTF8, 0, linkUTF8, -1, NULL, 0);
+	if (targetLength <= 0 || linkLength <= 0) return NO;
+	wchar_t *targetWide = calloc((size_t)targetLength, sizeof(wchar_t));
+	wchar_t *linkWide = calloc((size_t)linkLength, sizeof(wchar_t));
+	if (targetWide == NULL || linkWide == NULL) { free(targetWide); free(linkWide); return NO; }
+	MultiByteToWideChar(CP_UTF8, 0, targetUTF8, -1, targetWide, targetLength);
+	MultiByteToWideChar(CP_UTF8, 0, linkUTF8, -1, linkWide, linkLength);
+	DWORD flags = 0x1 | 0x2;
+	BOOL ok = CreateSymbolicLinkW(linkWide, targetWide, flags) != 0;
+	free(targetWide);
+	free(linkWide);
+	return ok;
+#else
+	return symlink(target.fileSystemRepresentation, link.fileSystemRepresentation) == 0;
+#endif
+}
+
+static void testRemoveCachedFileRefusesFailedNamespace(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *suffix = NSUUID.UUID.UUIDString;
+	NSURL *documentURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"FileUtilities-ns-%@.mad", suffix]]];
+	NSURL *target = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"FileUtilities-target-%@", suffix]] isDirectory:YES];
+	NSError *error = nil;
+	MAD_PASS([fileManager createDirectoryAtURL:target withIntermediateDirectories:YES attributes:nil error:&error],
+			 "removal fixture target created: %s", [[error description] UTF8String]);
+	NSURL *sentinel = [target URLByAppendingPathComponent:@"keep.txt"];
+	NSData *sentinelData = [@"keep-target" dataUsingEncoding:NSUTF8StringEncoding];
+	MAD_PASS([sentinelData writeToURL:sentinel options:NSDataWritingAtomic error:&error], "removal sentinel written");
+	NSURL *namespaceURL = [MADURLFactory newURLForLocalCachedDirectoryForFileUrl:documentURL];
+	if (namespaceURL == nil) {
+		[fileManager removeItemAtURL:target error:NULL];
+		return;
+	}
+	[fileManager removeItemAtURL:namespaceURL error:NULL];
+	if (MADFileUtilitiesTestCreateSymlink(target.path, namespaceURL.path)) {
+		[MADFileUtilities removeCachedFileForDocumentUrl:documentURL];
+		MAD_PASS([fileManager fileExistsAtPath:sentinel.path], "failed namespace removal did not delete the symlink target");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL:sentinel], sentinelData, "failed namespace removal preserved target contents");
+		[fileManager removeItemAtPath:namespaceURL.path error:NULL];
+	}
+	[fileManager removeItemAtURL:target error:NULL];
+}
+
 MAD_TEST_MAIN("MADFileUtilitiesTests",
 	MAD_TEST(testQueueIsSingleton),
 	MAD_TEST(testCreateDirectoryForUrlIfItDoesNotExist),
 	MAD_TEST(testContentsOfDirectoryFiltersByExtension),
 	MAD_TEST(testRemoveContentsOfDirectoryAlsoRemovesDirectory),
 	MAD_TEST(testRemoveMissingFileReportsAnError),
-	MAD_TEST(testRemoveNilFileReportsAnError));
+	MAD_TEST(testRemoveNilFileReportsAnError),
+	MAD_TEST(testRemoveCachedFileRefusesFailedNamespace));

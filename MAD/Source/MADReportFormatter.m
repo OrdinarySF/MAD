@@ -47,6 +47,7 @@
 #import <MADFoundation/MADAggregateDiagnostics.h>
 #import <MADFoundation/MADDataColumn.h>
 #import <MADFoundation/MADCacheProtocol.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADSHA256.h>
 #import <MADCocoaExtensions/CGGeometry+Extras.h>
 
@@ -1054,15 +1055,9 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	NSURL *directory = [[NSURL fileURLWithPath: temporary isDirectory: YES]
 		URLByAppendingPathComponent: name isDirectory: YES];
 	NSError *directoryError = nil;
-#if defined(_WIN32)
-	NSDictionary *attributes = nil;
-#else
-	NSDictionary *attributes = @{ NSFilePosixPermissions: @0700 };
-#endif
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: directory
-								 withIntermediateDirectories: YES
-												  attributes: attributes
-													   error: &directoryError]) {
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: directory
+										 createIfMissing: YES
+												   error: &directoryError]) {
 		os_log_error(OS_LOG_DEFAULT, "Report formatter scratch cache unavailable: %@",
 					 directoryError.localizedDescription);
 		if (error != NULL) {
@@ -1128,6 +1123,18 @@ static MADGroupLevelComparator MADComparisonFunctionForDataType(MADDataType data
 	}
 	if (cachedDelegate == nil) {
 		self.renderError = [self cacheInitializationErrorWithUnderlying:nil];
+		return NO;
+	}
+	NSURL *layoutCacheDirectory = [cachedDelegate cachedFilesDirectory];
+	NSError *layoutPrivacyError = nil;
+	if (layoutCacheDirectory == nil ||
+		![MADPrivateStorage prepareManagedDirectoryAtURL: layoutCacheDirectory
+										  createIfMissing: YES
+													error: &layoutPrivacyError]) {
+		self.renderError = [self cacheInitializationErrorWithUnderlying:layoutPrivacyError];
+		os_log_error(OS_LOG_DEFAULT, "Report formatter layout cache unavailable: %@",
+					 self.renderError.localizedDescription);
+		if (hasOverride) [self discardScratchCaches];
 		return NO;
 	}
 

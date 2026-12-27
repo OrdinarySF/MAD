@@ -13,11 +13,16 @@
 #import <XCTest/XCTest.h>
 
 #import <MADFileManager/MADFileUtilities.h>
+#import <MADFoundation/MADURLFactory.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 @interface MADFileUtilities (TestAccess)
 + (BOOL)createDirectoryForUrlIfItDoesNotExist:(NSURL *)url;
 + (NSArray <NSURL *> *)contentsOfDirectory:(NSURL *)directory withPathExtension:(NSString *)extension;
 + (BOOL)removeContentsOfDirectory:(NSURL *)directory;
++ (void)removeCachedFileForDocumentUrl:(NSURL *)documentUrl;
 @end
 
 @interface MADFileUtilitiesTests : XCTestCase
@@ -117,6 +122,33 @@
 	}];
 
 	[self waitForExpectations:@[expectation] timeout:5.0];
+}
+
+
+- (void)testRemoveCachedFileRefusesFailedNamespace {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSString *suffix = NSUUID.UUID.UUIDString;
+	NSURL *documentURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"FileUtilities-ns-%@.mad", suffix]]];
+	NSURL *target = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"FileUtilities-target-%@", suffix]] isDirectory:YES];
+	NSError *error = nil;
+	XCTAssertTrue([fileManager createDirectoryAtURL:target withIntermediateDirectories:YES attributes:nil error:&error], @"%@", error);
+	NSURL *sentinel = [target URLByAppendingPathComponent:@"keep.txt"];
+	NSData *sentinelData = [@"keep-target" dataUsingEncoding:NSUTF8StringEncoding];
+	XCTAssertTrue([sentinelData writeToURL:sentinel options:NSDataWritingAtomic error:&error], @"%@", error);
+	NSURL *namespaceURL = [MADURLFactory newURLForLocalCachedDirectoryForFileUrl:documentURL];
+	XCTAssertNotNil(namespaceURL);
+	[fileManager removeItemAtURL:namespaceURL error:nil];
+#if !defined(_WIN32)
+	if (symlink(target.path.fileSystemRepresentation, namespaceURL.path.fileSystemRepresentation) == 0) {
+		[MADFileUtilities removeCachedFileForDocumentUrl:documentURL];
+		XCTAssertTrue([fileManager fileExistsAtPath:sentinel.path]);
+		XCTAssertEqualObjects([NSData dataWithContentsOfURL:sentinel], sentinelData);
+		[fileManager removeItemAtPath:namespaceURL.path error:nil];
+	}
+#endif
+	[fileManager removeItemAtURL:target error:nil];
 }
 
 @end

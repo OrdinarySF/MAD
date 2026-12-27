@@ -95,10 +95,14 @@ static inline  NSString * _Nonnull NSStringFromMADArrayCachingState(MADArrayCach
 	/// Currently accounted decoded-page bytes (estimated decoded cost plus
 	/// per-entry metadata), always <= decodedByteBudget.
 	@property (readonly, nonatomic) NSUInteger decodedByteUsage;
-	/// The write failure of the most recent bulk build, or nil.  Cleared by
-	/// beginBulkInserts and set when a transaction, record encode/insert or
-	/// manifest commit fails; a failed build rolls back and leaves the previous
-	/// complete publication intact.
+	/// The first failure of the most recent initialization or bulk build, or
+	/// nil.  Cleared by initializeDatabaseWithError: and beginBulkInserts; set
+	/// when initialization/reopen/statement preparation fails, or when a
+	/// transaction, record encode/insert, manifest commit or legacy reopen
+	/// after bulk completion fails.  A failed layout build rolls back and
+	/// leaves the previous complete publication intact; a failed legacy
+	/// reopen/preparation leaves the cache in MADArrayCachingStateUnknown with
+	/// no usable connection or stale rows.
 	@property (readonly, nonatomic, copy, nullable) NSError *bulkInsertError;
 
 	/// Estimated accounted bytes for one decoded page of the given kind and

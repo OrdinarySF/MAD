@@ -18,6 +18,7 @@
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADApplicationProtocol.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADCacheProtocol.h>
 #import <MADFoundation/MADDataProtocol.h>
 #import <MADFoundation/MADDataColumn.h>
@@ -92,6 +93,10 @@ static os_log_t mlog;
 
 @property (nonatomic, readwrite, strong) MADDatabaseSqlite3 *databaseForInserts;
 @property (nonatomic, readwrite, strong) MADDatabaseSqlite3 *databaseForSelects;
+@property (nonatomic, readwrite, copy, nullable) NSError *storageError;
+// YES when the cache plist carried a legacy absolute row database location.
+// Such a location is validated read-only and never tightened.
+@property (nonatomic, assign) BOOL historicalAbsoluteRowURL;
 
 @property (nonatomic, readwrite, strong) MADQueryCacheAddRow *bulkInsertQuery;
 @property (nonatomic, readwrite, strong) NSMutableArray <MADDatabaseDataBinding *> *binaryBindings;
@@ -115,6 +120,15 @@ static os_log_t mlog;
 // an empty (never-materialized) SQLite file.  Only loadWithPlist enables this
 // allowance, and only while the plist's row counter is zero.
 @property (nonatomic, assign) BOOL allowEmptyZeroRowRowFile;
+
+// Closes both SQLite connections and finalizes the prepared statements.  Does
+// not touch storageError.  Used by reopen/load before any state transition and
+// by public -closeConnections.
+- (void)detachConnections;
+// YES (and fills error when supplied) when the table is in a stored failure
+// state; error-aware readers/writers call this before touching SQLite.
+- (BOOL)reportStorageError:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (void)recordStorageFailure:(NSError * _Nullable)error;
 
 // The row insert itself.  -addRow:error: runs this under queueBulkAdd so a running
 // bulk insert cannot race -endBulkInsert's teardown of the prepared statement.
@@ -588,11 +602,113 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	return plist;
 }
 
+- (void)detachConnections {
+	[self invalidateSelectStatementCache];
+	if (_statementInsert != NULL) {
+		sqlite3_finalize(_statementInsert);
+		_statementInsert = NULL;
+	}
+	_bulkInsertColumns = nil;
+	[self.databaseForInserts closeDatabaseConnectionIfOpen];
+	[self.databaseForSelects closeDatabaseConnectionIfOpen];
+	self.databaseForInserts = nil;
+	self.databaseForSelects = nil;
+}
+
+- (BOOL)reportStorageError:(NSError * __autoreleasing *)error {
+	NSError *stored = self.storageError;
+	if (stored == nil) return NO;
+	if (error != NULL) *error = [stored copy];
+	return YES;
+}
+
+- (void)recordStorageFailure:(NSError *)error {
+	if (error == nil) return;
+	self.storageError = [error copy];
+}
+
+// A managed URL derived from MADURLFactory lives under the shared Caches root
+// or an Apple app-group Cache container.  If namespace preparation failed
+// (a symlink, foreign owner or pre-existing unmanaged directory) the factory
+// still returns the URL for document-only callers, so managed consumers must
+// verify the directory again before opening SQLite files in it.  Caller-
+// supplied temporary directories keep their existing contract.
+static BOOL MADDataTableFastPathIsCallerTemporary(NSString *path) {
+	if (path.length == 0) return NO;
+	static NSString *temporary = nil;
+	static NSString *homeTemporary = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		temporary = NSTemporaryDirectory().stringByStandardizingPath;
+		homeTemporary = [[NSHomeDirectory() stringByAppendingPathComponent:@"tmp"] stringByStandardizingPath];
+	});
+	NSString *standard = path.stringByStandardizingPath;
+	if (temporary.length > 0 && ([standard isEqualToString:temporary] ||
+								 [standard hasPrefix:[temporary stringByAppendingString:@"/"]])) return YES;
+	if (homeTemporary.length > 0 && ([standard isEqualToString:homeTemporary] ||
+									 [standard hasPrefix:[homeTemporary stringByAppendingString:@"/"]])) return YES;
+	return NO;
+}
+
+static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnly, NSError **outError) {
+	NSURL *parent = fileURL.URLByDeletingLastPathComponent;
+	NSString *parentPath = parent.path;
+	if (parentPath.length == 0) {
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADPrivateStorageErrorDomain
+											 code:MADPrivateStorageErrorInvalidPath
+										 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The row cache directory could not be resolved.", @"Error when a row cache file has no parent directory.") }];
+		}
+		return NO;
+	}
+	if (MADDataTableFastPathIsCallerTemporary(parentPath)) return YES;
+	if (readOnly) {
+		if ([MADPrivateStorage managedDirectoryIsPrivateAtURL:parent]) return YES;
+		if (outError != NULL) {
+			*outError = [NSError errorWithDomain:MADPrivateStorageErrorDomain
+											 code:MADPrivateStorageErrorInsecurePermissions
+										 userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The cached result directory is not owner-private; it was refused without modification.",
+					@"Error when a read-only cache load names a directory that failed privacy preparation."),
+				NSFilePathErrorKey: parentPath }];
+		}
+		return NO;
+	}
+	NSError *directoryError = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:parent createIfMissing:YES error:&directoryError]) {
+		if (outError != NULL) {
+			*outError = directoryError ?: [NSError errorWithDomain:MADPrivateStorageErrorDomain
+															  code:MADPrivateStorageErrorIO
+														  userInfo:@{ NSLocalizedDescriptionKey:
+				NSLocalizedString(@"The cached result directory could not be prepared privately.",
+					@"Error when the row cache directory failed privacy preparation."),
+				NSFilePathErrorKey: parentPath }];
+		}
+		return NO;
+	}
+	return YES;
+}
+
 // The file a cache is read from sits beside the .maddb, so its directory is this
 // table's cache directory and is what a stored file name is resolved against.  That
 // is the container-independence the format fix is for: the name travels, the
 // container does not.  See -cacheUrlForStoredValue:.
 - (BOOL)loadFromCacheWithUrl:(NSURL *)url error:(NSError * __autoreleasing *)outError {
+	if (url == nil) {
+		// Preserve the base class's documented nil-URL contract.
+		return [super loadFromCacheWithUrl: url error: outError];
+	}
+	NSError *privacyError = nil;
+	if (![MADPrivateStorage prepareManagedFileAtURL: url createIfMissing: NO error: &privacyError]) {
+		[self detachConnections];
+		[self recordStorageFailure: privacyError];
+		if (outError != NULL) *outError = privacyError;
+		return NO;
+	}
+	[self detachConnections];
+	self.storageError = nil;
+	self.historicalAbsoluteRowURL = NO;
 	NSURL *directory = url.URLByDeletingLastPathComponent;
 	if (directory != nil && ![directory isEqual: self.cacheDirectory]) {
 		self.cacheDirectory = directory;
@@ -601,10 +717,23 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	// Loading a retained/pinned generation is a read-only open: never create
 	// the row database or its parent file here.
 	self.readOnlyCache = YES;
-	return [super loadFromCacheWithUrl: url error: outError];
+	NSError *loadError = nil;
+	BOOL loaded = [super loadFromCacheWithUrl: url error: &loadError];
+	if (!loaded) {
+		[self detachConnections];
+		[self recordStorageFailure: loadError];
+		if (outError != NULL) *outError = loadError;
+		return NO;
+	}
+	return YES;
 }
 
 - (BOOL)loadWithPlist:(nonnull NSDictionary *)plist error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
+	// A new load never reuses the previous cache's live connections or prepared
+	// statements.  If any step below fails the table stays detached with the
+	// failure recorded, so it cannot read or write the previous generation.
+	[self detachConnections];
+	self.storageError = nil;
 	NSError *plistError = nil;
 	BOOL loadSuperResult = [super loadWithPlist:plist error:&plistError];
 	if (plistError != nil) {
@@ -612,12 +741,12 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	}
 	if (!loadSuperResult) {
 		os_log_error(mlog, "Super loadWithPlist failed.");
-		if (outError != NULL) {
-			*outError = plistError ?: [NSError errorWithDomain:MADDataTableErrorDomain
-													 code:-4
-												 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The cached column map could not be read.", @"Error when a data-table property list is invalid.") }];
-		}
+		NSError *failure = plistError ?: [NSError errorWithDomain:MADDataTableErrorDomain
+															 code:-4
+														 userInfo:@{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The cached column map could not be read.", @"Error when a data-table property list is invalid.") }];
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
 		return NO;
 	}
 
@@ -626,37 +755,63 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	
 	NSString *storedCache = plist[[MADDataTableFast keyUrlFastCache]];
 	if (storedCache != nil && ![storedCache isKindOfClass:[NSString class]]) {
-		if (outError != NULL) {
-			*outError = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
-					@"Error when a saved result's column map fails logical validation."),
-				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's row database name is not a string.",
-					@"Failure reason when a column map's urlFastCache is not a string."),
-			}];
-		}
+		NSError *failure = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
+				@"Error when a saved result's column map fails logical validation."),
+			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's row database name is not a string.",
+				@"Failure reason when a column map's urlFastCache is not a string."),
+		}];
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
 		return NO;
 	}
 	BOOL resolvedStoredCache = NO;
+	BOOL storedIsAbsolute = NO;
 	if (storedCache.length > 0) {
+		NSURL *parsedStored = [NSURL URLWithString: storedCache];
+		storedIsAbsolute = parsedStored.scheme.length > 0;
 		NSURL *resolved = [self cacheUrlForStoredValue: storedCache];
+		if (storedIsAbsolute && resolved != nil) {
+			// A historical absolute location is accepted only while it names the
+			// table's current cache directory; it is never used to reach or
+			// tighten a file elsewhere merely because a stored map points to it.
+			NSURL *currentDirectory = [self cacheDirectoryURL];
+			NSString *resolvedDirectory = resolved.URLByDeletingLastPathComponent.path.stringByStandardizingPath;
+			NSString *currentPath = currentDirectory.path.stringByStandardizingPath;
+			if (resolvedDirectory.length == 0 || currentPath.length == 0 ||
+				![resolvedDirectory isEqualToString: currentPath]) {
+				NSError *failure = [NSError errorWithDomain: MADPrivateStorageErrorDomain
+													   code: MADPrivateStorageErrorUnsupportedLocation
+												   userInfo: @{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result names a row database outside the current cache namespace; it was refused without modifying that file.",
+						@"Error when a legacy absolute row database URL escapes the current cache directory."),
+					NSFilePathErrorKey: resolved.path ?: storedCache,
+				}];
+				[self recordStorageFailure: failure];
+				if (outError != NULL) *outError = failure;
+				return NO;
+			}
+		}
 		resolvedStoredCache = (resolved != nil);
 		self.urlFastCache = resolved;
+		self.historicalAbsoluteRowURL = storedIsAbsolute && resolved != nil;
 	} else {
 		os_log_error(mlog, "[MADDataTableFast %p loadWithPlist] urlFastCache string from plist is nil.", self);
+		self.historicalAbsoluteRowURL = NO;
 	}
 
 	id tagValue = plist[[MADDataTableFast keyTag]];
 	if (tagValue != nil) {
 		NSUInteger parsedTag = 0;
 		if (!MADNumberGetStrictUnsignedInteger(tagValue, &parsedTag)) {
-			if (outError != NULL) {
-				*outError = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
-					NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
-						@"Error when a saved result's column map fails logical validation."),
-					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's result table identity is not a valid unsigned integer.",
-						@"Failure reason when a column map's tag identifying the row table is malformed."),
-				}];
-			}
+			NSError *failure = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
+					@"Error when a saved result's column map fails logical validation."),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's result table identity is not a valid unsigned integer.",
+					@"Failure reason when a column map's tag identifying the row table is malformed."),
+			}];
+			[self recordStorageFailure: failure];
+			if (outError != NULL) *outError = failure;
 			return NO;
 		}
 		self.tag = parsedTag;
@@ -688,6 +843,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	BOOL emptyZeroRowRowFile = (self.allowEmptyZeroRowRowFile && self.databaseForSelects == nil);
 	self.allowEmptyZeroRowRowFile = NO;
 	if (!reopened) {
+		[self recordStorageFailure: openError];
 		if (outError != NULL) *outError = openError;
 		return NO;
 	}
@@ -695,6 +851,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 		// A supported historical zero-row cache: an empty row file and a zero
 		// recorded count.  There is nothing to query; a successful zero count.
 		self.rowCounter = 0;
+		self.storageError = nil;
 		return YES;
 	}
 	// The plist carries the recorded row counter but not the rows -- those live in
@@ -704,21 +861,21 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	NSUInteger observedRowCount = 0;
 	if (![self recountRowsWithError: &recountError observedCount: &observedRowCount]) {
 		[self closeConnections];
-		if (outError != NULL) {
-			*outError = recountError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
-				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."), nil);
-		}
+		NSError *failure = recountError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."), nil);
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
 		return NO;
 	}
 	if (observedRowCount != recordedRowCount) {
 		[self closeConnections];
-		if (outError != NULL) {
-			*outError = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowCountMismatch,
-				NSLocalizedString(@"The saved result does not match its recorded row count. Refresh the report to rebuild it.", @"Error when the observed SQLite row count disagrees with the recorded count."),
-				[NSString stringWithFormat:
-					NSLocalizedString(@"The result records %1$lu rows but the row database contains %2$lu.", @"Failure reason giving the recorded and observed row counts."),
-					(unsigned long)recordedRowCount, (unsigned long)observedRowCount]);
-		}
+		NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowCountMismatch,
+			NSLocalizedString(@"The saved result does not match its recorded row count. Refresh the report to rebuild it.", @"Error when the observed SQLite row count disagrees with the recorded count."),
+			[NSString stringWithFormat:
+				NSLocalizedString(@"The result records %1$lu rows but the row database contains %2$lu.", @"Failure reason giving the recorded and observed row counts."),
+				(unsigned long)recordedRowCount, (unsigned long)observedRowCount]);
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
 		return NO;
 	}
 	// Validate the row database's table structure against the column map before
@@ -728,13 +885,13 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	if (self.columnKeys.count == 0) {
 		if (observedRowCount != 0) {
 			[self closeConnections];
-			if (outError != NULL) {
-				*outError = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
-					NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
-						@"Error when a published row database's table or columns disagree with the saved column map."),
-					NSLocalizedString(@"The column map describes no columns but the result table contains rows.",
-						@"Failure reason when an empty column map is paired with a non-empty result table."));
-			}
+			NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+				NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
+					@"Error when a published row database's table or columns disagree with the saved column map."),
+				NSLocalizedString(@"The column map describes no columns but the result table contains rows.",
+					@"Failure reason when an empty column map is paired with a non-empty result table."));
+			[self recordStorageFailure: failure];
+			if (outError != NULL) *outError = failure;
 			return NO;
 		}
 	} else {
@@ -758,17 +915,18 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 									   logicalColumnTypes:logicalTypes
 													error:&schemaError]) {
 			[self closeConnections];
-			if (outError != NULL) {
-				*outError = schemaError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
-					NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
-						@"Error when a published row database's table or columns disagree with the saved column map."),
-					NSLocalizedString(@"The column map is missing metadata for one of its columns.",
-						@"Failure reason when a column key has no column metadata at schema validation time."));
-			}
+			NSError *failure = schemaError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
+				NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
+					@"Error when a published row database's table or columns disagree with the saved column map."),
+				NSLocalizedString(@"The column map is missing metadata for one of its columns.",
+					@"Failure reason when a column key has no column metadata at schema validation time."));
+			[self recordStorageFailure: failure];
+			if (outError != NULL) *outError = failure;
 			return NO;
 		}
 	}
 	self.rowCounter = observedRowCount;
+	self.storageError = nil;
 	return YES;
 }
 
@@ -936,29 +1094,76 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (BOOL)reopenDbConnectionWithError:(NSError * __autoreleasing *)outError {
-	// The prepared selects belong to the connection being replaced; drop them
-	// before the swap so they are finalized against a still-open database.
-	[self invalidateSelectStatementCache];
+	// Close and drop the previous connections and prepared statements before
+	// anything else: a failed reopen must leave a coherent detached state and
+	// must never let a subsequent operation consume the previous database under
+	// the new identity.
+	[self detachConnections];
+	self.storageError = nil;
 	NSURL *urlFastCache = self.urlFastCache;
+	NSError *localError = nil;
+	if (urlFastCache == nil) {
+		localError = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+										 code: MADDatabaseSqlite3ErrorFileNotFound
+									 userInfo: @{
+			NSLocalizedDescriptionKey: self.readOnlyCache
+				? NSLocalizedString(@"The row cache file does not exist.", @"Error when a retained row database is missing.")
+				: NSLocalizedString(@"The database file could not be found.", @"Database file could not be found."),
+			NSFilePathErrorKey: @"",
+		}];
+		[self recordStorageFailure: localError];
+		if (outError != NULL) *outError = localError;
+		return NO;
+	}
+	if (!MADDataTableFastPrepareStorageDirectory(urlFastCache, self.readOnlyCache, &localError)) {
+		[self recordStorageFailure: localError];
+		if (outError != NULL) *outError = localError;
+		return NO;
+	}
 	if (self.readOnlyCache) {
+		if (self.historicalAbsoluteRowURL) {
+			// Historical absolute row locations are validated read-only and are
+			// never tightened.
+			if (![MADPrivateStorage validateManagedFileAtURL: urlFastCache error: &localError]) {
+				[self recordStorageFailure: localError];
+				if (outError != NULL) *outError = localError;
+				return NO;
+			}
+		} else if (![MADPrivateStorage prepareManagedFileAtURL: urlFastCache
+												  createIfMissing: NO
+															error: &localError]) {
+			[self recordStorageFailure: localError];
+			if (outError != NULL) *outError = localError;
+			return NO;
+		}
 		NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: urlFastCache.path error: NULL];
 		BOOL missing = attributes == nil || ![attributes[NSFileType] isEqualToString: NSFileTypeRegular];
 		BOOL empty = !missing && [attributes[NSFileSize] unsignedLongLongValue] == 0;
 		if (missing || (empty && !self.allowEmptyZeroRowRowFile)) {
-			if (outError != NULL) {
-				*outError = [NSError errorWithDomain: NSStringFromClass([self class])
-												code: -216
-											userInfo: @{ NSLocalizedDescriptionKey:
-					missing ? NSLocalizedString(@"The row cache file does not exist.", @"Error when a retained row database is missing.")
-							: NSLocalizedString(@"The row cache file is empty.", @"Error when a retained row database is empty."),
-					NSFilePathErrorKey: urlFastCache.path ?: @"" }];
-			}
+			localError = [NSError errorWithDomain: NSStringFromClass([self class])
+											 code: -216
+										 userInfo: @{ NSLocalizedDescriptionKey:
+				missing ? NSLocalizedString(@"The row cache file does not exist.", @"Error when a retained row database is missing.")
+						: NSLocalizedString(@"The row cache file is empty.", @"Error when a retained row database is empty."),
+				NSFilePathErrorKey: urlFastCache.path ?: @"" }];
+			[self recordStorageFailure: localError];
+			if (outError != NULL) *outError = localError;
 			return NO;
 		}
 		if (empty) {
-			self.databaseForInserts = nil;
-			self.databaseForSelects = nil;
+			// Supported historical zero-row cache: validated above, no connection.
+			self.storageError = nil;
 			return YES;
+		}
+	} else {
+		// Establish the row database as owner-private before SQLite opens it,
+		// so SQLite never creates the file with permissive defaults.
+		if (![MADPrivateStorage prepareManagedFileAtURL: urlFastCache
+										createIfMissing: YES
+												  error: &localError]) {
+			[self recordStorageFailure: localError];
+			if (outError != NULL) *outError = localError;
+			return NO;
 		}
 	}
 	id <MADCacheProtocol> cacheDelegate = _cacheDelegate;
@@ -971,9 +1176,8 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 		: (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX);
 	NSError *insertError = nil;
 	if (![(MADDatabaseSqlite3 *)database openDatabaseWithFlags: insertFlags error: &insertError]) {
+		[self recordStorageFailure: insertError];
 		if (outError != NULL) *outError = insertError;
-		self.databaseForInserts = nil;
-		self.databaseForSelects = nil;
 		return NO;
 	}
 
@@ -986,19 +1190,23 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	NSError *selectError = nil;
 	if (![databaseSelect openDatabaseWithFlags: selectFlags error: &selectError]) {
 		[database closeDatabaseConnectionIfOpen];
+		[self recordStorageFailure: selectError];
 		if (outError != NULL) *outError = selectError;
-		self.databaseForInserts = nil;
-		self.databaseForSelects = nil;
 		return NO;
 	}
 	databaseSelect.delegate = (id <MADDatabaseResultsProtocol>)cacheDelegate;
 	self.databaseForInserts = database;
 	self.databaseForSelects = databaseSelect;
+	self.storageError = nil;
 	return YES;
 }
 
 - (void)reopenDbConnection {
-	(void)[self reopenDbConnectionWithError: NULL];
+	NSError *error = nil;
+	if (![self reopenDbConnectionWithError: &error]) {
+		os_log_error(mlog, "[MADDataTableFast %p] cache reconnect failed: %@", self,
+					 error.localizedDescription ?: @"unknown error");
+	}
 }
 
 - (NSString *)tableName {
@@ -1033,6 +1241,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	return [self rowDataLastInserted];
 }
 - (void)addColumn:(MADDataColumn *)column {
+	if (self.storageError != nil) return;
 	BOOL createTable = self.columnKeys.count == 0;
 	char buf[22];
 	buf[0] = 'c';
@@ -1117,6 +1326,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (bool)addRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return false;
 	__block bool result = true;
 	__block NSError *rowError = nil;
 	void (^insert)(void) = ^{
@@ -1158,6 +1368,16 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (bool)insertRow:(NSArray<id> *)row error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return false;
+	if (_databaseForInserts == nil || _databaseForInserts->_database == NULL) {
+		NSError *failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											   code: MADDatabaseSqlite3ErrorExecuteFailed
+										   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+		[self recordStorageFailure: failure];
+		if (error != NULL) *error = failure;
+		return false;
+	}
 	bool result = true;
 	_rowDataLastInserted = row;
 
@@ -1383,7 +1603,22 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)removeAllObjects {
-	[self reopenDbConnection];
+	NSError *reopenError = nil;
+	if (![self reopenDbConnectionWithError: &reopenError]) {
+		// Failed reconnect: do not drop/vacuum/clear anything through a stale
+		// connection or pretend the reset succeeded.
+		os_log_error(mlog, "[MADDataTableFast %p] removeAllObjects could not reconnect: %@", self,
+					 reopenError.localizedDescription ?: @"unknown error");
+		return;
+	}
+	if (self.databaseForInserts == nil || self.databaseForInserts.databaseHandle == NULL) {
+		NSError *failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											   code: MADDatabaseSqlite3ErrorExecuteFailed
+										   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The result table has no database.", @"Error when a result table has no SQLite connection for a mutation.") }];
+		[self recordStorageFailure: failure];
+		return;
+	}
 	[self dropIndex];
 	[self dropTable];
 	[self vacuumCacheDb];
@@ -1481,6 +1716,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)dropIndex {
+	if (self.storageError != nil || self.databaseForInserts == nil || self.databaseForInserts->_database == NULL) return;
 	NSUInteger sortDescCtr = self.sortDescriptors.count;
 	NSUInteger groupCounter = 0;
 	for (NSUInteger i = 0; i<sortDescCtr; i++) {
@@ -1499,6 +1735,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)vacuumCacheDb {
+	if (self.storageError != nil || self.databaseForInserts == nil || self.databaseForInserts->_database == NULL) return;
 	NSError * __autoreleasing errorQuery = NULL;
 	MADQuery *queryVacuum = [[MADQueryCacheVacuum alloc] init];
 	BOOL success = [self.databaseForInserts executeQuery:queryVacuum withError:&errorQuery];
@@ -1514,6 +1751,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)dropTableName:(NSString *)tableName {
+	if (self.storageError != nil || self.databaseForInserts == nil || self.databaseForInserts->_database == NULL) return;
 	BOOL success;
 	NSError * __autoreleasing errorQuery = NULL;
 	MADQuery *queryDropTable = [[MADQueryCacheDropTable alloc] initWithObject:tableName];
@@ -1528,6 +1766,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)deleteAll {
+	if (self.storageError != nil || self.databaseForInserts == nil || self.databaseForInserts->_database == NULL) return;
 	BOOL success;
 	NSError * __autoreleasing errorQuery = NULL;
 	NSString *tableName = [self tableName];
@@ -1578,6 +1817,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 - (NSDictionary *)dataForRow:(NSUInteger)rowID
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return nil;
 	NSString *columnName = [self columnNameForIdentifier:columnKey];
 	if (![self.columnKeys containsObject:columnName]) {
 		os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu column:%@] Column not found", self, (unsigned long)rowID, columnKey);
@@ -1705,17 +1945,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)closeConnections {
-	// Prepared statements belong to the connections being closed; finalize them
-	// first so they are not finalized against a closed database.
-	[self invalidateSelectStatementCache];
-	if (_statementInsert != NULL) {
-		sqlite3_finalize(_statementInsert);
-		_statementInsert = NULL;
-	}
-	[self.databaseForInserts closeDatabaseConnectionIfOpen];
-	[self.databaseForSelects closeDatabaseConnectionIfOpen];
-	self.databaseForInserts = nil;
-	self.databaseForSelects = nil;
+	[self detachConnections];
 }
 
 - (void)beginReadTransaction {
@@ -1759,6 +1989,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
  */
 - (NSDictionary <NSString *, MADResult *> *)dataForRow:(NSUInteger)cacheId
 												 error:(NSError * __autoreleasing *)outError {
+	if ([self reportStorageError:outError]) return nil;
 	if (self.lastDataForCacheId != nil) {
 		if (cacheId == self.lastDataForCacheId.index) {
 			id cached = self.lastDataForCacheId.object;
@@ -1951,6 +2182,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 
 - (NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
 													 error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return nil;
 	MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_calls);
 	NSArray *whereClause = [[self whereClauseForGroupKeys:groupKeys] copy];
 
@@ -2181,6 +2413,13 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 - (nullable MADDataTableObjectEnumerator *)objectEnumeratorFromRow:(NSUInteger)offset
 														  limit:(NSUInteger)limit
 														  error:(NSError * _Nullable __autoreleasing *)error {
+	if (self.storageError != nil) {
+		if (error != NULL) {
+			*error = [self.storageError copy];
+			return nil;
+		}
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	if (self.columns.count <= 0) {
 		os_log_error(mlog, "[MADDataTableFast %p objectEnumeratorFromRow:] No columns.", self);
 		return nil;
@@ -2207,6 +2446,9 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (NSEnumerator<__kindof NSObject <NSCopying, NSSecureCoding> *> *)enumeratorForAllObjectsSortedRowIdOnly {
+	if (self.storageError != nil) {
+		return [[MADDataTableSingleColumnEnumerator alloc] initWithError:self.storageError];
+	}
 	
 	MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys: @[]
 																	   tableName: [self tableName]
@@ -2231,6 +2473,9 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (NSEnumerator *)enumeratorForKeyObjectsSorted {
+	if (self.storageError != nil) {
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	[self setupGroupKeyIndexes];
 	NSArray <NSString *> *columnKeys = [self columnKeysForSortDescriptors];
 	if (columnKeys.count == 0) {
@@ -2256,6 +2501,9 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (NSEnumerator *)enumeratorForAllObjectsSorted {
+	if (self.storageError != nil) {
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys:self.columnKeys
 																	   tableName:[self tableName]
 																 sortDescriptors:self.sortDescriptors
@@ -2309,6 +2557,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 
 - (NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query
 												   error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return nil;
 	sqlite3_stmt *statement = NULL;
 	NSError *sqlError = nil;
 	NSString *sql = [[query getSql:&sqlError] copy];
@@ -2572,15 +2821,29 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 /*! Call before bulk insert of data. */
 
 - (void)beginBulkInsert {
-	_bulkInsertLoop = YES;
+	_bulkInsertLoop = NO;
 	_bulkInsertColumns = nil;
-	[self reopenDbConnection];
+	NSError *reopenError = nil;
+	if (![self reopenDbConnectionWithError: &reopenError]) {
+		os_log_error(mlog, "[MADDataTableFast %p] beginBulkInsert could not reconnect: %@", self,
+					 reopenError.localizedDescription ?: @"unknown error");
+		return;
+	}
+	if (self.databaseForInserts == nil || self.databaseForInserts.databaseHandle == NULL) {
+		NSError *failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											   code: MADDatabaseSqlite3ErrorExecuteFailed
+										   userInfo: @{ NSLocalizedDescriptionKey:
+			NSLocalizedString(@"The result table has no database.", @"Error when a result table has no SQLite connection for bulk insert.") }];
+		[self recordStorageFailure: failure];
+		return;
+	}
 	_sortDescriptorsSet = NO;
 	[self createIndex];
 	[self.databaseForInserts beginBulkInsert];
 
 	MADQueryCacheAddRow *bulkInsertQuery = [[MADQueryCacheAddRow alloc] initWithObject: self];
 	self.bulkInsertQuery = bulkInsertQuery;
+	_bulkInsertLoop = YES;
 	
 	if (self.queueBulkAdd == nil) {
 		dispatch_queue_t queue = dispatch_queue_create(MADQueueBulkAdd, DISPATCH_QUEUE_SERIAL);
@@ -2602,12 +2865,17 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 		myself->_statementInsert = NULL;
 		internalBulkInsertLoop = NO;
 		myself->_bulkInsertColumns = nil;
-		[(MADDatabaseSqlite3 *)myself.databaseForInserts endBulkInsert];
+		if (myself.databaseForInserts != nil) {
+			[(MADDatabaseSqlite3 *)myself.databaseForInserts endBulkInsert];
+		}
 	});
 	_bulkInsertLoop = internalBulkInsertLoop;
 }
 
 - (NSEnumerator *)enumeratorForRowIds:(NSArray *)cacheIds { //Note, software currently usues
+	if (self.storageError != nil) {
+		return [[MADDataTableObjectEnumerator alloc] initWithError:self.storageError];
+	}
 	//  NSArray for row ids
 	NSDictionary <NSString *, MADDataColumn *> *columns = [NSDictionary dictionaryWithDictionary:self.columns];
 	
@@ -2687,6 +2955,7 @@ static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int le
 										handled:(BOOL * _Nullable)handled {
 	if (incomplete != NULL) *incomplete = NO;
 	if (handled != NULL) *handled = NO;
+	if (self.storageError != nil) return NO;
 	NSUInteger rows = [self numberOfRows];
 	if (rows == 0) {
 		if (handled != NULL) *handled = YES;

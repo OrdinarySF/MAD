@@ -28,6 +28,7 @@
 #import <MAD/MADDocumentRenderProtocol.h>
 
 #import <MAD/MADQLError.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MAD/MADQLProgram.h>
 #import <MAD/MADQLSource.h>
 #import <MAD/MADQLStatement.h>
@@ -1520,8 +1521,9 @@ static MADCLIOutcome *MADCLILayoutPreviewCommand(MADCLIContext *context, NSError
 
 	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
 		[NSString stringWithFormat: @"mad-preview-%@", [[NSUUID UUID] UUIDString]]];
-	[[NSFileManager defaultManager] createDirectoryAtPath: directory
-							 withIntermediateDirectories: YES attributes: nil error: NULL];
+	(void)[MADPrivateStorage prepareManagedDirectoryAtURL: [NSURL fileURLWithPath: directory isDirectory: YES]
+											createIfMissing: YES
+													  error: NULL];
 	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId: 1
 													cacheDirectory: [NSURL fileURLWithPath: directory]];
 	table.name = @"preview";

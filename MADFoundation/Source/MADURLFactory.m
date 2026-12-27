@@ -7,6 +7,7 @@
 //
 
 #import "MADURLFactory.h"
+#import "MADPrivateStorage.h"
 
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADApplicationProtocol.h>
@@ -170,19 +171,15 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 + (NSURL *)newURLForLocalCacheDirectoryNamed:(NSString *)handle {
 	NSURL *cachedArrayDirectories = [[MADURLFactory newURLForLocalCacheDirectory] URLByAppendingPathComponent: handle
 																								  isDirectory: YES];
-	BOOL isDirectory = NO;
-	NSString *path = ((NSURL *)cachedArrayDirectories).path;
-	BOOL exist = [[NSFileManager defaultManager] fileExistsAtPath: path isDirectory: &isDirectory];
-	if (exist == NO || isDirectory == NO) {
-		NSError *error = nil;
-		[[NSFileManager defaultManager] createDirectoryAtURL: cachedArrayDirectories
-								 withIntermediateDirectories: YES attributes: nil error: &error];
-		if (error) {
-			error = nil;
-			[[NSFileManager defaultManager] createDirectoryAtURL:cachedArrayDirectories
-									 withIntermediateDirectories:YES attributes:nil error:&error];
-		}
-		NSAssert(error == nil, @"Error at %s: %@", __PRETTY_FUNCTION__, error);
+	NSError *error = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cachedArrayDirectories
+										 createIfMissing: YES
+												   error: &error]) {
+		// The namespace URL is still returned so document-only operations keep
+		// working; publication and managed-result reads validate the directory
+		// again and refuse with the structured privacy error.
+		os_log_error(GetMadLog(), "The MAD result cache directory could not be made owner-private: %s",
+					 error.localizedDescription.UTF8String);
 	}
 	return cachedArrayDirectories;
 }
@@ -205,16 +202,29 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 	BOOL success = NO;
 	NSString *path = cacheURL.path;
 	if (path != nil && path.length > 0) {
-		success = [[NSFileManager defaultManager] fileExistsAtPath:path  isDirectory: &isDirectory];
+		if ([pathComponent isEqualToString: MADPathComponentCache]) {
+			// The app-group cache namespace holds derived result artifacts; keep
+			// it owner-private while preserving access by sandboxed apps in the
+			// same group (same POSIX user on iOS).
+			NSError *privateError = nil;
+			success = [MADPrivateStorage prepareManagedDirectoryAtURL: cacheURL
+													  createIfMissing: YES
+																error: &privateError];
+			if (!success && privateError != nil) {
+				os_log_error(OS_LOG_DEFAULT, "%s %@", __PRETTY_FUNCTION__, privateError);
+			}
+		} else {
+			success = [[NSFileManager defaultManager] fileExistsAtPath:path  isDirectory: &isDirectory];
 
-		if (!success) {
-			NSError *error = nil;
-			success = [[NSFileManager defaultManager] createDirectoryAtURL: cacheURL
-											   withIntermediateDirectories: YES
-																attributes: nil
-																	 error: &error];
-			if (!success && error != nil) {
-				os_log_error(OS_LOG_DEFAULT, "%s %@", __PRETTY_FUNCTION__, error);
+			if (!success) {
+				NSError *error = nil;
+				success = [[NSFileManager defaultManager] createDirectoryAtURL: cacheURL
+												   withIntermediateDirectories: YES
+																	attributes: nil
+																		 error: &error];
+				if (!success && error != nil) {
+					os_log_error(OS_LOG_DEFAULT, "%s %@", __PRETTY_FUNCTION__, error);
+				}
 			}
 		}
 	}
@@ -244,14 +254,12 @@ static NSString * const MADPathComponentTemporary  = @"Temporary";
 												   handle:(NSString *)handle {
 	NSURL *cacheDirectory = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier:groupIdentifier];
 	NSURL *cacheURL = [cacheDirectory URLByAppendingPathComponent:handle isDirectory:YES];
-	BOOL isDirectory;
-	NSString *path = cacheURL.path;
-	if (path != nil &&
-		![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory]) {
-		NSError * __autoreleasing error = NULL;
-		isDirectory = [[NSFileManager defaultManager] createDirectoryAtURL: cacheURL
-											   withIntermediateDirectories: YES attributes: nil
-																	 error: &error];
+	NSError *error = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheURL
+										 createIfMissing: YES
+												   error: &error]) {
+		os_log_error(GetMadLog(), "The app-group MAD result cache directory could not be made owner-private: %s",
+					 error.localizedDescription.UTF8String);
 	}
 	return cacheURL;
 }

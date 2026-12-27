@@ -189,6 +189,17 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 									  error:NULL];
 }
 
+- (instancetype)initWithError:(NSError *)failure {
+	if (self = [super init]) {
+		_fastEnumerationObjects = [[NSMutableArray alloc] init];
+		_error = [failure copy];
+		_empty = YES;
+		_exhausted = YES;
+		_statement = NULL;
+	}
+	return self;
+}
+
 - (void)close {
 	if (_statement != NULL) {
 		sqlite3_stmt *statement = _statement;

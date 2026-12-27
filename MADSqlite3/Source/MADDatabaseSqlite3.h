@@ -61,6 +61,19 @@ typedef NS_ENUM(NSInteger, MADDatabaseSqlite3ErrorCode) {
 - (BOOL)openDatabaseWithFlags:(int)flags error:(NSError * _Nullable __autoreleasing *)outError;
 - (BOOL)openDatabaseReadOnlyWithError:(NSError * _Nullable __autoreleasing *)outError;
 
+/// Copies a SQLite database file through SQLite's online backup API into an
+/// owner-private temporary sibling and atomically replaces `destinationURL`.
+/// The source may be open by another connection in this process: the copy does
+/// not open and close the source through an independent POSIX descriptor, so
+/// active connections' advisory locks are preserved.  Both temporary SQLite
+/// connections are closed before the helper validates/renames the temporary
+/// file.  Writes the same database content (not necessarily identical unused
+/// bytes) and refuses an active source's invalid state via SQLite's own errors.
++ (BOOL)copyDatabaseAtURL:(NSURL *)sourceURL
+					toURL:(NSURL *)destinationURL
+				  durable:(BOOL)durable
+					error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
 /// Finalize the bulk statement and close the underlying handle, if either is open.
 /// Idempotent.  A staged table that will be discarded calls this before its files
 /// are removed: Windows cannot delete a file whose handle is still open, and the

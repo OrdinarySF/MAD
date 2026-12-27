@@ -32,6 +32,7 @@
 
 #import <MADFoundation/MADApplication.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 @interface MADURLFactoryTests : XCTestCase
 
@@ -183,6 +184,34 @@
 
 	// The key is the hash of the basename *without* the extension.
 	XCTAssertEqualObjects(url.lastPathComponent, [self hashName:@"MADURLFactoryTests"]);
+}
+
+- (void)testCacheNamespacesAreOwnerPrivateIncludingGroupFallback {
+	NSString *handle = [NSString stringWithFormat:@"MADURLFactoryTests-private-%@", NSUUID.UUID.UUIDString];
+	NSURL *named = [MADURLFactory newURLForLocalCacheDirectoryNamed:handle];
+	[self.createdDirectories addObject:named];
+	XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL:named]);
+	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:named.path error:NULL];
+	XCTAssertEqual(([attributes[NSFilePosixPermissions] unsignedShortValue] & 0077), 0);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	NSString *group = [MADApplication groupIdentifier];
+	NSURL *container = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group];
+	if (container != nil) {
+		NSURL *cacheRoot = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier:group];
+		XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL:cacheRoot]);
+		NSURL *groupNamespace = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier:group handle:handle];
+		[self.createdDirectories addObject:groupNamespace];
+		XCTAssertTrue([groupNamespace.path hasPrefix:cacheRoot.path]);
+		XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL:groupNamespace]);
+	}
+#else
+	NSURL *groupNamespace = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier:[MADApplication groupIdentifier]
+																				   handle:handle];
+	[self.createdDirectories addObject:groupNamespace];
+	XCTAssertEqualObjects(groupNamespace.URLByDeletingLastPathComponent.path,
+						  [MADURLFactory newURLForLocalCacheDirectory].path);
+	XCTAssertTrue([MADPrivateStorage managedDirectoryIsPrivateAtURL:groupNamespace]);
+#endif
 }
 
 #pragma mark - Thumbnails

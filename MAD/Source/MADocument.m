@@ -88,6 +88,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADStringUtilities.h>
 
 #import <MADAPI/MADQuery.h>
@@ -451,10 +452,9 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		[NSTemporaryDirectory() stringByAppendingPathComponent:
 			[NSString stringWithFormat:@"mad-session-%@", NSUUID.UUID.UUIDString]] isDirectory:YES];
 	NSError *createError = nil;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL:directory
-								  withIntermediateDirectories:YES
-												   attributes:@{ NSFilePosixPermissions: @(0700) }
-														error:&createError]) {
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:directory
+										 createIfMissing:YES
+												   error:&createError]) {
 		if (error) *error = createError;
 		return nil;
 	}
@@ -741,12 +741,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 }
 
 - (BOOL)writePublishedColumnMapData:(NSData *)data toURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-	NSDataWritingOptions options = (NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUnlessOpen);
-#else
-	NSUInteger options = NSDataWritingAtomic;
-#endif
-	return [data writeToURL: url options: options error: error];
+	return [MADPrivateStorage writePrivateData: data toURL: url error: error];
 }
 
 - (void)updateDatabaseWithConnection:(MADDatabaseConnection *)databaseConnection {

@@ -9,6 +9,7 @@
 #import "MADFileUtilities.h"
 #import <MADFoundation/madlog.h>
 #import <MADFoundation/MADURLFactory.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 #import <Foundation/NSException.h>
 #import <Foundation/NSError.h>
@@ -34,6 +35,7 @@ static NSString * const MADPathComponentData       = @"Data";
 /// header so the framework's API surface stays honest, and the attribute records that
 /// leaving them unused is deliberate (AGENTS.md, code style guidance).
 @interface MADFileUtilities ()
++ (BOOL)prepareCacheDirectoryForRemoval:(NSURL *)cachedDirectory;
 + (void)deleteCoreDataFilesAtDirectory:(NSURL *)destinationUrl __attribute__((unused));
 + (void)copyInitialFiles:(NSString *)fileExtension groupId:(NSString *)groupId __attribute__((unused));
 + (void)readObjectOfClass:(Class)cls
@@ -669,9 +671,23 @@ static NSString * const MADPathComponentData       = @"Data";
 	return directoryGood;
 }
 
++ (BOOL)prepareCacheDirectoryForRemoval:(NSURL *)cachedDirectory {
+	if (cachedDirectory == nil || !cachedDirectory.isFileURL) return NO;
+	NSError *privacyError = nil;
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL:cachedDirectory
+										 createIfMissing:NO
+												   error:&privacyError]) {
+		os_log_error(GetFileManagerLog(), "%s: refusing cache removal for a namespace that failed privacy validation: %@",
+					 __PRETTY_FUNCTION__, privacyError);
+		return NO;
+	}
+	return YES;
+}
+
 + (void)removeCachedFileForDocumentUrl:(NSURL *)documentUrl {
 	NSError *error = nil;
 	NSURL *cachedDirectory = [MADURLFactory newURLForLocalCachedDirectoryForFileUrl: documentUrl];
+	if (![self prepareCacheDirectoryForRemoval:cachedDirectory]) return;
 	NSArray <NSURL *> *cachedFiles = [[NSFileManager defaultManager] contentsOfDirectoryAtURL: cachedDirectory
 																   includingPropertiesForKeys: nil
 																					  options: (NSDirectoryEnumerationOptions)0
@@ -698,6 +714,7 @@ static NSString * const MADPathComponentData       = @"Data";
 					   groupIdentifier:(NSString *)groupIdentifier {
 	NSURL *cachedDirectory = [MADURLFactory newURLForLocalCacheDirectoryForGroupIdentifier: groupIdentifier
 																				   fileURL: documentUrl];
+	if (![self prepareCacheDirectoryForRemoval:cachedDirectory]) return NO;
 	return [MADFileUtilities removeContentsOfDirectory:cachedDirectory];
 }
 

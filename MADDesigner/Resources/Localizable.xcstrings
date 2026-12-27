@@ -58894,6 +58894,330 @@
           }
         }
       }
+    },
+    "The array cache directory could not be prepared privately.": {
+      "comment": "Error when the array cache directory failed privacy preparation.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Array-Cache-Verzeichnis konnte nicht privat vorbereitet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar de forma privada el directorio de caché de arrays."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配列キャッシュディレクトリをプライベートに準備できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O diretório de cache de arrays não pôde ser preparado de forma privada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法以私有方式准备数组缓存目录。"
+          }
+        }
+      }
+    },
+    "The array cache directory could not be resolved.": {
+      "comment": "Error when an array cache file has no parent directory.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Array-Cache-Verzeichnis konnte nicht aufgelöst werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo resolver el directorio de caché de arrays."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配列キャッシュディレクトリを解決できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível resolver o diretório de cache de arrays."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析数组缓存目录。"
+          }
+        }
+      }
+    },
+    "The cached result directory could not be prepared privately.": {
+      "comment": "Error when the row cache directory failed privacy preparation.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Verzeichnis für zwischengespeicherte Ergebnisse konnte nicht privat vorbereitet werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo preparar de forma privada el directorio de resultados en caché."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた結果のディレクトリをプライベートに準備できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O diretório de resultados em cache não pôde ser preparado de forma privada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法以私有方式准备缓存结果目录。"
+          }
+        }
+      }
+    },
+    "The cached result directory is not owner-private; it was refused without modification.": {
+      "comment": "Error when a read-only cache load names a directory that failed privacy preparation.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Verzeichnis für zwischengespeicherte Ergebnisse ist nicht eigentümerprivat; es wurde ohne Änderung abgelehnt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El directorio de resultados en caché no es privado del propietario; se rechazó sin modificarlo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュされた結果のディレクトリは所有者専用ではありません。変更せずに拒否されました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O diretório de resultados em cache não é privado do proprietário; foi recusado sem modificações."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缓存结果目录并非所有者私有；已拒绝且未作修改。"
+          }
+        }
+      }
+    },
+    "The database file could not be found.": {
+      "comment": "Database file could not be found.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datenbankdatei konnte nicht gefunden werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró el archivo de base de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データベースファイルが見つかりませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo de banco de dados não pôde ser encontrado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到数据库文件。"
+          }
+        }
+      }
+    },
+    "The result database could not be copied.": {
+      "comment": "Error when the private temporary database cannot be opened for backup.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnisdatenbank konnte nicht kopiert werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo copiar la base de datos de resultados."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果データベースをコピーできませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível copiar o banco de dados de resultados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法复制结果数据库。"
+          }
+        }
+      }
+    },
+    "The result table has no database.": {
+      "comment": "Error when a result table has no SQLite connection for bulk insert.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Ergebnistabelle hat keine Datenbank."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tabla de resultados no tiene base de datos."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結果テーブルにデータベースがありません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A tabela de resultados não tem banco de dados."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "结果表没有数据库。"
+          }
+        }
+      }
+    },
+    "The row cache directory could not be resolved.": {
+      "comment": "Error when a row cache file has no parent directory.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Zeilencache-Verzeichnis konnte nicht aufgelöst werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo resolver el directorio de caché de filas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行キャッシュディレクトリを解決できませんでした。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível resolver o diretório de cache de linhas."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法解析行缓存目录。"
+          }
+        }
+      }
+    },
+    "The saved result names a row database outside the current cache namespace; it was refused without modifying that file.": {
+      "comment": "Error when a legacy absolute row database URL escapes the current cache directory.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das gespeicherte Ergebnis benennt eine Zeilendatenbank außerhalb des aktuellen Cache-Namensraums; sie wurde ohne Änderung dieser Datei abgelehnt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado guardado nombra una base de datos de filas fuera del espacio de nombres de caché actual; se rechazó sin modificar ese archivo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存された結果は現在のキャッシュ名前空間外の行データベースを指定しています。そのファイルを変更せずに拒否されました。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado salvo indica um banco de dados de linhas fora do namespace de cache atual; foi recusado sem modificar esse arquivo."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的结果引用了当前缓存命名空间之外的行数据库；已拒绝且未修改该文件。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

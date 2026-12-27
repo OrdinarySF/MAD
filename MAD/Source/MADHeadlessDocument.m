@@ -68,6 +68,7 @@
 #import <MADAPI/MADQuery.h>
 #import <MADFoundation/MADCredential.h>
 #import <MADFoundation/MADDataTable.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/madlog.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
@@ -828,12 +829,7 @@ static NSURL *MADHeadlessDocumentGutsURL(NSURL *documentURL) {
 }
 
 - (BOOL)writePublishedColumnMapData:(NSData *)data toURL:(NSURL *)url error:(NSError * __autoreleasing *)error {
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-	NSDataWritingOptions options = (NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUnlessOpen);
-#else
-	NSUInteger options = NSDataWritingAtomic;
-#endif
-	return [data writeToURL: url options: options error: error];
+	return [MADPrivateStorage writePrivateData: data toURL: url error: error];
 }
 
 - (void)dataTableSetDataDelegate:(id <MADDataProtocol>)delegate {

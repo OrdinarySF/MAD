@@ -18,6 +18,7 @@
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADAPI/MADDatabaseType.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 #import <Foundation/NSArray.h>
 #import <Foundation/NSData.h>
@@ -358,15 +359,8 @@ BOOL MADRefreshTelemetryWriteSidecar(MADRefreshTelemetry *telemetry,
 	};
 	NSData *data = [NSJSONSerialization dataWithJSONObject: object options: 0 error: error];
 	if (data == nil) return NO;
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: cacheDirectory
-								  withIntermediateDirectories: YES
-												   attributes: @{ NSFilePosixPermissions: @(0700) }
-														error: error]) {
-		return NO;
-	}
-	if (![data writeToURL: url options: NSDataWritingAtomic error: error]) return NO;
-	[[NSFileManager defaultManager] setAttributes: @{ NSFilePosixPermissions: @(0600) }
-									 ofItemAtPath: url.path error: NULL];
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory createIfMissing: YES error: error]) return NO;
+	if (![MADPrivateStorage writePrivateData: data toURL: url error: error]) return NO;
 	return YES;
 }
 
@@ -385,6 +379,7 @@ static BOOL MADRefreshTelemetryNumber(NSDictionary *dictionary, NSString *key, N
 MADRefreshTelemetry * _Nullable MADRefreshTelemetryReadSidecar(NSString *generationIdentifier, NSURL *cacheDirectory) {
 	NSURL *url = MADRefreshTelemetrySidecarURL(generationIdentifier, cacheDirectory);
 	if (url == nil) return nil;
+	if (![MADPrivateStorage prepareManagedFileAtURL: url createIfMissing: NO error: NULL]) return nil;
 	NSData *data = [NSData dataWithContentsOfURL: url options: 0 error: NULL];
 	if (data == nil) return nil;
 	id parsed = nil;

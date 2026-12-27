@@ -5,6 +5,7 @@
 
 #import <MAD/MADPublication.h>
 #import <MAD/MADPublicationReceipt.h>
+#import <MADFoundation/MADPrivateStorage.h>
 
 #import <MAD/MADQLError.h>
 #import <MAD/MADRefreshTelemetry.h>
@@ -261,7 +262,7 @@ static BOOL MADCLIRestoreData(NSURL *url, NSData *data, BOOL existed, NSError **
 				NSLocalizedDescriptionKey: @"The previous publication snapshot could not be read." }];
 			return NO;
 		}
-		return [data writeToURL: url options: NSDataWritingAtomic error: error];
+		return [MADPrivateStorage writePrivateData: data toURL: url error: error];
 	}
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	if ([fileManager fileExistsAtPath: url.path]) {
@@ -277,6 +278,11 @@ static BOOL MADCLISnapshotFile(NSString *path, BOOL *existed, NSData **data, NSE
 	BOOL present = [[NSFileManager defaultManager] fileExistsAtPath: path];
 	if (existed) *existed = present;
 	if (!present) return YES;
+	if (![MADPrivateStorage prepareManagedFileAtURL: [NSURL fileURLWithPath: path]
+									 createIfMissing: NO
+											   error: error]) {
+		return NO;
+	}
 	NSData *loaded = [NSData dataWithContentsOfURL: [NSURL fileURLWithPath: path] options: 0 error: error];
 	if (loaded == nil) return NO;
 	if (data) *data = loaded;
@@ -429,10 +435,9 @@ NSURL *MADCLICreateSessionCache(id<MADDocumentDataProtocol> document, NSError **
 	NSString *name = [NSString stringWithFormat: @"mad-session-%@", NSUUID.UUID.UUIDString];
 	NSURL *directory = [NSURL fileURLWithPath: [NSTemporaryDirectory() stringByAppendingPathComponent: name]
 								  isDirectory: YES];
-	if (![[NSFileManager defaultManager] createDirectoryAtURL: directory
-								 withIntermediateDirectories: YES
-												  attributes: @{ NSFilePosixPermissions: @(0700) }
-													   error: error]) {
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: directory
+										 createIfMissing: YES
+												   error: error]) {
 		return nil;
 	}
 	[(id <MADDocumentSessionCacheConfiguration>)document setSessionCacheDirectory: directory];
@@ -455,6 +460,8 @@ BOOL MADCLIRemoveSessionCache(NSURL *directory) {
 
 /// Copies one staged publication file into place atomically so a retried
 /// promotion never reuses a truncated file left by an interrupted attempt.
+/// The copy is written through an owner-private sibling temporary (0600 /
+/// private DACL) and flushed before the atomic replacement.
 static BOOL MADCLICopyPublicationFileAtomically(NSURL *source,
 												NSURL *destination,
 												NSError **error) {
@@ -464,46 +471,37 @@ static BOOL MADCLICopyPublicationFileAtomically(NSURL *source,
 		return NO;
 	}
 	if ([source.path isEqualToString: destination.path]) return YES;
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	NSURL *directory = destination.URLByDeletingLastPathComponent;
-	NSURL *temporary = [directory URLByAppendingPathComponent:
-		[NSString stringWithFormat: @".mad-promote-%@.tmp", NSUUID.UUID.UUIDString]];
-	[fileManager removeItemAtURL: temporary error: NULL];
-	if (![fileManager copyItemAtURL: source toURL: temporary error: error]) return NO;
-	if (!MADPublicationSyncPath(temporary.path, NO)) {
-		[fileManager removeItemAtURL: temporary error: NULL];
-		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
-										   @"The staged publication file could not be flushed.", @"refresh", nil, nil);
+	NSError *copyError = nil;
+	if (![MADPrivateStorage copyPrivateFileAtURL: source toURL: destination durable: YES error: &copyError]) {
+		if (error) *error = copyError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+			@"The staged publication file could not be copied privately.", @"refresh", nil, nil);
 		return NO;
 	}
-	BOOL replaced = NO;
-#if defined(_WIN32)
-	const char *fromUTF8 = temporary.path.UTF8String;
-	const char *toUTF8 = destination.path.UTF8String;
-	int fromLength = fromUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, fromUTF8, -1, NULL, 0) : 0;
-	int toLength = toUTF8 != NULL ? MultiByteToWideChar(CP_UTF8, 0, toUTF8, -1, NULL, 0) : 0;
-	if (fromLength > 0 && toLength > 0) {
-		wchar_t *fromWide = calloc((size_t)fromLength, sizeof(wchar_t));
-		wchar_t *toWide = calloc((size_t)toLength, sizeof(wchar_t));
-		if (fromWide != NULL && toWide != NULL) {
-			MultiByteToWideChar(CP_UTF8, 0, fromUTF8, -1, fromWide, fromLength);
-			MultiByteToWideChar(CP_UTF8, 0, toUTF8, -1, toWide, toLength);
-			replaced = MoveFileExW(fromWide, toWide,
-				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-		}
-		free(fromWide);
-		free(toWide);
-	}
-#else
-	replaced = rename(temporary.path.fileSystemRepresentation,
-					  destination.path.fileSystemRepresentation) == 0;
-#endif
-	if (!replaced) {
-		int code = errno;
-		[fileManager removeItemAtURL: temporary error: NULL];
+	if (!MADPublicationSyncParentDirectory(destination.path)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
-			[NSString stringWithFormat: @"The staged publication file could not be moved into place: %s.",
-			 strerror(code)], @"refresh", nil, nil);
+										   @"The staged publication directory could not be flushed.", @"refresh", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
+/// Copies a result row database with SQLite's online backup API so an active
+/// session connection's POSIX locks are preserved (the generic byte copy opens
+/// and closes the source descriptor independently).  The destination is still
+/// written through an owner-private temporary and atomic replacement.
+static BOOL MADCLICopyPublicationDatabaseAtomically(NSURL *source,
+												   NSURL *destination,
+												   NSError **error) {
+	if (source == nil || destination == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+										   @"The publication database path is missing.", @"refresh", nil, nil);
+		return NO;
+	}
+	if ([source.path isEqualToString: destination.path]) return YES;
+	NSError *copyError = nil;
+	if (![MADDatabaseSqlite3 copyDatabaseAtURL: source toURL: destination durable: YES error: &copyError]) {
+		if (error) *error = copyError ?: MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
+			@"The staged publication database could not be copied privately.", @"refresh", nil, nil);
 		return NO;
 	}
 	if (!MADPublicationSyncParentDirectory(destination.path)) {
@@ -536,7 +534,7 @@ static BOOL MADCLIStageExistingResultFiles(MADDataResult *result,
 		[result.identifier stringByAppendingPathExtension: @"maddb"]];
 	NSURL *destinationMap = [cacheDirectory URLByAppendingPathComponent:
 		[result.identifier stringByAppendingPathExtension: @"mdcache"]];
-	if (!MADCLICopyPublicationFileAtomically(sourceRow, destinationRow, error)) return NO;
+	if (!MADCLICopyPublicationDatabaseAtomically(sourceRow, destinationRow, error)) return NO;
 	if (!MADCLICopyPublicationFileAtomically(sourceMap, destinationMap, error)) return NO;
 	NSString *sidecarName = [result.identifier stringByAppendingString: @".telemetry.json"];
 	NSURL *sourceSidecar = [sourceMap.URLByDeletingLastPathComponent URLByAppendingPathComponent: sidecarName];
@@ -602,7 +600,7 @@ static BOOL MADCLIWriteStableMapForPromotedGeneration(MADDataResult *root,
 	}
 	NSData *data = [NSData dataWithContentsOfURL: stagedMap options: 0 error: error];
 	if (data == nil) return NO;
-	if (![data writeToURL: stableURL options: NSDataWritingAtomic error: error]) return NO;
+	if (![MADPrivateStorage writePrivateData: data toURL: stableURL error: error]) return NO;
 	if (!MADCLISyncPublicationPath(stableURL.path, NO)) {
 		if (error) *error = MADQLErrorMake(MADQLErrorOutput, @"E_GENERATION",
 										   @"The promoted generation's stable map could not be flushed.",
@@ -651,11 +649,9 @@ BOOL MADCLIPublishExistingResultWithReceiptWithParameters(id<MADDocumentDataProt
 	NSURL *cacheDirectory = [stableURL URLByDeletingLastPathComponent];
 	NSURL *manifestURL = [cacheDirectory URLByAppendingPathComponent: @"generation.json"];
 	NSURL *markerURL = [cacheDirectory URLByAppendingPathComponent: @"publication-format.json"];
-	NSFileManager *fileManager = [NSFileManager defaultManager];
-	if (![fileManager createDirectoryAtURL: cacheDirectory
-				withIntermediateDirectories: YES
-								 attributes: @{ NSFilePosixPermissions: @(0700) }
-									  error: error]) {
+	if (![MADPrivateStorage prepareManagedDirectoryAtURL: cacheDirectory
+										 createIfMissing: YES
+												   error: error]) {
 		return NO;
 	}
 	NSDictionary<NSString *, id> *effectiveParameterValues = parameterValues;
