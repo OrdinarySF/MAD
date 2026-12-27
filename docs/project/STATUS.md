@@ -5,9 +5,11 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-27. **Integrated master at this date:** `f5aebeb0b`
-(PR #142 merged the R1.0C receipt-v3/verified-consumption architecture design;
-PR #141 merged R1.0B result-schema integrity at `bef96a590`, tested production
+**Snapshot date:** 2026-12-27. **Integrated master at this date:** `34c35e383`
+(PR #143 merged R1.0D1 shared streaming SHA-256 and revision-3 design
+clarifications; PR #142 merged the R1.0C receipt-v3/verified-consumption
+architecture design at `f5aebeb0b`; PR #141 merged R1.0B result-schema
+integrity at `bef96a590`, tested production
 commit `6194f8655`; PR #140 merged R1.0A result-read integrity at base
 `e850da2ce`;
 earlier merged facts include Stage 3E.3B.1 exact aggregate corrections,
@@ -141,6 +143,28 @@ cooperative cancellation/test synchronization).
   credential separation, exact numeric/NULL/date semantics and the shared engine
   boundaries in `AGENTS.md` apply to all interfaces.
 
+- **R1.0D1 streaming SHA-256 component (merged in PR #143 at `34c35e383`).**
+  `MADFoundation` adds shared `MADStreamingSHA256` (CommonCrypto, OpenSSL EVP
+  where linked, Windows CNG BCrypt, portable `MADSHA256` fallback) with bounded
+  memory, cancellation, unconditional terminal-failure recording including
+  `error:NULL` callers, Windows raw-handle descriptor reading, and permanent
+  Apple/Linux/Windows tests and benchmarks. Revision-3 canonical-receipt and
+  opaque-source-identity clarifications merged in the same PR as proposal-only
+  design updates; no receipt v3 format, SQLite row handling or publication
+  behavior is implemented. `BUG-083`/`BUG-084` and `DESIGN-014`/`DESIGN-017`
+  remain open/pending; `DEBT-020` (documentation-only CI optimization) and
+  `DEBT-021` (optional-NSError/state-transition bounded review) were recorded
+  with the R1.0D1.5 record.
+- **Architecture decisions and receipt conformance assets (R1.0D1.5, in review
+  on branch `feat/r10d15-adr-conformance-fixtures`, not merged).**
+  `docs/project/decisions/` establishes ADR-0001–ADR-0009 preserving accepted
+  architectural directions and rationale separately from pending DESIGN
+  decisions and normative specs; `scripts/conformance/` adds independent
+  receipt-v3 revision-3 fixtures, fixed expected bytes/digests and a
+  standard-library reference checker (specification conformance only; no
+  production receipt enforcement or user-facing capability). Details and
+  verification stay in the PR/review record.
+
 ## Candidates for upcoming work
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
@@ -182,8 +206,12 @@ cooperative cancellation/test synchronization).
   `BUG-077`, `BUG-078`) merged in PR #141 at `bef96a590`; R1.0C receipt v3
   architecture and compatibility specification (`DESIGN-014`, `DESIGN-015`)
   merged in PR #142 at `f5aebeb0b` (proposals await owner approval); R1.0D1
-  shared streaming SHA-256 component and revision-3 design clarifications are
-  in review on branch `feat/r10d1-streaming-sha256` (not merged); R1.0D
+  shared streaming SHA-256 component and revision-3 design clarifications
+  merged in PR #143 at `34c35e383` (implementation still proposal-only for
+  receipt format/behavior); R1.0D1.5 Architecture Decision Records and
+  independent receipt conformance fixtures/checker are in review on branch
+  `feat/r10d15-adr-conformance-fixtures` (not merged; documentation/fixture-only,
+  no capability change); R1.0D
   publication content integrity implementation (`BUG-073`, `BUG-079`,
   `BUG-080`); R1.0E
   pinned verification and durability/performance acceptance (`DEBT-016`,

@@ -1,0 +1,1051 @@
+{
+  "baselineCapabilities": [
+    "content-integrity-sha-256",
+    "execution-context-binding-v1",
+    "execution-definition-digest-v1",
+    "publication-associations-v1",
+    "receipt-metadata-sha-256",
+    "row-storage-mad-sqlite-result-v1"
+  ],
+  "bundles": {
+    "composed": {
+      "auxiliaryStableMapPublicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+      "currentDocument": {
+        "documentRevisionSha256": "faa1a1315ded77aa704788233d02c25f0fd084ed0983bc4b8882033c99cdd9b9",
+        "executionDefinitionDigest": "cfe5750ef01114caa63fdd2c8199d8792999cc0decfdf295249c9e2a7b1d7a1a"
+      },
+      "executionContextBinding": "443e66b5a1bf512e7bb6006a462ced6cfdf99570804039d11694ace5ae3cc31f",
+      "executionPlan": {
+        "requiredNodeIdentifiers": [
+          "12",
+          "13"
+        ]
+      },
+      "mapFacts": {
+        "00b7352f-df8a-4b61-9644-f22ee9d2bcbc": {
+          "columnMapBytes": 848,
+          "columnMapSha256": "cf4ea77d649cfa82972ffb1b2286810409bd464e8187e79caec18985227ab1b4",
+          "marker": {
+            "entryGeneration": "00b7352f-df8a-4b61-9644-f22ee9d2bcbc",
+            "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+            "queryIdentifier": "13",
+            "receiptVersion": 3,
+            "schema": "mad-publication-map-marker-v1"
+          }
+        },
+        "3cad02c4-3e91-444e-8333-a4f89512ee0a": {
+          "columnMapBytes": 852,
+          "columnMapSha256": "c2f40fca5139432cbe2b64b3ce20e4aa49dff8c47f29c655c23a4d632795e38e",
+          "marker": {
+            "entryGeneration": "3cad02c4-3e91-444e-8333-a4f89512ee0a",
+            "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+            "queryIdentifier": "12",
+            "receiptVersion": 3,
+            "schema": "mad-publication-map-marker-v1"
+          }
+        },
+        "d9eefa7b-0c3f-40a9-bd26-56523b98a2a4": {
+          "columnMapBytes": 853,
+          "columnMapSha256": "e350e8369aec514c1a7056b0b44e2de78988c847c6398839a13c60430a142896",
+          "marker": {
+            "entryGeneration": "d9eefa7b-0c3f-40a9-bd26-56523b98a2a4",
+            "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+            "queryIdentifier": "0",
+            "receiptVersion": 3,
+            "schema": "mad-publication-map-marker-v1"
+          }
+        }
+      },
+      "parameterDeclared": false,
+      "sources": []
+    },
+    "ordinary": {
+      "auxiliaryStableMapPublicationId": "198b4209-43d6-4df7-ae23-8785af19469d",
+      "currentDocument": {
+        "documentRevisionSha256": "228966e02436a3a39f2f3195ce2c03afe8e88e530cac8566d1312d42eb3e7510",
+        "executionDefinitionDigest": "3653994684b5ae9b1f27d11c0845b0473f8af11ed5dbc591d7dd59dbf1602c44"
+      },
+      "executionContextBinding": "6b26802be2f38b38e217d87d48d5a9f2a0ab093346a6ca9d44c2dbc692e0fe67",
+      "executionPlan": {
+        "requiredNodeIdentifiers": []
+      },
+      "mapFacts": {
+        "f069027c-b600-434c-a6ab-191cf66934fe": {
+          "columnMapBytes": 1022,
+          "columnMapSha256": "9cfa066a606799dfd46407a7e4f5550b5f407bcca09d8178325d9ccd6dc04cac",
+          "marker": {
+            "entryGeneration": "f069027c-b600-434c-a6ab-191cf66934fe",
+            "publicationId": "198b4209-43d6-4df7-ae23-8785af19469d",
+            "queryIdentifier": "0",
+            "receiptVersion": 3,
+            "schema": "mad-publication-map-marker-v1"
+          }
+        }
+      },
+      "parameterDeclared": false,
+      "sources": [
+        {
+          "driver": "sqlite3",
+          "identity": {
+            "algorithm": "hmac-sha256",
+            "digest": "5e3e367ce35c42db6f7c358ac5698ca3885eb43c9ce3b90d665d1d5b1fbfdac4",
+            "keyId": "c9d5443161f6a9e5dbc8e646df8d0a1d26feef58da4b252fae889b7096ab2aca",
+            "scheme": "MAD-SOURCE-IDENTITY-V1"
+          }
+        }
+      ]
+    },
+    "parameterized": {
+      "auxiliaryStableMapPublicationId": "3434edbc-7473-403f-b700-fe135ceaf861",
+      "currentDocument": {
+        "documentRevisionSha256": "25feade55be41da40480039a573ae2b61d24afcc93fab6a3470913bee634803b",
+        "executionDefinitionDigest": "c6369d03dc1e0a314c068cc1536c03020aed9cf2280ce982d2e490ee8ca05f9b"
+      },
+      "executionContextBinding": "28450da9a45e30bcc2e5841ad6686575cc9ba4175436fc669f88864b02a68b77",
+      "executionPlan": {
+        "requiredNodeIdentifiers": []
+      },
+      "mapFacts": {
+        "7e1f51ab-8bb2-4dea-a0fb-b5706540bb99": {
+          "columnMapBytes": 865,
+          "columnMapSha256": "f6b3b9f3dd41152a9033d007efcecf03806e71637482e65bccecbdaefed339f9",
+          "marker": {
+            "entryGeneration": "7e1f51ab-8bb2-4dea-a0fb-b5706540bb99",
+            "publicationId": "3434edbc-7473-403f-b700-fe135ceaf861",
+            "queryIdentifier": "0",
+            "receiptVersion": 3,
+            "schema": "mad-publication-map-marker-v1"
+          }
+        }
+      },
+      "parameter": {
+        "declarationDigest": "d5b4cf7fe93b4e30f53f35788819c717f688e0f8a5dae48461dede5cb5393f09",
+        "valueFingerprint": {
+          "algorithm": "hmac-sha256",
+          "digest": "40f2ea57839b333f8d633a2552dab50c81648ddcef704349c7d60c2df937f1a1",
+          "keyId": "5ed6183e931162018c22dac7ede42d7371176e57d330c107f73a28c9a251302e",
+          "scheme": "MAD-PARAM-VALUES-V1"
+        }
+      },
+      "parameterDeclared": true,
+      "sources": [
+        {
+          "driver": "sqlite3",
+          "identity": {
+            "algorithm": "hmac-sha256",
+            "digest": "b192b720de9ae69ae95c5921cecce5a269ace45d4910f76f27bdd434a31ce7c1",
+            "keyId": "d653473f4d472de634c335f9a7c607d2c12808133f6198e1483627d827b98fb2",
+            "scheme": "MAD-SOURCE-IDENTITY-V1"
+          }
+        }
+      ]
+    },
+    "zero-row": {
+      "auxiliaryStableMapPublicationId": "f1df419b-cb1d-4a63-9724-440984abce81",
+      "currentDocument": {
+        "documentRevisionSha256": "0578dfd60cc99249843d78a3eae22a073acd92b51a5fc0d832bdabceb8e4c792",
+        "executionDefinitionDigest": "ef9c226d4921e413a3d0a8616567ab204090b97573c4120539a05244e1f9fb64"
+      },
+      "executionContextBinding": "63c3be48d3a9f7f2f5ace62b4b5e103e2f929e686cfe28c9d9af1906a8a1c3fc",
+      "executionPlan": {
+        "requiredNodeIdentifiers": []
+      },
+      "mapFacts": {
+        "0f0a9f6a-6fa4-43b7-b4aa-19836c05ceb8": {
+          "columnMapBytes": 854,
+          "columnMapSha256": "0c33454e63eeb391541a069be5a6ca1508aedd75e27dc2a523bdb89d48435aeb",
+          "marker": {
+            "entryGeneration": "0f0a9f6a-6fa4-43b7-b4aa-19836c05ceb8",
+            "publicationId": "f1df419b-cb1d-4a63-9724-440984abce81",
+            "queryIdentifier": "0",
+            "receiptVersion": 3,
+            "schema": "mad-publication-map-marker-v1"
+          }
+        }
+      },
+      "parameterDeclared": false,
+      "sources": []
+    }
+  },
+  "canonicalization": "canonicalization/vectors.json",
+  "description": "Fixed conformance assets for the proposed revision-3 receipt v3 contract from merged PR #143. These are specification/reference fixtures, not production receipt v3 enforcement. Expected values are independently fixed and must never be regenerated by normal checks.",
+  "domainSeparatorHex": "4d41442d524543454950542d4d455441444154412d56330a",
+  "domainSeparatorUtf8": "MAD-RECEIPT-METADATA-V3\n",
+  "examples": [
+    {
+      "bundle": "ordinary",
+      "expected": "examples/ordinary/expected.json",
+      "id": "ordinary",
+      "receipt": "examples/ordinary/receipt.json"
+    },
+    {
+      "bundle": "parameterized",
+      "expected": "examples/parameterized/expected.json",
+      "id": "parameterized",
+      "receipt": "examples/parameterized/receipt.json"
+    },
+    {
+      "bundle": "composed",
+      "expected": "examples/composed/expected.json",
+      "id": "composed",
+      "receipt": "examples/composed/receipt.json"
+    },
+    {
+      "bundle": "zero-row",
+      "expected": "examples/zero-row/expected.json",
+      "id": "zero-row",
+      "receipt": "examples/zero-row/receipt.json"
+    }
+  ],
+  "integration": "integration/expectations.json",
+  "knownColumnTypes": [
+    "MADDataTypeInteger",
+    "MADDataTypeString",
+    "MADDataTypeDecimal"
+  ],
+  "knownTypeEncodings": {
+    "MADDataTypeDecimal": "decimal-string",
+    "MADDataTypeInteger": "number",
+    "MADDataTypeString": "string"
+  },
+  "manifestVersion": 1,
+  "receiptCases": [
+    {
+      "bundle": "ordinary",
+      "description": "Complete ordinary receipt with different key order and permitted whitespace; digest is unchanged because canonicalization operates on the parsed value.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "metadataSha256": "d698f0ec847d9b3b08b3f18146c2b08e796f93b88464353ddf892e01ec813ad1",
+        "semantic": "accepted"
+      },
+      "id": "positive-reordered-ordinary",
+      "receipt": "positive/reordered-ordinary.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Document revision digest differs from the current document fact but executionDefinition matches; accepted with a non-blocking provenance warning, receipt remains immutable.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "accepted_with_warning",
+        "semanticWarning": "presentation_only_revision_difference"
+      },
+      "factsOverride": {
+        "currentDocument": {
+          "documentRevisionSha256": "228966e02436a3a39f2f3195ce2c03afe8e88e530cac8566d1312d42eb3e7510"
+        }
+      },
+      "id": "positive-presentation-only-revision",
+      "receipt": "positive/presentation-only-revision.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Composed receipt unchanged; auxiliary stable map fact carries a different publicationId (post-commit maintenance failure). Accepted with a warning; receipt remains authoritative.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "accepted_with_warning",
+        "semanticWarning": "stale_auxiliary_stable_map"
+      },
+      "factsOverride": {
+        "auxiliaryStableMapPublicationId": "61b3daad-a76f-4cec-934f-c600cc5fddca"
+      },
+      "id": "positive-stale-auxiliary-map",
+      "receipt": "examples/composed/receipt.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Required metadataSha256 is absent.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-missing-metadata-sha256",
+      "receipt": "negative/schema/missing-metadata-sha256.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Unknown top-level field rejected by unevaluatedProperties:false.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-extra-root-field",
+      "receipt": "negative/schema/extra-root-field.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "metadataSha256 uses uppercase hex; sha256 pattern requires lowercase.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-uppercase-digest",
+      "receipt": "negative/schema/uppercase-digest.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "generation UUID uses uppercase hex; uuid pattern requires lowercase canonical v4 form.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-uppercase-uuid",
+      "receipt": "negative/schema/uppercase-uuid.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "publishedAt is not strict UTC YYYY-MM-DDTHH:MM:SSZ.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-malformed-timestamp",
+      "receipt": "negative/schema/malformed-timestamp.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "publication.state must be committed in a persisted receipt.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-pending-publication-state",
+      "receipt": "negative/schema/pending-publication-state.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "integrity.rowFileBytes must be positive.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-zero-length",
+      "receipt": "negative/schema/zero-length.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "rowCount must be non-negative.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-negative-row-count",
+      "receipt": "negative/schema/negative-row-count.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "column encoding must be one of the closed schema enum values.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-bad-encoding",
+      "receipt": "negative/schema/bad-encoding.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node entry requires queryIdentifier.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-missing-node-query-identifier",
+      "receipt": "negative/schema/missing-node-query-identifier.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Root queryIdentifier is fixed to \"0\".",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-unknown-root-query-id",
+      "receipt": "negative/schema/unknown-root-query-id.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Required execution object is absent.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-missing-execution",
+      "receipt": "negative/schema/missing-execution.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "rowStorage.version is 2; schema requires 1 and envelope classifies it unsupported.",
+      "expected": {
+        "envelope": "unsupported_publication",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-wrong-storage-version",
+      "receipt": "negative/schema/wrong-storage-version.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Baseline capability content-integrity-sha-256 is absent.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-missing-baseline-capability",
+      "receipt": "negative/schema/missing-baseline-capability.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Raw endpoint fields (host/port/database) are prohibited in sources by schema additionalProperties:false.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-raw-source-endpoint-fields",
+      "receipt": "negative/schema/raw-source-endpoint-fields.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Credential fields (username/password) are prohibited in sources by schema additionalProperties:false.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-raw-source-credential-fields",
+      "receipt": "negative/schema/raw-source-credential-fields.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Raw account/endpoint fields are prohibited inside opaque identity by schema additionalProperties:false.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-raw-source-identity-extra-field",
+      "receipt": "negative/schema/raw-source-identity-extra-field.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Raw credential metadata is prohibited inside executionContext by schema additionalProperties:false.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-raw-execution-context-credential",
+      "receipt": "negative/schema/raw-execution-context-credential.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Receipt version 4 is not revision-3 schema; envelope classifies unknown future version unsupported.",
+      "expected": {
+        "envelope": "unsupported_publication",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-version-four",
+      "receipt": "negative/schema/version-four.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "integrityAlgorithm must be sha-256; envelope classifies another algorithm unsupported.",
+      "expected": {
+        "envelope": "unsupported_publication",
+        "jsonLexical": true,
+        "jsonSchema": false,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "schema-unsupported-integrity-algorithm",
+      "receipt": "negative/schema/unsupported-integrity-algorithm.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Schema-valid sorted unique capabilities include an unknown future required token; refused unsupported before row/file consumption.",
+      "expected": {
+        "envelope": "unsupported_publication",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "semantic-unknown-required-capability",
+      "receipt": "negative/semantic/unknown-required-capability.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Schema allows a non-empty column type token; the reference checker classifies an unknown future type as unsupported_publication before consumption.",
+      "expected": {
+        "envelope": "unsupported_publication",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "not_evaluated",
+        "semantic": "not_evaluated"
+      },
+      "id": "semantic-unknown-column-type",
+      "receipt": "negative/semantic/unknown-column-type.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "metadataSha256 computed with domain MAD-RECEIPT-METADATA-V2 instead of MAD-RECEIPT-METADATA-V3 (wrong domain separator).",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "invalid",
+        "semantic": "not_evaluated"
+      },
+      "id": "digest-wrong-domain-separator",
+      "receipt": "negative/metadata-digest/wrong-domain-separator.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "metadataSha256 computed over MAD-RECEIPT-METADATA-V3 without the required LF before the canonical payload.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "invalid",
+        "semantic": "not_evaluated"
+      },
+      "id": "digest-missing-domain-newline",
+      "receipt": "negative/metadata-digest/missing-domain-newline.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "metadataSha256 computed with two LFs after the domain separator.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "invalid",
+        "semantic": "not_evaluated"
+      },
+      "id": "digest-extra-domain-newline",
+      "receipt": "negative/metadata-digest/extra-domain-newline.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "metadataSha256 computed over domain + LF + canonical payload + trailing LF (canonical payload must have no trailing newline).",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "invalid",
+        "semantic": "not_evaluated"
+      },
+      "id": "digest-payload-trailing-newline",
+      "receipt": "negative/metadata-digest/payload-trailing-newline.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "metadataSha256 field altered by one hex nibble without recomputation.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "invalid",
+        "semantic": "not_evaluated"
+      },
+      "id": "digest-incorrect-metadata-digest",
+      "receipt": "negative/metadata-digest/incorrect-metadata-digest.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "executedAt is later than publishedAt (even with recomputed metadata digest); contradiction rejected.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-executedAt-after-publishedAt",
+      "receipt": "negative/semantic/executedAt-after-publishedAt.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Timestamp matches the schema shape but is not a valid calendar date (February 30).",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-invalid-calendar-timestamp",
+      "receipt": "negative/semantic/invalid-calendar-timestamp.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Capabilities contain all baseline tokens and are unique but not sorted; semantic ordering check fails.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-unsorted-required-capabilities",
+      "receipt": "negative/semantic/unsorted-required-capabilities.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Required node \"13\" is missing from the composed receipt; node plan completeness fails closed.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "incomplete_publication"
+      },
+      "id": "semantic-missing-node-13",
+      "receipt": "negative/semantic/missing-node-13.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node \"14\" is not in the required node plan; exact node set fails.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-extra-node-14",
+      "receipt": "negative/semantic/extra-node-14.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node under key \"12\" carries queryIdentifier \"13\"; key/queryIdentifier association fails.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-node-query-identifier-mismatch",
+      "receipt": "negative/semantic/node-query-identifier-mismatch.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node 13 reuses node 12 generation and files; generation/file uniqueness fails.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-duplicate-generation-across-entries",
+      "receipt": "negative/semantic/duplicate-generation-across-entries.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node 12 rowFile does not equal <generation>.maddb.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-generation-file-association-mismatch",
+      "receipt": "negative/semantic/generation-file-association-mismatch.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node 12 columnMapFile does not equal <generation>.mdcache.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-map-file-association-mismatch",
+      "receipt": "negative/semantic/map-file-association-mismatch.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Complete node entries with identical schemas are swapped between keys 12 and 13 and queryIdentifier adjusted to keys, metadataSha256 recomputed; retained map marker facts still carry original queryIdentifier/entryGeneration, so inconsistent_metadata is expected.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-swapped-node-entries",
+      "receipt": "negative/semantic/swapped-node-entries.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node 13 integrity columnMapSha256/Bytes replaced with node 12 retained-map integrity values (markers left matching); synthetic map facts still carry node 13 original map digest, so substituted map is refused as inconsistent_metadata.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-retained-map-substitution",
+      "receipt": "negative/semantic/retained-map-substitution.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node 12 slot receives a valid generation/files/digests from another publication (ordinary example) with recomputed metadata; retained map marker facts carry the other publicationId/queryIdentifier, so association fails.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "f069027c-b600-434c-a6ab-191cf66934fe": {
+            "columnMapBytes": 1022,
+            "columnMapSha256": "9cfa066a606799dfd46407a7e4f5550b5f407bcca09d8178325d9ccd6dc04cac",
+            "marker": {
+              "entryGeneration": "f069027c-b600-434c-a6ab-191cf66934fe",
+              "publicationId": "198b4209-43d6-4df7-ae23-8785af19469d",
+              "queryIdentifier": "0",
+              "receiptVersion": 3,
+              "schema": "mad-publication-map-marker-v1"
+            }
+          }
+        }
+      },
+      "id": "semantic-substituted-existing-generation",
+      "receipt": "negative/semantic/substituted-existing-generation.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Retained map marker fact is missing for node 12; missing marker is inconsistent_metadata.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "3cad02c4-3e91-444e-8333-a4f89512ee0a": {
+            "columnMapBytes": 852,
+            "columnMapSha256": "c2f40fca5139432cbe2b64b3ce20e4aa49dff8c47f29c655c23a4d632795e38e",
+            "marker": null
+          }
+        }
+      },
+      "id": "semantic-missing-map-marker",
+      "receipt": "negative/semantic/missing-map-marker.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Retained map marker publicationId does not match receipt publicationId.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "3cad02c4-3e91-444e-8333-a4f89512ee0a": {
+            "columnMapBytes": 852,
+            "columnMapSha256": "c2f40fca5139432cbe2b64b3ce20e4aa49dff8c47f29c655c23a4d632795e38e",
+            "marker": {
+              "entryGeneration": "3cad02c4-3e91-444e-8333-a4f89512ee0a",
+              "publicationId": "f47055b1-2723-40eb-bda4-9850d813d168",
+              "queryIdentifier": "12",
+              "receiptVersion": 3,
+              "schema": "mad-publication-map-marker-v1"
+            }
+          }
+        }
+      },
+      "id": "semantic-wrong-map-marker-publication-id",
+      "receipt": "negative/semantic/wrong-map-marker-publication-id.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Node 13 retained map marker queryIdentifier does not match its entry queryIdentifier.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "00b7352f-df8a-4b61-9644-f22ee9d2bcbc": {
+            "columnMapBytes": 848,
+            "columnMapSha256": "cf4ea77d649cfa82972ffb1b2286810409bd464e8187e79caec18985227ab1b4",
+            "marker": {
+              "entryGeneration": "00b7352f-df8a-4b61-9644-f22ee9d2bcbc",
+              "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+              "queryIdentifier": "12",
+              "receiptVersion": 3,
+              "schema": "mad-publication-map-marker-v1"
+            }
+          }
+        }
+      },
+      "id": "semantic-wrong-map-marker-query-identifier",
+      "receipt": "negative/semantic/wrong-map-marker-query-identifier.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Retained map marker entryGeneration does not match the entry generation.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "3cad02c4-3e91-444e-8333-a4f89512ee0a": {
+            "columnMapBytes": 852,
+            "columnMapSha256": "c2f40fca5139432cbe2b64b3ce20e4aa49dff8c47f29c655c23a4d632795e38e",
+            "marker": {
+              "entryGeneration": "5d8edf98-1b12-43db-a25a-e62d4818c77b",
+              "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+              "queryIdentifier": "12",
+              "receiptVersion": 3,
+              "schema": "mad-publication-map-marker-v1"
+            }
+          }
+        }
+      },
+      "id": "semantic-wrong-map-marker-entry-generation",
+      "receipt": "negative/semantic/wrong-map-marker-entry-generation.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Retained map marker receiptVersion does not equal 3.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "3cad02c4-3e91-444e-8333-a4f89512ee0a": {
+            "columnMapBytes": 852,
+            "columnMapSha256": "c2f40fca5139432cbe2b64b3ce20e4aa49dff8c47f29c655c23a4d632795e38e",
+            "marker": {
+              "entryGeneration": "3cad02c4-3e91-444e-8333-a4f89512ee0a",
+              "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+              "queryIdentifier": "12",
+              "receiptVersion": 2,
+              "schema": "mad-publication-map-marker-v1"
+            }
+          }
+        }
+      },
+      "id": "semantic-wrong-map-marker-receipt-version",
+      "receipt": "negative/semantic/wrong-map-marker-receipt-version.json"
+    },
+    {
+      "bundle": "composed",
+      "description": "Retained map marker schema token is not mad-publication-map-marker-v1.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "factsOverride": {
+        "mapFacts": {
+          "3cad02c4-3e91-444e-8333-a4f89512ee0a": {
+            "columnMapBytes": 852,
+            "columnMapSha256": "c2f40fca5139432cbe2b64b3ce20e4aa49dff8c47f29c655c23a4d632795e38e",
+            "marker": {
+              "entryGeneration": "3cad02c4-3e91-444e-8333-a4f89512ee0a",
+              "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+              "queryIdentifier": "12",
+              "receiptVersion": 3,
+              "schema": "mad-publication-map-marker-v0"
+            }
+          }
+        }
+      },
+      "id": "semantic-wrong-map-marker-schema",
+      "receipt": "negative/semantic/wrong-map-marker-schema.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Source identity.keyId differs from executionContext.keyId; internal association fails.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-source-identity-keyid-mismatch",
+      "receipt": "negative/semantic/source-identity-keyid-mismatch.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Source opaque identity digest does not match expected source identity fact.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-source-identity-digest-mismatch",
+      "receipt": "negative/semantic/source-identity-digest-mismatch.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "executionContext.binding does not match current context fact; refused context_incompatible.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "context_incompatible"
+      },
+      "id": "semantic-context-binding-mismatch",
+      "receipt": "negative/semantic/context-binding-mismatch.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "executionDefinition digest does not match current document execution definition; refused definition_incompatible.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "definition_incompatible"
+      },
+      "id": "semantic-execution-definition-mismatch",
+      "receipt": "negative/semantic/execution-definition-mismatch.json"
+    },
+    {
+      "bundle": "parameterized",
+      "description": "Parameter declaration digest does not match expected parameter facts.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-parameter-mismatch",
+      "receipt": "negative/semantic/parameter-mismatch.json"
+    },
+    {
+      "bundle": "parameterized",
+      "description": "Document declares parameters but receipt parameter object is absent.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-missing-parameter",
+      "receipt": "negative/semantic/missing-parameter.json"
+    },
+    {
+      "bundle": "ordinary",
+      "description": "Document declares no parameters but receipt contains a parameter object.",
+      "expected": {
+        "envelope": "supported",
+        "jsonLexical": true,
+        "jsonSchema": true,
+        "metadataDigest": "valid",
+        "semantic": "inconsistent_metadata"
+      },
+      "id": "semantic-unexpected-parameter",
+      "receipt": "negative/semantic/unexpected-parameter.json"
+    }
+  ],
+  "schema": {
+    "draft": "2020-12",
+    "path": "docs/project/design/MAD_RECEIPT_V3_SCHEMA.json",
+    "sha256": "cd3659d42fcba342759653f3031d01508e521c3c235146c574e80cb8ebc921fb"
+  },
+  "specification": {
+    "baseRevision": "34c35e3838df9eec112c6cb5e39065784061473e",
+    "labels": "proposed revision-3 contract; not approved or implemented as production format",
+    "path": "docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md",
+    "section": "§5.2, §5.3, §5.4, §5.5, §5.6, §5.7, §8.1"
+  },
+  "title": "MAD receipt v3 revision-3 independent conformance fixtures"
+}

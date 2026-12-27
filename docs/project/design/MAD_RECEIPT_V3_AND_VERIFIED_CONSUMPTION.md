@@ -18,16 +18,20 @@ SHA-256 component is implemented separately as shared infrastructure; no
 receipt format, SQLite row handling or publication behavior was implemented.
 
 **Base revision:** `f5aebeb0b` (merge of PR #142, R1.0C revision 2; R1.0B
-originated at `bef96a590`). The R1.0D1 implementation branch is
-`feat/r10d1-streaming-sha256` (based on `f5aebeb0b`); this revision 3 applies
-the Engineering Director clarifications requested with that assignment and
-reconciles the independent architecture review of commit
-`d1e107469aa7d9325e382be17a794b7caab3f17d`.
+originated at `bef96a590`). Revision 3 applies the Engineering Director
+clarifications requested with the R1.0D1 assignment and reconciles the
+independent architecture review of commit
+`d1e107469aa7d9325e382be17a794b7caab3f17d`; it merged in PR #143 at
+`34c35e383` (implementation branch `feat/r10d1-streaming-sha256`). Production
+receipt v3 remains unimplemented.
 
 **Related records:** [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md),
 [`MAD_LAYOUT_CACHE.md`](MAD_LAYOUT_CACHE.md),
 [`MAD_REFRESH_PUBLICATION.md`](MAD_REFRESH_PUBLICATION.md),
 proposed machine schema [`MAD_RECEIPT_V3_SCHEMA.json`](MAD_RECEIPT_V3_SCHEMA.json),
+architecture decisions [`../decisions/README.md`](../decisions/README.md) and
+receipt conformance assets
+[`../../../scripts/conformance/README.md`](../../../scripts/conformance/README.md),
 [`../registers/BUGS.md`](../registers/BUGS.md) (`BUG-073`, `BUG-079`,
 `BUG-080`, `BUG-081`, `BUG-082`, `BUG-083`, `BUG-084`),
 [`../registers/TECHNICAL_DEBT.md`](../registers/TECHNICAL_DEBT.md)

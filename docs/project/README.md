@@ -14,6 +14,7 @@ frozen snapshot and is not maintained against these files.
 * [STATUS.md](STATUS.md) — dated snapshot separating merged facts, candidates, owner decisions and proposals.
 * [ARCHITECTURE.md](ARCHITECTURE.md) — short map of the document, result publication, derived layout cache, platforms, extension boundaries and capability routes.
 * [ENGINEERING_PRINCIPLES.md](ENGINEERING_PRINCIPLES.md) — the durable reasoning behind correctness, publication, performance, lifecycle, security and verification rules.
+* [decisions/README.md](decisions/README.md) — Architecture Decision Records: accepted directions, rationale, compatibility implications and enforcement.
 * [registers/ROADMAP.md](registers/ROADMAP.md) — current roadmap snapshot and preserved historical plan.
 * [registers/TASKS.md](registers/TASKS.md) — the approved engineering queue.
 * Root [AGENTS.md](../../AGENTS.md) — authoritative repository policy and skill routing.

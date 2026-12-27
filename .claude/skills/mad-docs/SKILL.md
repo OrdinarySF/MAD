@@ -16,6 +16,14 @@ For an extension guide, follow one real implementation from discovery to failure
 - Keep public claims grounded in actual supported behavior and current source. `Versions.yml` and `scripts/dev/versions.py check` govern intended versions. Verify command examples against the authoritative CLI registry/help and actual build paths. Do not copy volatile counts, dependency versions or release dates unnecessarily.
 - Keep repository root limited to project/tooling files (e.g., `README.md`, `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `AGENTS.md` and required configuration). Use `docs/` for documentation and the designated working/archive trees for records. Do not add temporary evidence to tracked docs.
 
+## Architecture decisions and tracking files
+
+Consequential accepted decisions and their rationale live in
+[`docs/project/decisions/`](../../../docs/project/decisions/README.md) as Architecture
+Decision Records; follow that README's lifecycle, template and compatibility-sensitive review
+(also in `mad-engineering-review`). ADRs never replace detailed design specifications and
+never record an unresolved decision as approved — `DESIGN_ISSUES.md` tracks those.
+
 ## Tracking files: maintain, do not act on
 
 - `docs/project/registers/BUGS.md`, `TECHNICAL_DEBT.md`, `DESIGN_ISSUES.md` and `TASKS.md` are records. Use the `mad-engineering-review` skill for recording rules, statuses, stable IDs, handoff reporting and archive splitting. While investigating assigned work, record material findings in these registers under the standing authorization in `AGENTS.md` and `mad-engineering-review`; recording an entry never authorizes remediation, redesign, unrelated investigation or starting queued work. Do not remediate an entry unless the user authorizes that task by name/number or an explicitly scoped instruction. Add new evidence, record a fix and re-status work only within the authorized task.

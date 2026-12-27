@@ -824,6 +824,57 @@ SQLite row or cache behavior.
   internal infrastructure).
 
 
+### R1.0D1.5 architecture decisions and receipt conformance assets (2026-12-27, branch `feat/r10d15-adr-conformance-fixtures`, not merged)
+
+PR #143 (R1.0D1 streaming SHA-256 component and revision-3 design
+clarifications) is merged into master at `34c35e383`; this branch is based on
+that revision. R1.0D1.5 is documentation, register and fixture-only work; it
+does not implement receipt v3 parsing/emission, publication or cache changes,
+new SHA-256 behavior, `BUG-083`/`BUG-084` remediation, snapshots, CI or GUI
+changes.
+
+- **Architecture Decision Records:** `docs/project/decisions/` establishes
+  `README.md`, `template.md` and `ADR-0001`–`ADR-0009` preserving accepted
+  architectural directions, alternatives, compatibility implications and
+  enforcement separately from pending `DESIGN_ISSUES` and normative specs.
+  Approved direction, proposed implementation details, implemented behavior and
+  deferred decisions are distinguished; accidental-integrity limits and
+  unapproved receipt v3/historical compatibility are stated explicitly.
+- **Conformance assets:** `scripts/conformance/` adds independent receipt v3
+  revision-3 fixtures (`fixtures/receipt-v3/`) and
+  `receipt_v3_conformance.py` with `receipt_v3_conformance_test.py`. Four
+  complete published examples carry fixed payload/checksum-input/canonical-file
+  bytes (base64, length, SHA-256) and expected `metadataSha256`; 55 receipt
+  cases cover schema/digest/semantic expectations; 40 canonicalization vectors
+  plus 4 receipt-file framing vectors separate layers 1–5; integration
+  expectations for same-count row substitution, retained-map substitution and
+  the coherent-rewrite boundary are explicitly pending R1.0D2–D4. The checker
+  is standard-library only with an optional `jsonschema` Draft 2020-12
+  cross-check, read-only, and never regenerates expected values. Fixture and
+  schema `.gitattributes` `-text` rules keep exact bytes deterministic across
+  Windows `core.autocrlf` checkouts.
+- **Verification recorded on this branch:** independent standard-library
+  Python and Node.js canonical serializers agreed with all four published
+  example checksums without changing any example; all 593 stdlib checks (652
+  with optional `jsonschema` 4.26.0 cross-check) and 14 unit/mutation tests
+  pass on macOS; Linux container (`mad-linux:phase-b`) passes 593 checks and 14
+  tests and matches all 112 fixture SHA-256 values; Windows 11 (Python 3.13.17,
+  Git 2.56.1) passes 593 checks and 14 tests both in an extracted tree and in a
+  `core.autocrlf=true` cloned checkout with matching 112 fixture SHA-256 values;
+  eight temporary fixture/expected-value mutations were all detected and the
+  committed fixture tree hash was unchanged. Tier 0 docs, links, registers,
+  site-facts, localization, source-list, versions and skills checks passed.
+- **Engineering guidance and registers:** optional-diagnostic/state-transition
+  principle recorded in `AGENTS.md`, `ENGINEERING_PRINCIPLES.md` and
+  `MAD_ERROR_AND_NULLABILITY.md` with the PR #143 correction; lightweight
+  compatibility-sensitive review added to `mad-engineering-review`; new
+  `DEBT-020` (documentation-only CI optimization constraints) and `DEBT-021`
+  (bounded optional-NSError/state-transition review). Neither debt entry
+  authorizes remediation. `DESIGN-008`/`014`/`015`/`016`/`017` remain pending;
+  no new user-facing capability (UI coverage disposition: intentionally
+  internal documentation/fixture work).
+
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:

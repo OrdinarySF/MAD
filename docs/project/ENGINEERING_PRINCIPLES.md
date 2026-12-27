@@ -44,6 +44,12 @@ summary and policy differ.
     hot loops. Record material findings and decisions in the registers; keep `TASKS.md`
     as the approved queue and never edit `TODO.md`. Update `STATUS.md` and `ROADMAP.md`
     as part of substantial PRs so the next person can resume from the repository alone.
+11. **Diagnostics never gate state transitions.** Optional diagnostic output must never
+    determine whether a required internal state transition occurs. Record required state
+    changes unconditionally; write diagnostics only when the caller supplied an output
+    slot. The PR #143 correction to `MADStreamingSHA256` (`db20b959d`) is the historical
+    example: terminal stream failures were previously recorded only inside
+    `if (error != NULL)`, so `error:NULL` callers skipped the sticky failure state.
 
 ## Report Integrity
 

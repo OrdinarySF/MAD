@@ -1,0 +1,2 @@
+# The receipt v3 schema is referenced by fixed SHA-256 in conformance fixtures.
+MAD_RECEIPT_V3_SCHEMA.json -text

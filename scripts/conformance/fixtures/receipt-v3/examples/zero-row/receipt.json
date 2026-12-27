@@ -1,0 +1,63 @@
+{
+  "columnMapFile": "0f0a9f6a-6fa4-43b7-b4aa-19836c05ceb8.mdcache",
+  "columns": [
+    {
+      "encoding": "number",
+      "key": "\"ledger0\".\"entry_id\"",
+      "type": "MADDataTypeInteger"
+    },
+    {
+      "encoding": "decimal-string",
+      "key": "\"ledger0\".\"amount\"",
+      "scale": 2,
+      "type": "MADDataTypeDecimal"
+    }
+  ],
+  "documentRevisionSha256": "0578dfd60cc99249843d78a3eae22a073acd92b51a5fc0d832bdabceb8e4c792",
+  "execution": {
+    "executedAt": "2026-12-27T00:03:00Z",
+    "id": "57799b91-e94d-49b4-8a0d-8a1a01578bf1"
+  },
+  "executionContext": {
+    "binding": "63c3be48d3a9f7f2f5ace62b4b5e103e2f929e686cfe28c9d9af1906a8a1c3fc",
+    "keyId": "ea59280045f348df6e3517519540dba44f82aeda27dfbf363c1c0e03252cafdb",
+    "scheme": "MAD-EXECUTION-CONTEXT-V1",
+    "scope": "user-local"
+  },
+  "executionDefinition": {
+    "digest": "ef9c226d4921e413a3d0a8616567ab204090b97573c4120539a05244e1f9fb64",
+    "scheme": "MAD-EXECUTION-DEFINITION-V1"
+  },
+  "generation": "0f0a9f6a-6fa4-43b7-b4aa-19836c05ceb8",
+  "integrity": {
+    "columnMapBytes": 854,
+    "columnMapSha256": "0c33454e63eeb391541a069be5a6ca1508aedd75e27dc2a523bdb89d48435aeb",
+    "rowFileBytes": 16384,
+    "rowFileSha256": "b0273d27b2b33435095376fb3a7f46903867960fa2f64088b0a203c38b9f783c"
+  },
+  "integrityAlgorithm": "sha-256",
+  "metadataSha256": "0257c9ecc24495836825ab6dfd3f5bedbbcae1357134cfe8ccc95f68377b5d52",
+  "nodes": {},
+  "publication": {
+    "state": "committed"
+  },
+  "publicationId": "f1df419b-cb1d-4a63-9724-440984abce81",
+  "publishedAt": "2026-12-27T00:08:00Z",
+  "queryIdentifier": "0",
+  "requiredCapabilities": [
+    "content-integrity-sha-256",
+    "execution-context-binding-v1",
+    "execution-definition-digest-v1",
+    "publication-associations-v1",
+    "receipt-metadata-sha-256",
+    "row-storage-mad-sqlite-result-v1"
+  ],
+  "rowCount": 0,
+  "rowFile": "0f0a9f6a-6fa4-43b7-b4aa-19836c05ceb8.maddb",
+  "rowStorage": {
+    "format": "mad-sqlite-result",
+    "version": 1
+  },
+  "sources": [],
+  "version": 3
+}

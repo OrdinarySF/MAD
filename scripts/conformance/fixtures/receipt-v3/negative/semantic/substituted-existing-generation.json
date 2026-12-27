@@ -1,0 +1,116 @@
+{
+  "columnMapFile": "d9eefa7b-0c3f-40a9-bd26-56523b98a2a4.mdcache",
+  "columns": [
+    {
+      "encoding": "number",
+      "key": "\"root0\".\"order_id\"",
+      "type": "MADDataTypeInteger"
+    },
+    {
+      "encoding": "decimal-string",
+      "key": "\"root0\".\"total\"",
+      "scale": 2,
+      "type": "MADDataTypeDecimal"
+    }
+  ],
+  "documentRevisionSha256": "faa1a1315ded77aa704788233d02c25f0fd084ed0983bc4b8882033c99cdd9b9",
+  "execution": {
+    "executedAt": "2026-12-27T00:02:00Z",
+    "id": "208b5918-9900-4917-9bed-0af74635f368"
+  },
+  "executionContext": {
+    "binding": "443e66b5a1bf512e7bb6006a462ced6cfdf99570804039d11694ace5ae3cc31f",
+    "keyId": "d3621d217a8b16dcb18b39c790b66efae98041052ce4ebf9e39bdb7a26983344",
+    "scheme": "MAD-EXECUTION-CONTEXT-V1",
+    "scope": "user-local"
+  },
+  "executionDefinition": {
+    "digest": "cfe5750ef01114caa63fdd2c8199d8792999cc0decfdf295249c9e2a7b1d7a1a",
+    "scheme": "MAD-EXECUTION-DEFINITION-V1"
+  },
+  "generation": "d9eefa7b-0c3f-40a9-bd26-56523b98a2a4",
+  "integrity": {
+    "columnMapBytes": 853,
+    "columnMapSha256": "e350e8369aec514c1a7056b0b44e2de78988c847c6398839a13c60430a142896",
+    "rowFileBytes": 16384,
+    "rowFileSha256": "160a4ea6b550790d013bbe9dd8a36a23a71684c9d01be44ae19891a9b7504f93"
+  },
+  "integrityAlgorithm": "sha-256",
+  "metadataSha256": "0e69eb0cfc369277c0ec210ee90b7663cca97a66164a7b11d80c83401e654083",
+  "nodes": {
+    "12": {
+      "columnMapFile": "f069027c-b600-434c-a6ab-191cf66934fe.mdcache",
+      "columns": [
+        {
+          "encoding": "number",
+          "key": "\"node0\".\"id\"",
+          "type": "MADDataTypeInteger"
+        },
+        {
+          "encoding": "decimal-string",
+          "key": "\"node0\".\"amount\"",
+          "scale": 2,
+          "type": "MADDataTypeDecimal"
+        }
+      ],
+      "generation": "f069027c-b600-434c-a6ab-191cf66934fe",
+      "integrity": {
+        "columnMapBytes": 1022,
+        "columnMapSha256": "9cfa066a606799dfd46407a7e4f5550b5f407bcca09d8178325d9ccd6dc04cac",
+        "rowFileBytes": 16384,
+        "rowFileSha256": "cf6673f753443683d78df285af0e08423929067f8ef33d027ad5b2eb01d384fa"
+      },
+      "queryIdentifier": "12",
+      "rowCount": 12,
+      "rowFile": "f069027c-b600-434c-a6ab-191cf66934fe.maddb"
+    },
+    "13": {
+      "columnMapFile": "00b7352f-df8a-4b61-9644-f22ee9d2bcbc.mdcache",
+      "columns": [
+        {
+          "encoding": "number",
+          "key": "\"node0\".\"id\"",
+          "type": "MADDataTypeInteger"
+        },
+        {
+          "encoding": "decimal-string",
+          "key": "\"node0\".\"amount\"",
+          "scale": 2,
+          "type": "MADDataTypeDecimal"
+        }
+      ],
+      "generation": "00b7352f-df8a-4b61-9644-f22ee9d2bcbc",
+      "integrity": {
+        "columnMapBytes": 848,
+        "columnMapSha256": "cf4ea77d649cfa82972ffb1b2286810409bd464e8187e79caec18985227ab1b4",
+        "rowFileBytes": 16384,
+        "rowFileSha256": "8ae9af395e5afcd96a4b75b54a5cbed75ebd7778f7826a04ce8805b9190f3a96"
+      },
+      "queryIdentifier": "13",
+      "rowCount": 3,
+      "rowFile": "00b7352f-df8a-4b61-9644-f22ee9d2bcbc.maddb"
+    }
+  },
+  "publication": {
+    "state": "committed"
+  },
+  "publicationId": "7e51ff5a-609c-43e8-a2fa-4c2bb55d0eaa",
+  "publishedAt": "2026-12-27T00:07:00Z",
+  "queryIdentifier": "0",
+  "requiredCapabilities": [
+    "content-integrity-sha-256",
+    "execution-context-binding-v1",
+    "execution-definition-digest-v1",
+    "publication-associations-v1",
+    "receipt-metadata-sha-256",
+    "row-storage-mad-sqlite-result-v1"
+  ],
+  "rowCount": 6,
+  "rowFile": "d9eefa7b-0c3f-40a9-bd26-56523b98a2a4.maddb",
+  "rowStorage": {
+    "format": "mad-sqlite-result",
+    "version": 1
+  },
+  "sources": [],
+  "version": 3
+}
