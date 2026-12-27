@@ -383,6 +383,195 @@ static void MADRTAssertNoPartialSuccess(MADReceiptV3ValidationResult *result, NS
 	}
 }
 
+
+static BOOL MADRTStringContainsSubstring(NSString *text, NSString *needle) {
+	return text != nil && needle != nil && [text rangeOfString:needle].location != NSNotFound;
+}
+
+static void MADRTAssertNoSentinelInResult(NSString *sentinel, MADReceiptV3ValidationResult *result,
+										  NSString *label) {
+	if (result == nil || sentinel == nil) return;
+	NSArray<NSString *> *texts = @[
+		[result description] ?: @"",
+		result.reasonToken ?: @"",
+		result.failureCategoryToken ?: @"",
+		result.verificationStateToken ?: @"",
+		[result.warnings description] ?: @"",
+	];
+	for (NSString *text in texts) {
+		MAD_PASS(!MADRTStringContainsSubstring(text, sentinel),
+				 "%s: sentinel absent from validation result representation", MADRTCString(label));
+	}
+}
+
+static void MADRTAssertNoSentinelInDiagnostics(NSString *sentinel, NSError *error,
+		MADReceiptV3ValidationResult *result, NSString *label) {
+	MAD_PASS(error != nil, "%s: diagnostic error present", MADRTCString(label));
+	if (error != nil && sentinel != nil) {
+		NSMutableArray<NSString *> *texts = [NSMutableArray array];
+		[texts addObject:[error description] ?: @""];
+		[texts addObject:[error localizedDescription] ?: @""];
+		[texts addObject:[error.userInfo description] ?: @""];
+		for (id key in error.userInfo) {
+			[texts addObject:[key description] ?: @""];
+			[texts addObject:[error.userInfo[key] description] ?: @""];
+		}
+		for (NSString *text in texts) {
+			MAD_PASS(!MADRTStringContainsSubstring(text, sentinel),
+					 "%s: sentinel absent from every NSError representation", MADRTCString(label));
+		}
+	}
+	MADRTAssertNoSentinelInResult(sentinel, result, label);
+}
+
+static void MADRTExercisePrivacyCase(NSData *data, MADReceiptV3Expectations *expectations,
+									 NSString *sentinelName, NSString *sentinelValue,
+									 NSString *expectedReason, NSString *expectedCategoryToken,
+									 NSString *expectedPath, NSString *label) {
+	MAD_PASS(data != nil, "%s: mutation data constructed", MADRTCString(label));
+	if (data == nil) return;
+	NSError *parseError = nil;
+	MAD_PASS(MADReceiptV3ParseReceipt(data, &parseError) == nil, "%s: parse refused", MADRTCString(label));
+	MAD_PASS(parseError != nil, "%s: parse error present", MADRTCString(label));
+	MAD_PASS_EQUAL(parseError.userInfo[MADReceiptV3ReasonErrorKey], expectedReason, "%s: parse reason", MADRTCString(label));
+	MAD_PASS_EQUAL(parseError.userInfo[MADReceiptV3FailureCategoryErrorKey], expectedCategoryToken,
+				   "%s: parse category", MADRTCString(label));
+	MAD_PASS_EQUAL(parseError.userInfo[MADReceiptV3FieldPathErrorKey], expectedPath,
+				   "%s: parse safe field path", MADRTCString(label));
+	if (sentinelName != nil) MADRTAssertNoSentinelInDiagnostics(sentinelName, parseError, nil, label);
+	if (sentinelValue != nil) MADRTAssertNoSentinelInDiagnostics(sentinelValue, parseError, nil, label);
+	MAD_PASS(MADReceiptV3ParseReceipt(data, NULL) == nil, "%s: parse refused with error:NULL", MADRTCString(label));
+
+	MADReceiptV3ValidationResult *result = nil;
+	NSError *validationError = nil;
+	BOOL ok = MADReceiptV3ValidateReceipt(data, expectations, &result, &validationError);
+	MAD_PASS(!ok, "%s: validation refused", MADRTCString(label));
+	MAD_PASS(result != nil && result.receipt == nil && !result.metadataValidated,
+			 "%s: refused validation exposes no successful receipt", MADRTCString(label));
+	MAD_PASS(result != nil && result.checkedFacts == MADReceiptV3CheckedFactsNone,
+			 "%s: parse-time failure establishes no checked facts", MADRTCString(label));
+	if (result != nil) {
+		MAD_PASS_EQUAL(result.reasonToken, expectedReason, "%s: validation result reason", MADRTCString(label));
+		MAD_PASS_EQUAL(result.failureCategoryToken, expectedCategoryToken,
+					   "%s: validation result category", MADRTCString(label));
+	}
+	MAD_PASS(validationError != nil, "%s: validation error present", MADRTCString(label));
+	if (validationError != nil) {
+		MAD_PASS_EQUAL(validationError.userInfo[MADReceiptV3ReasonErrorKey], expectedReason,
+					   "%s: validation error reason", MADRTCString(label));
+		MAD_PASS_EQUAL(validationError.userInfo[MADReceiptV3FailureCategoryErrorKey], expectedCategoryToken,
+					   "%s: validation error category", MADRTCString(label));
+		MAD_PASS_EQUAL(validationError.userInfo[MADReceiptV3FieldPathErrorKey], expectedPath,
+					   "%s: validation error safe field path", MADRTCString(label));
+	}
+	if (sentinelName != nil) MADRTAssertNoSentinelInDiagnostics(sentinelName, validationError, result, label);
+	if (sentinelValue != nil) MADRTAssertNoSentinelInDiagnostics(sentinelValue, validationError, result, label);
+
+	MADReceiptV3ValidationResult *nullErrorResult = nil;
+	MAD_PASS(!MADReceiptV3ValidateReceipt(data, expectations, &nullErrorResult, NULL),
+			 "%s: validation refused with error:NULL", MADRTCString(label));
+	MAD_PASS(nullErrorResult != nil && nullErrorResult.receipt == nil && !nullErrorResult.metadataValidated,
+			 "%s: error:NULL failure exposes no successful receipt", MADRTCString(label));
+	if (nullErrorResult != nil) {
+		MAD_PASS_EQUAL(nullErrorResult.reasonToken, expectedReason, "%s: error:NULL result reason", MADRTCString(label));
+		MAD_PASS_EQUAL(nullErrorResult.failureCategoryToken, expectedCategoryToken,
+					   "%s: error:NULL result category", MADRTCString(label));
+		MAD_PASS(nullErrorResult.checkedFacts == MADReceiptV3CheckedFactsNone,
+				 "%s: error:NULL parse-time failure establishes no checked facts", MADRTCString(label));
+	}
+	if (sentinelName != nil) MADRTAssertNoSentinelInResult(sentinelName, nullErrorResult, label);
+	if (sentinelValue != nil) MADRTAssertNoSentinelInResult(sentinelValue, nullErrorResult, label);
+	MAD_PASS(!MADReceiptV3ValidateReceipt(data, expectations, NULL, NULL),
+			 "%s: validation refused with NULL result and error", MADRTCString(label));
+}
+
+static void MADRTAssertCheckedFactsExact(MADReceiptV3ValidationResult *result,
+										 MADReceiptV3CheckedFacts expected,
+										 NSString *label) {
+	MAD_PASS(result != nil, "%s: validation result present", MADRTCString(label));
+	if (result == nil) return;
+	MAD_PASS(result.checkedFacts == expected,
+			 "%s: exact checkedFacts (got %lu, expected %lu)", MADRTCString(label),
+			 (unsigned long)result.checkedFacts, (unsigned long)expected);
+}
+
+static void MADRTExpectValidationFailure(NSData *data, MADReceiptV3Expectations *expectations,
+										 MADReceiptV3CheckedFacts expectedFacts,
+										 NSString *expectedCategoryToken, NSString *expectedReason,
+										 NSString *label) {
+	MADReceiptV3ValidationResult *result = nil;
+	NSError *error = nil;
+	MAD_PASS(!MADReceiptV3ValidateReceipt(data, expectations, &result, &error), "%s: refused", MADRTCString(label));
+	MAD_PASS(result != nil, "%s: result present", MADRTCString(label));
+	if (result != nil) {
+		MAD_PASS(result.receipt == nil && !result.metadataValidated,
+				 "%s: failed result exposes no receipt or metadataValidated", MADRTCString(label));
+		MAD_PASS(result.failureCategoryToken == expectedCategoryToken ||
+				 (result.failureCategoryToken != nil && expectedCategoryToken != nil &&
+				  [result.failureCategoryToken isEqualToString:expectedCategoryToken]),
+				 "%s: category token", MADRTCString(label));
+		MAD_PASS(result.reasonToken != nil && [result.reasonToken isEqualToString:expectedReason],
+				 "%s: reason token", MADRTCString(label));
+		MAD_PASS(result.warnings.count == 0, "%s: no warnings on failure", MADRTCString(label));
+		MADRTAssertCheckedFactsExact(result, expectedFacts, label);
+	}
+	MAD_PASS(error != nil, "%s: error supplied", MADRTCString(label));
+	if (error != nil) {
+		MAD_PASS_EQUAL(error.userInfo[MADReceiptV3ReasonErrorKey], expectedReason, "%s: error reason", MADRTCString(label));
+		if (expectedCategoryToken != nil) {
+			MAD_PASS_EQUAL(error.userInfo[MADReceiptV3FailureCategoryErrorKey], expectedCategoryToken,
+						   "%s: error category", MADRTCString(label));
+		} else {
+			MAD_PASS(error.userInfo[MADReceiptV3FailureCategoryErrorKey] == nil,
+					 "%s: evidence error has no failure category", MADRTCString(label));
+		}
+	}
+	MADReceiptV3ValidationResult *nullErrorResult = nil;
+	MAD_PASS(!MADReceiptV3ValidateReceipt(data, expectations, &nullErrorResult, NULL),
+			 "%s: refused with error:NULL", MADRTCString(label));
+	MAD_PASS(nullErrorResult != nil && nullErrorResult.receipt == nil && !nullErrorResult.metadataValidated,
+			 "%s: error:NULL failed result exposes no receipt", MADRTCString(label));
+	if (nullErrorResult != nil) {
+		MAD_PASS_EQUAL(nullErrorResult.reasonToken, expectedReason, "%s: error:NULL reason", MADRTCString(label));
+		MAD_PASS(nullErrorResult.failureCategoryToken == expectedCategoryToken ||
+				 (nullErrorResult.failureCategoryToken != nil && expectedCategoryToken != nil &&
+				  [nullErrorResult.failureCategoryToken isEqualToString:expectedCategoryToken]),
+				 "%s: error:NULL category", MADRTCString(label));
+		MADRTAssertCheckedFactsExact(nullErrorResult, expectedFacts, label);
+	}
+	MAD_PASS(!MADReceiptV3ValidateReceipt(data, expectations, NULL, NULL),
+			 "%s: refused with NULL result and error", MADRTCString(label));
+}
+
+static void MADRTExpectValidationSuccess(NSData *data, MADReceiptV3Expectations *expectations,
+										 MADReceiptV3CheckedFacts expectedFacts,
+										 NSString *expectedWarning, NSString *label) {
+	MADReceiptV3ValidationResult *result = nil;
+	NSError *error = nil;
+	MAD_PASS(MADReceiptV3ValidateReceipt(data, expectations, &result, &error), "%s: validated", MADRTCString(label));
+	MAD_PASS(result != nil && result.receipt != nil && result.metadataValidated,
+			 "%s: successful result carries receipt", MADRTCString(label));
+	MAD_PASS(error == nil, "%s: no error on success", MADRTCString(label));
+	if (result != nil) {
+		MAD_PASS_EQUAL(result.failureCategoryToken, nil, "%s: no failure category", MADRTCString(label));
+		MAD_PASS_EQUAL(result.reasonToken, nil, "%s: no failure reason", MADRTCString(label));
+		if (expectedWarning != nil) {
+			MAD_PASS(MADRTContainsWarning(result.warnings, expectedWarning), "%s: expected warning present", MADRTCString(label));
+		} else {
+			MAD_PASS(result.warnings.count == 0, "%s: no warnings", MADRTCString(label));
+		}
+		MADRTAssertCheckedFactsExact(result, expectedFacts, label);
+	}
+	MADReceiptV3ValidationResult *nullErrorResult = nil;
+	MAD_PASS(MADReceiptV3ValidateReceipt(data, expectations, &nullErrorResult, NULL),
+			 "%s: validated with error:NULL", MADRTCString(label));
+	MAD_PASS(nullErrorResult != nil && nullErrorResult.receipt != nil && nullErrorResult.metadataValidated,
+			 "%s: error:NULL success result", MADRTCString(label));
+	if (nullErrorResult != nil) {
+		MADRTAssertCheckedFactsExact(nullErrorResult, expectedFacts, label);
+	}
+}
+
 #pragma mark - Token vocabulary
 
 static void testTokenVocabularyAndErrorDomain(void) {
@@ -1536,6 +1725,342 @@ static void testEvidenceAvailabilityAndCheckedFacts(void) {
 	MAD_PASS(MADRTContainsWarning(result.warnings, @"stale_auxiliary_stable_map"), "stale auxiliary warning token");
 }
 
+
+#pragma mark - Checked-fact policy on success and failure
+
+static void testCheckedFactPolicyOnSuccessAndFailure(void) {
+	NSDictionary *manifest = MADRTDictionaryValue(MADRTFixtureJSON(@"cases.json"));
+	NSDictionary *bundles = MADRTDictionaryValue(manifest[@"bundles"]);
+	NSDictionary *ordinaryFacts = MADRTDictionaryValue(bundles[@"ordinary"]);
+	NSData *ordinaryData = MADRTFixtureData(@"examples/ordinary/receipt.json");
+	MADReceiptV3Receipt *ordinaryReceipt = MADReceiptV3ParseReceipt(ordinaryData, NULL);
+	MAD_PASS(ordinaryReceipt != nil, "ordinary receipt parses");
+	MADReceiptV3Expectations *base = MADRTExpectationsFromFacts(ordinaryFacts, ordinaryReceipt.generation);
+	MAD_PASS(base != nil, "ordinary expectations built");
+	NSDictionary *ordinaryExpected = MADRTDictionaryValue(MADRTFixtureJSON(@"examples/ordinary/expected.json"));
+	NSData *payload = MADRTBase64(MADRTStringValue(MADRTDictionaryValue(ordinaryExpected[@"canonicalMetadataPayload"])[@"base64"]));
+	NSData *canonicalFile = MADRTBase64(MADRTStringValue(MADRTDictionaryValue(ordinaryExpected[@"canonicalReceiptFile"])[@"base64"]));
+	NSString *oldDigest = MADRTStringValue(ordinaryExpected[@"expectedMetadataSha256"]);
+	MAD_PASS(payload != nil && canonicalFile != nil && oldDigest != nil, "ordinary canonical fixtures available");
+
+	const MADReceiptV3CheckedFacts metadata = MADReceiptV3CheckedFactsMetadataIntegrity;
+	const MADReceiptV3CheckedFacts parameter = MADReceiptV3CheckedFactsParameterBinding;
+	const MADReceiptV3CheckedFacts definition = MADReceiptV3CheckedFactsExecutionDefinition;
+	const MADReceiptV3CheckedFacts binding = MADReceiptV3CheckedFactsExecutionContextBinding;
+	const MADReceiptV3CheckedFacts keyId = MADReceiptV3CheckedFactsExecutionContextKeyId;
+	const MADReceiptV3CheckedFacts sources = MADReceiptV3CheckedFactsSources;
+	const MADReceiptV3CheckedFacts nodePlan = MADReceiptV3CheckedFactsNodePlan;
+	const MADReceiptV3CheckedFacts mapAssociations = MADReceiptV3CheckedFactsMapAssociations;
+	const MADReceiptV3CheckedFacts mapContent = MADReceiptV3CheckedFactsMapContentIdentity;
+	const MADReceiptV3CheckedFacts auxiliary = MADReceiptV3CheckedFactsAuxiliaryStableMap;
+	const MADReceiptV3CheckedFacts documentRevision = MADReceiptV3CheckedFactsDocumentRevision;
+	const MADReceiptV3CheckedFacts completeOrdinaryFacts = metadata | parameter | definition | binding |
+		sources | nodePlan | mapAssociations | mapContent | auxiliary | documentRevision;
+
+	// Successful complete validation: exact set, including optional keyId when supplied.
+	MADRTExpectValidationSuccess(ordinaryData, base, completeOrdinaryFacts, nil,
+								 @"ordinary complete success (no keyId evidence)");
+	MADReceiptV3Expectations *matchingKeyId = MADRTMakeExpectations(
+		base.executionDefinitionDigest, ordinaryReceipt.executionContext.keyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+		base.auxiliaryStableMapMarker, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationSuccess(ordinaryData, matchingKeyId, completeOrdinaryFacts | keyId, nil,
+								 @"ordinary complete success with matching keyId");
+
+	// Metadata digest mismatch: parse fails before any fact is established.
+	NSData *staleDigest = MADRTReplaceStringOnce(canonicalFile, @"2026-12-27T00:05:00Z", @"2026-12-27T00:05:01Z");
+	MAD_PASS(staleDigest != nil, "stale digest mutation constructed");
+	MADRTExpectValidationFailure(staleDigest, base, MADReceiptV3CheckedFactsNone,
+								 @"inconsistent_metadata", @"metadata_digest_mismatch",
+								 @"metadata digest mismatch");
+
+	// Parameter mismatch: only metadata integrity has completed.
+	NSData *parameterizedData = MADRTFixtureData(@"examples/parameterized/receipt.json");
+	MADReceiptV3Receipt *parameterizedReceipt = MADReceiptV3ParseReceipt(parameterizedData, NULL);
+	MAD_PASS(parameterizedReceipt != nil, "parameterized receipt parses");
+	MADReceiptV3Expectations *parameterizedBase = MADRTExpectationsFromFacts(
+		MADRTDictionaryValue(bundles[@"parameterized"]), parameterizedReceipt.generation);
+	MADReceiptV3Expectations *parameterMismatch = MADRTMakeExpectations(
+		parameterizedBase.executionDefinitionDigest, parameterizedBase.executionContextKeyId,
+		parameterizedBase.executionContextBinding, parameterizedBase.expectedSources,
+		parameterizedBase.requiredNodeIdentifiers, parameterizedBase.parameterDeclared,
+		[NSString stringWithFormat:@"%064d", 5], parameterizedBase.parameterValueFingerprint,
+		parameterizedBase.mapObservations, parameterizedBase.auxiliaryStableMapMarker,
+		parameterizedBase.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(parameterizedData, parameterMismatch, metadata,
+								 @"inconsistent_metadata", @"parameter_mismatch",
+								 @"parameter declaration mismatch");
+
+	// Execution-definition mismatch: metadata + parameter completed, definition not.
+	MADReceiptV3Expectations *definitionMismatch = MADRTMakeExpectations(
+		[NSString stringWithFormat:@"%064d", 7], base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+		base.auxiliaryStableMapMarker, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, definitionMismatch, metadata | parameter,
+								 @"definition_incompatible", @"execution_definition_mismatch",
+								 @"execution definition mismatch");
+
+	// Context key mismatch: keyId bit is not established on mismatch.
+	MADReceiptV3Expectations *keyMismatch = MADRTMakeExpectations(
+		base.executionDefinitionDigest, [NSString stringWithFormat:@"%064d", 4],
+		base.executionContextBinding, base.expectedSources, base.requiredNodeIdentifiers,
+		base.parameterDeclared, base.parameterDeclarationDigest, base.parameterValueFingerprint,
+		base.mapObservations, base.auxiliaryStableMapMarker, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, keyMismatch, metadata | parameter | definition,
+								 @"context_incompatible", @"context_key_mismatch",
+								 @"context keyId mismatch");
+
+	// Context binding mismatch: matching keyId remains established; binding does not.
+	MADReceiptV3Expectations *bindingMismatch = MADRTMakeExpectations(
+		base.executionDefinitionDigest, ordinaryReceipt.executionContext.keyId,
+		[NSString stringWithFormat:@"%064d", 6], base.expectedSources, base.requiredNodeIdentifiers,
+		base.parameterDeclared, base.parameterDeclarationDigest, base.parameterValueFingerprint,
+		base.mapObservations, base.auxiliaryStableMapMarker, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, bindingMismatch, metadata | parameter | definition | keyId,
+								 @"context_incompatible", @"context_binding_mismatch",
+								 @"context binding mismatch");
+
+	// Source mismatch at a later source (second of two): collection bit is absent.
+	NSString *oldSource = @"{\"driver\":\"sqlite3\",\"identity\":{\"algorithm\":\"hmac-sha256\",\"digest\":\"5e3e367ce35c42db6f7c358ac5698ca3885eb43c9ce3b90d665d1d5b1fbfdac4\",\"keyId\":\"c9d5443161f6a9e5dbc8e646df8d0a1d26feef58da4b252fae889b7096ab2aca\",\"scheme\":\"MAD-SOURCE-IDENTITY-V1\"}}";
+	NSString *secondSource = @"{\"driver\":\"sqlite3\",\"identity\":{\"algorithm\":\"hmac-sha256\",\"digest\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"keyId\":\"c9d5443161f6a9e5dbc8e646df8d0a1d26feef58da4b252fae889b7096ab2aca\",\"scheme\":\"MAD-SOURCE-IDENTITY-V1\"}}";
+	NSString *twoSources = [NSString stringWithFormat:@"%@,%@", oldSource, secondSource];
+	NSData *multiSourceData = MADRTMutatedReceiptWithRecomputedDigest(payload, canonicalFile, oldDigest,
+																	 oldSource, twoSources);
+	MAD_PASS(multiSourceData != nil, "multi-source receipt mutation constructed");
+	MADReceiptV3Receipt *multiSourceReceipt = MADReceiptV3ParseReceipt(multiSourceData, NULL);
+	MAD_PASS(multiSourceReceipt != nil && multiSourceReceipt.sources.count == 2,
+			 "multi-source receipt parses with two sources");
+	if (multiSourceReceipt.sources.count == 2) {
+		MADReceiptV3Source *second = multiSourceReceipt.sources[1];
+		MADReceiptV3Source *wrongSecond = MADRTAutorelease([[MADReceiptV3Source alloc]
+			initWithDriver:second.driver identityScheme:second.identityScheme
+		 identityAlgorithm:second.identityAlgorithm identityKeyId:second.identityKeyId
+			 identityDigest:[NSString stringWithFormat:@"%064d", 3]]);
+		NSArray *expectedSources = @[multiSourceReceipt.sources[0], wrongSecond];
+		MADReceiptV3Expectations *laterSourceMismatch = MADRTMakeExpectations(
+			base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+			expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+			base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+			base.auxiliaryStableMapMarker, base.currentDocumentRevisionSha256);
+		MADRTExpectValidationFailure(multiSourceData, laterSourceMismatch,
+									 metadata | parameter | definition | binding,
+									 @"inconsistent_metadata", @"source_identity_mismatch",
+									 @"later source identity mismatch");
+	}
+
+	// Missing and unexpected nodes: node-plan collection check is not established.
+	NSData *composedData = MADRTFixtureData(@"examples/composed/receipt.json");
+	MADReceiptV3Receipt *composedReceipt = MADReceiptV3ParseReceipt(composedData, NULL);
+	MAD_PASS(composedReceipt != nil, "composed receipt parses");
+	MADReceiptV3Expectations *composedBase = MADRTExpectationsFromFacts(
+		MADRTDictionaryValue(bundles[@"composed"]), composedReceipt.generation);
+	const MADReceiptV3CheckedFacts composedPlanPrerequisites = metadata | parameter | definition |
+		binding | sources;
+	MADReceiptV3Expectations *missingNode = MADRTMakeExpectations(
+		composedBase.executionDefinitionDigest, composedBase.executionContextKeyId, composedBase.executionContextBinding,
+		composedBase.expectedSources, @[@"12", @"13", @"14"], composedBase.parameterDeclared,
+		composedBase.parameterDeclarationDigest, composedBase.parameterValueFingerprint,
+		composedBase.mapObservations, composedBase.auxiliaryStableMapMarker, composedBase.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(composedData, missingNode, composedPlanPrerequisites,
+								 @"incomplete_publication", @"missing_required_nodes",
+								 @"missing required node plan entry");
+	MADReceiptV3Expectations *unexpectedNode = MADRTMakeExpectations(
+		composedBase.executionDefinitionDigest, composedBase.executionContextKeyId, composedBase.executionContextBinding,
+		composedBase.expectedSources, @[@"12"], composedBase.parameterDeclared,
+		composedBase.parameterDeclarationDigest, composedBase.parameterValueFingerprint,
+		composedBase.mapObservations, composedBase.auxiliaryStableMapMarker, composedBase.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(composedData, unexpectedNode, composedPlanPrerequisites,
+								 @"inconsistent_metadata", @"unexpected_nodes",
+								 @"unexpected node present");
+
+	// Retained-map marker mismatch at a later entry: associations bit stays absent.
+	MADReceiptV3ResultEntry *node13 = composedReceipt.nodeEntries[@"13"];
+	MADReceiptV3MapObservation *obs13 = composedBase.mapObservations[node13.generation];
+	MAD_PASS(node13 != nil && obs13 != nil && obs13.marker != nil, "composed later-entry observation available");
+	if (node13 != nil && obs13 != nil && obs13.marker != nil) {
+		MADReceiptV3MapMarker *marker13 = obs13.marker;
+		MADReceiptV3MapMarker *badMarker = MADRTAutorelease([[MADReceiptV3MapMarker alloc]
+			initWithSchema:MADReceiptV3MapMarkerSchemaName publicationId:marker13.publicationId
+			entryGeneration:node13.generation queryIdentifier:@"99" receiptVersion:3]);
+		MADReceiptV3MapObservation *badAssoc = MADRTAutorelease([[MADReceiptV3MapObservation alloc]
+			initWithMarkerState:MADReceiptV3MapMarkerStatePresent marker:badMarker
+			observedColumnMapSha256:obs13.observedColumnMapSha256 observedColumnMapBytes:obs13.observedColumnMapBytes]);
+		NSMutableDictionary *observations = [composedBase.mapObservations mutableCopy];
+		observations[node13.generation] = badAssoc;
+		MADReceiptV3Expectations *badAssocExp = MADRTMakeExpectations(
+			composedBase.executionDefinitionDigest, composedBase.executionContextKeyId, composedBase.executionContextBinding,
+			composedBase.expectedSources, composedBase.requiredNodeIdentifiers, composedBase.parameterDeclared,
+			composedBase.parameterDeclarationDigest, composedBase.parameterValueFingerprint,
+			[observations copy], composedBase.auxiliaryStableMapMarker, composedBase.currentDocumentRevisionSha256);
+		MADRTExpectValidationFailure(composedData, badAssocExp, composedPlanPrerequisites | nodePlan,
+									 @"inconsistent_metadata", @"map_marker_query_identifier_mismatch",
+									 @"later retained-map marker mismatch");
+		// Later map content identity mismatch: associations remain established, identity does not.
+		MADReceiptV3MapObservation *badContent = MADRTAutorelease([[MADReceiptV3MapObservation alloc]
+			initWithMarkerState:MADReceiptV3MapMarkerStatePresent marker:marker13
+			observedColumnMapSha256:[NSString stringWithFormat:@"%064d", 0]
+			observedColumnMapBytes:obs13.observedColumnMapBytes]);
+		NSMutableDictionary *contentObservations = [composedBase.mapObservations mutableCopy];
+		contentObservations[node13.generation] = badContent;
+		MADReceiptV3Expectations *badContentExp = MADRTMakeExpectations(
+			composedBase.executionDefinitionDigest, composedBase.executionContextKeyId, composedBase.executionContextBinding,
+			composedBase.expectedSources, composedBase.requiredNodeIdentifiers, composedBase.parameterDeclared,
+			composedBase.parameterDeclarationDigest, composedBase.parameterValueFingerprint,
+			[contentObservations copy], composedBase.auxiliaryStableMapMarker, composedBase.currentDocumentRevisionSha256);
+		MADRTExpectValidationFailure(composedData, badContentExp,
+									 composedPlanPrerequisites | nodePlan | mapAssociations,
+									 @"inconsistent_metadata", @"map_content_identity_mismatch",
+									 @"later map content identity mismatch");
+	}
+
+	// Map digest and length mismatch on the root entry: associations established, identity not.
+	MADReceiptV3MapObservation *rootObs = base.mapObservations[ordinaryReceipt.generation];
+	MAD_PASS(rootObs != nil && rootObs.marker != nil, "ordinary root observation available");
+	if (rootObs != nil && rootObs.marker != nil) {
+		MADReceiptV3MapObservation *wrongSha = MADRTAutorelease([[MADReceiptV3MapObservation alloc]
+			initWithMarkerState:MADReceiptV3MapMarkerStatePresent marker:rootObs.marker
+			observedColumnMapSha256:[NSString stringWithFormat:@"%064d", 0]
+			observedColumnMapBytes:rootObs.observedColumnMapBytes]);
+		MADReceiptV3Expectations *wrongShaExp = MADRTMakeExpectations(
+			base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+			base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+			base.parameterDeclarationDigest, base.parameterValueFingerprint,
+			@{ordinaryReceipt.generation: wrongSha}, base.auxiliaryStableMapMarker,
+			base.currentDocumentRevisionSha256);
+		MADRTExpectValidationFailure(ordinaryData, wrongShaExp,
+									 metadata | parameter | definition | binding | sources | nodePlan | mapAssociations,
+									 @"inconsistent_metadata", @"map_content_identity_mismatch",
+									 @"root map digest mismatch");
+		MADReceiptV3MapObservation *wrongBytes = MADRTAutorelease([[MADReceiptV3MapObservation alloc]
+			initWithMarkerState:MADReceiptV3MapMarkerStatePresent marker:rootObs.marker
+			observedColumnMapSha256:rootObs.observedColumnMapSha256
+			observedColumnMapBytes:[NSNumber numberWithUnsignedLongLong:
+				[rootObs.observedColumnMapBytes unsignedLongLongValue] + 1]]);
+		MADReceiptV3Expectations *wrongBytesExp = MADRTMakeExpectations(
+			base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+			base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+			base.parameterDeclarationDigest, base.parameterValueFingerprint,
+			@{ordinaryReceipt.generation: wrongBytes}, base.auxiliaryStableMapMarker,
+			base.currentDocumentRevisionSha256);
+		MADRTExpectValidationFailure(ordinaryData, wrongBytesExp,
+									 metadata | parameter | definition | binding | sources | nodePlan | mapAssociations,
+									 @"inconsistent_metadata", @"map_content_identity_mismatch",
+									 @"root map length mismatch");
+	}
+
+	// Missing evidence: only previously completed facts remain visible.
+	MADReceiptV3Expectations *noDefinition = MADRTMakeExpectations(
+		nil, base.executionContextKeyId, base.executionContextBinding, base.expectedSources,
+		base.requiredNodeIdentifiers, base.parameterDeclared, base.parameterDeclarationDigest,
+		base.parameterValueFingerprint, base.mapObservations, base.auxiliaryStableMapMarker,
+		base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, noDefinition, metadata, nil,
+								 @"execution_definition_evidence_unavailable",
+								 @"missing execution definition evidence");
+	MADReceiptV3Expectations *noBinding = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, nil, base.expectedSources,
+		base.requiredNodeIdentifiers, base.parameterDeclared, base.parameterDeclarationDigest,
+		base.parameterValueFingerprint, base.mapObservations, base.auxiliaryStableMapMarker,
+		base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, noBinding, metadata, nil,
+								 @"execution_context_binding_evidence_unavailable",
+								 @"missing execution context binding evidence");
+	MADReceiptV3Expectations *noMapObservations = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, nil,
+		base.auxiliaryStableMapMarker, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, noMapObservations,
+								 metadata | parameter | definition | binding | sources | nodePlan, nil,
+								 @"map_observations_evidence_unavailable",
+								 @"missing map observations evidence");
+	NSMutableDictionary *missingObservation = [composedBase.mapObservations mutableCopy];
+	MADReceiptV3ResultEntry *node13Entry = composedReceipt.nodeEntries[@"13"];
+	if (node13Entry != nil) [missingObservation removeObjectForKey:node13Entry.generation];
+	MADReceiptV3Expectations *missingObservationExp = MADRTMakeExpectations(
+		composedBase.executionDefinitionDigest, composedBase.executionContextKeyId, composedBase.executionContextBinding,
+		composedBase.expectedSources, composedBase.requiredNodeIdentifiers, composedBase.parameterDeclared,
+		composedBase.parameterDeclarationDigest, composedBase.parameterValueFingerprint,
+		[missingObservation copy], composedBase.auxiliaryStableMapMarker,
+		composedBase.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(composedData, missingObservationExp, composedPlanPrerequisites | nodePlan, nil,
+								 @"map_observation_missing", @"missing later map observation");
+
+	// Partially supplied map content evidence: success without MapContentIdentity.
+	MADReceiptV3MapObservation *markerOnly = MADRTAutorelease([[MADReceiptV3MapObservation alloc]
+		initWithMarkerState:MADReceiptV3MapMarkerStatePresent marker:rootObs.marker
+		observedColumnMapSha256:nil observedColumnMapBytes:nil]);
+	MADReceiptV3Expectations *markerOnlyExp = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint,
+		@{ordinaryReceipt.generation: markerOnly}, base.auxiliaryStableMapMarker,
+		base.currentDocumentRevisionSha256);
+	MADRTExpectValidationSuccess(ordinaryData, markerOnlyExp,
+								 metadata | parameter | definition | binding | sources | nodePlan |
+								 mapAssociations | auxiliary | documentRevision,
+								 nil, @"partial map content evidence");
+	NSMutableDictionary *partialMapObservations = [composedBase.mapObservations mutableCopy];
+	MADReceiptV3MapObservation *partialNodeObs = MADRTAutorelease([[MADReceiptV3MapObservation alloc]
+		initWithMarkerState:MADReceiptV3MapMarkerStatePresent marker:obs13.marker
+		observedColumnMapSha256:nil observedColumnMapBytes:nil]);
+	partialMapObservations[node13.generation] = partialNodeObs;
+	MADReceiptV3Expectations *partialComposedExp = MADRTMakeExpectations(
+		composedBase.executionDefinitionDigest, composedBase.executionContextKeyId, composedBase.executionContextBinding,
+		composedBase.expectedSources, composedBase.requiredNodeIdentifiers, composedBase.parameterDeclared,
+		composedBase.parameterDeclarationDigest, composedBase.parameterValueFingerprint,
+		[partialMapObservations copy], composedBase.auxiliaryStableMapMarker,
+		composedBase.currentDocumentRevisionSha256);
+	MADRTExpectValidationSuccess(composedData, partialComposedExp,
+								 composedPlanPrerequisites | nodePlan | mapAssociations |
+								 auxiliary | documentRevision,
+								 nil, @"partially supplied later map content evidence");
+
+	// Warning-only outcomes: bits remain set but do not prove exact equality.
+	MADReceiptV3Expectations *noRevision = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+		base.auxiliaryStableMapMarker, nil);
+	MADRTExpectValidationSuccess(ordinaryData, noRevision, completeOrdinaryFacts & ~documentRevision,
+								 nil, @"document revision evidence unavailable");
+	MADReceiptV3Expectations *differentRevision = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+		base.auxiliaryStableMapMarker, [NSString stringWithFormat:@"%064d", 8]);
+	MADRTExpectValidationSuccess(ordinaryData, differentRevision, completeOrdinaryFacts,
+								 @"presentation_only_revision_difference",
+								 @"presentation-only revision warning");
+	MADReceiptV3MapMarker *staleAuxiliary = MADRTAutorelease([[MADReceiptV3MapMarker alloc]
+		initWithSchema:MADReceiptV3MapMarkerSchemaName
+		publicationId:@"22222222-2222-4222-8222-222222222222"
+		entryGeneration:ordinaryReceipt.rootEntry.generation queryIdentifier:@"0" receiptVersion:3]);
+	MADReceiptV3Expectations *staleAuxiliaryExp = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+		staleAuxiliary, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationSuccess(ordinaryData, staleAuxiliaryExp, completeOrdinaryFacts,
+								 @"stale_auxiliary_stable_map", @"stale auxiliary map warning");
+	MADReceiptV3MapMarker *badAuxiliary = MADRTAutorelease([[MADReceiptV3MapMarker alloc]
+		initWithSchema:MADReceiptV3MapMarkerSchemaName
+		publicationId:ordinaryReceipt.publicationId
+		entryGeneration:@"11111111-1111-4111-8111-111111111111" queryIdentifier:@"0" receiptVersion:3]);
+	MADReceiptV3Expectations *badAuxiliaryExp = MADRTMakeExpectations(
+		base.executionDefinitionDigest, base.executionContextKeyId, base.executionContextBinding,
+		base.expectedSources, base.requiredNodeIdentifiers, base.parameterDeclared,
+		base.parameterDeclarationDigest, base.parameterValueFingerprint, base.mapObservations,
+		badAuxiliary, base.currentDocumentRevisionSha256);
+	MADRTExpectValidationFailure(ordinaryData, badAuxiliaryExp,
+								 metadata | parameter | definition | binding | sources | nodePlan |
+								 mapAssociations | mapContent,
+								 @"inconsistent_metadata", @"auxiliary_stable_map_marker_mismatch",
+								 @"mismatching current auxiliary map marker");
+}
+
 #pragma mark - Diagnostics privacy
 
 static void testDiagnosticsDoNotEchoSensitiveValues(void) {
@@ -1552,26 +2077,108 @@ static void testDiagnosticsDoNotEchoSensitiveValues(void) {
 		if (data == nil) continue;
 		NSError *parseError = nil;
 		MAD_PASS(MADReceiptV3ParseReceipt(data, &parseError) == nil, "privacy fixture refused: %s", MADRTCString(relative));
-		NSString *parseDescription = [parseError description] ?: @"";
-		NSString *parseMessage = [parseError localizedDescription] ?: @"";
 		MADReceiptV3Expectations *expectations = MADRTExpectationsFromFacts(ordinaryFacts,
 			MADRTReceiptRootGeneration(data));
 		MADReceiptV3ValidationResult *result = nil;
 		NSError *validationError = nil;
 		MAD_PASS(!MADReceiptV3ValidateReceipt(data, expectations, &result, &validationError),
 				 "privacy fixture validation refused: %s", MADRTCString(relative));
-		NSString *validationDescription = [validationError description] ?: @"";
-		NSString *validationMessage = [validationError localizedDescription] ?: @"";
-		NSString *resultReason = result.reasonToken ?: @"";
 		for (NSString *secret in forbidden) {
-			MAD_PASS([parseDescription rangeOfString:secret].location == NSNotFound &&
-					 [parseMessage rangeOfString:secret].location == NSNotFound &&
-					 [validationDescription rangeOfString:secret].location == NSNotFound &&
-					 [validationMessage rangeOfString:secret].location == NSNotFound &&
-					 [resultReason rangeOfString:secret].location == NSNotFound,
-					 "diagnostic does not echo sensitive value in %s", MADRTCString(relative));
+			MADRTAssertNoSentinelInDiagnostics(secret, parseError, nil,
+				([NSString stringWithFormat:@"%@ parse %@", relative, secret]));
+			MADRTAssertNoSentinelInDiagnostics(secret, validationError, result,
+				([NSString stringWithFormat:@"%@ validate %@", relative, secret]));
 		}
 	}
+}
+
+
+static void testDiagnosticPrivacyForDynamicMembersAndMalformedNodes(void) {
+	NSString *sentinelName = @"synthetic-private-member-/home/reviewer/ledger.db?account=analyst";
+	NSString *sentinelValue = @"synthetic-private-value-endpoint://ledger.internal.invalid/account/reviewer?token=NOT-A-REAL-SECRET";
+	NSData *ordinaryData = MADRTFixtureData(@"examples/ordinary/receipt.json");
+	MAD_PASS(ordinaryData != nil, "ordinary fixture available for dynamic diagnostic tests");
+	NSDictionary *manifest = MADRTDictionaryValue(MADRTFixtureJSON(@"cases.json"));
+	NSDictionary *ordinaryFacts = MADRTDictionaryValue(MADRTDictionaryValue(manifest[@"bundles"])[@"ordinary"]);
+	MADReceiptV3Expectations *ordinaryExpectations = MADRTExpectationsFromFacts(ordinaryFacts,
+		MADRTReceiptRootGeneration(ordinaryData));
+	NSDictionary *ordinaryExpected = MADRTDictionaryValue(MADRTFixtureJSON(@"examples/ordinary/expected.json"));
+	NSData *canonicalFile = MADRTBase64(MADRTStringValue(MADRTDictionaryValue(ordinaryExpected[@"canonicalReceiptFile"])[@"base64"]));
+	MAD_PASS(canonicalFile != nil, "ordinary canonical file available for nested column diagnostic test");
+
+	// Unexpected root member: key and value are synthetic private-looking sentinels.
+	NSData *rootUnexpected = MADRTReplaceStringOnce(ordinaryData, @"  \"version\": 3\n}",
+		[NSString stringWithFormat:@"  \"%@\": \"%@\",\n  \"version\": 3\n}", sentinelName, sentinelValue]);
+	MADRTExercisePrivacyCase(rootUnexpected, ordinaryExpectations, sentinelName, sentinelValue,
+							 @"unexpected_field", @"malformed_receipt", @"$.<unexpected>",
+							 @"unexpected root member");
+
+	// Unexpected nested member in a named object.
+	NSData *publicationUnexpected = MADRTReplaceStringOnce(ordinaryData,
+		@"  \"publication\": {\n    \"state\": \"committed\"\n  }",
+		[NSString stringWithFormat:@"  \"publication\": {\n    \"state\": \"committed\",\n    \"%@\": \"%@\"\n  }",
+		 sentinelName, sentinelValue]);
+	MADRTExercisePrivacyCase(publicationUnexpected, ordinaryExpectations, sentinelName, sentinelValue,
+							 @"unexpected_field", @"malformed_receipt", @"$.publication.<unexpected>",
+							 @"unexpected nested publication member");
+
+	// Unexpected nested member in an array element preserves the safe positional path.
+	NSString *columnMutation = [NSString stringWithFormat:
+		@"{\"encoding\":\"number\",\"key\":\"\\\"ledger0\\\".\\\"entry_id\\\"\",\"type\":\"MADDataTypeInteger\",\"%@\":\"%@\"}",
+		sentinelName, sentinelValue];
+	NSData *columnUnexpected = MADRTReplaceStringOnce(canonicalFile,
+		@"{\"encoding\":\"number\",\"key\":\"\\\"ledger0\\\".\\\"entry_id\\\"\",\"type\":\"MADDataTypeInteger\"}",
+		columnMutation);
+	MADRTExercisePrivacyCase(columnUnexpected, ordinaryExpectations, sentinelName, sentinelValue,
+							 @"unexpected_field", @"malformed_receipt", @"$.columns[0].<unexpected>",
+							 @"unexpected nested column member");
+
+	// Malformed node identifier in a preliminary unsupported-feature check must not leak
+	// the dynamic node name; a syntactically valid node identifier remains useful.
+	NSString *malformedNodeTemplate = @"  \"nodes\": {\"%@\":{\"columns\":[{\"encoding\":\"number\",\"key\":\"%@\",\"type\":\"MADDataTypeSyntheticUnsupported\"}]}},";
+	NSData *malformedNodeData = MADRTReplaceStringOnce(ordinaryData, @"  \"nodes\": {},",
+		[NSString stringWithFormat:malformedNodeTemplate, sentinelName, sentinelValue]);
+	MADRTExercisePrivacyCase(malformedNodeData, ordinaryExpectations, sentinelName, sentinelValue,
+							 @"unsupported_column_type", @"unsupported_publication",
+							 @"$.nodes.<unexpected>.columns[0]",
+							 @"malformed node identifier with unsupported column type");
+	NSData *validNodeData = MADRTReplaceStringOnce(ordinaryData, @"  \"nodes\": {},",
+		[NSString stringWithFormat:malformedNodeTemplate, @"42", sentinelValue]);
+	MADRTExercisePrivacyCase(validNodeData, ordinaryExpectations, sentinelName, sentinelValue,
+							 @"unsupported_column_type", @"unsupported_publication",
+							 @"$.nodes.42.columns[0]",
+							 @"valid node identifier with unsupported column type keeps position");
+
+	// Known schema field: precise path is preserved and a sentinel value is not echoed.
+	NSData *versionValue = MADRTReplaceStringOnce(ordinaryData, @"  \"version\": 3\n}",
+		[NSString stringWithFormat:@"  \"version\": \"%@\"\n}", sentinelValue]);
+	MADRTExercisePrivacyCase(versionValue, ordinaryExpectations, sentinelName, sentinelValue,
+							 @"invalid_field_type", @"malformed_receipt", @"$.version",
+							 @"known field with sentinel value");
+
+	// Map-marker parsing has only fixed field names and must not echo unexpected keys/values.
+	NSDictionary *markerFields = @{
+		@"schema": MADReceiptV3MapMarkerSchemaName,
+		@"publicationId": @"198b4209-43d6-4df7-ae23-8785af19469d",
+		@"entryGeneration": @"f069027c-b600-434c-a6ab-191cf66934fe",
+		@"queryIdentifier": @"0",
+		@"receiptVersion": @3,
+	};
+	NSMutableDictionary *markerWithSentinel = [markerFields mutableCopy];
+	markerWithSentinel[sentinelName] = sentinelValue;
+	NSError *markerError = nil;
+	MAD_PASS([MADReceiptV3MapMarker markerWithDictionary:markerWithSentinel error:&markerError] == nil,
+			 "unexpected marker field with sentinel key refused");
+	MAD_PASS_EQUAL(markerError.userInfo[MADReceiptV3ReasonErrorKey], @"map_marker_unexpected_field",
+				   "unexpected marker field reason");
+	MAD_PASS_EQUAL(markerError.userInfo[MADReceiptV3FailureCategoryErrorKey], @"inconsistent_metadata",
+				   "unexpected marker field category");
+	MAD_PASS_EQUAL(markerError.userInfo[MADReceiptV3FieldPathErrorKey], @"madPublication",
+				   "unexpected marker field safe path");
+	MADRTAssertNoSentinelInDiagnostics(sentinelName, markerError, nil, @"map marker sentinel name");
+	MADRTAssertNoSentinelInDiagnostics(sentinelValue, markerError, nil, @"map marker sentinel value");
+	MAD_PASS([MADReceiptV3MapMarker markerWithDictionary:markerWithSentinel error:NULL] == nil,
+			 "unexpected marker field with error:NULL refused");
 }
 
 #pragma mark - Map marker parsing and observation contracts
@@ -2157,7 +2764,9 @@ MAD_TEST_MAIN("MADReceiptV3Tests",
 			  MAD_TEST(testSemanticMutationRecomputedDigests),
 			  MAD_TEST(testContextAndSourceClassificationDecisions),
 			  MAD_TEST(testEvidenceAvailabilityAndCheckedFacts),
+			  MAD_TEST(testCheckedFactPolicyOnSuccessAndFailure),
 			  MAD_TEST(testDiagnosticsDoNotEchoSensitiveValues),
+			  MAD_TEST(testDiagnosticPrivacyForDynamicMembersAndMalformedNodes),
 			  MAD_TEST(testMapMarkerParsingAndObservation),
 			  MAD_TEST(testMutableInputIsolation),
 			  MAD_TEST(testRepeatedAndConcurrentOperations),

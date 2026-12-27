@@ -161,6 +161,21 @@ static NSString *MADIndexPath(NSString *basePath, NSString *member, NSUInteger i
 	return [basePath stringByAppendingFormat:@".%@[%lu]", member, (unsigned long)index];
 }
 
+/// Placeholder used in diagnostics when a dynamic JSON member name is not a
+/// known schema member or has not passed syntax validation.  Dynamic names are
+/// never copied into field paths before their syntax suitability is known.
+static NSString * const MADUnexpectedMemberPlaceholder = @"<unexpected>";
+
+/// Builds a safe node diagnostic path: a syntactically validated canonical
+/// positive decimal node identifier may be included; anything else uses the
+/// generic placeholder so malformed or private-looking names are not echoed.
+static NSString *MADSafeDynamicNodePath(NSString *identifier) {
+	if (identifier != nil && MADReceiptV3IsCanonicalPositiveDecimal(identifier)) {
+		return MADMemberPath(@"$.nodes", identifier);
+	}
+	return MADMemberPath(@"$.nodes", MADUnexpectedMemberPlaceholder);
+}
+
 static BOOL MADIsJSONObject(id value) {
 	return [value isKindOfClass:[NSDictionary class]] || [value isKindOfClass:[MADReceiptV3JSONObject class]];
 }
@@ -192,8 +207,7 @@ static BOOL MADValidateExactKeys(id dictionary,
 								 NSError **error) {
 	for (NSString *key in MADJSONObjectKeys(dictionary)) {
 		if (![required containsObject:key] && !(optional != nil && [optional containsObject:key])) {
-			NSString *path = [basePath isEqualToString:@"$"] ? [@"$" stringByAppendingFormat:@".%@", key]
-				: MADMemberPath(basePath, key);
+			NSString *path = MADMemberPath(basePath, MADUnexpectedMemberPlaceholder);
 			return MADMalformedError(error, @"unexpected_field", path,
 				@"The receipt contains an unexpected field.");
 		}
@@ -474,7 +488,7 @@ static BOOL MADCheckEnvelopeUnsupported(id rootValue, NSError **error) {
 		for (NSString *key in MADJSONObjectKeys(nodes)) {
 			id entry = MADJSONObjectValue(nodes, key);
 			if (!MADIsJSONObject(entry)) continue;
-			NSString *basePath = [NSString stringWithFormat:@"$.nodes.%@", key];
+			NSString *basePath = MADSafeDynamicNodePath(key);
 			if (!MADScanColumnsForUnsupported(MADJSONObjectValue(entry, @"columns"), basePath, error)) return NO;
 		}
 	}
@@ -848,7 +862,7 @@ static MADReceiptV3Receipt *MADParseSchema(id root, NSError **error) {
 	NSMutableDictionary<NSString *, MADReceiptV3ResultEntry *> *nodeEntries =
 		[NSMutableDictionary dictionaryWithCapacity:sortedNodeKeys.count];
 	for (NSString *key in sortedNodeKeys) {
-		NSString *nodePath = [NSString stringWithFormat:@"$.nodes.%@", key];
+		NSString *nodePath = MADSafeDynamicNodePath(key);
 		id nodeValue = MADJSONObjectValue(nodeValues, key);
 		if (!MADIsJSONObject(nodeValue)) {
 			MADMalformedError(error, @"invalid_field_type", nodePath,
@@ -963,7 +977,7 @@ static BOOL MADValidateInternalSemantics(MADReceiptV3Receipt *receipt, NSError *
 	for (MADReceiptV3ResultEntry *entry in entries) {
 		BOOL isRoot = entry == receipt.rootEntry;
 		NSString *entryPath = isRoot ? @"$" :
-			[NSString stringWithFormat:@"$.nodes.%@", receipt.nodeQueryIdentifiers[nodeIndex++]];
+			MADSafeDynamicNodePath(receipt.nodeQueryIdentifiers[nodeIndex++]);
 		if ([seenGenerations containsObject:entry.generation]) {
 			return MADInconsistentError(error, @"duplicate_generation",
 				MADMemberPath(entryPath, @"generation"),
@@ -1307,31 +1321,30 @@ BOOL MADReceiptV3ValidateReceipt(NSData *data,
 	checked |= MADReceiptV3CheckedFactsParameterBinding;
 
 	// Execution definition compatibility.
-	checked |= MADReceiptV3CheckedFactsExecutionDefinition;
 	NSString *expectedDefinition = expectations.executionDefinitionDigest ?: @"";
 	if (![receipt.executionDefinitionDigest isEqualToString:expectedDefinition]) {
 		MAD_FAIL(MADReceiptV3FailureCategoryDefinitionIncompatible, @"execution_definition_mismatch",
 			@"$.executionDefinition.digest");
 	}
+	checked |= MADReceiptV3CheckedFactsExecutionDefinition;
 
 	// Execution context compatibility (coherent receipt vs current context).
 	if (expectations.executionContextKeyId != nil) {
-		checked |= MADReceiptV3CheckedFactsExecutionContextKeyId;
 		NSString *expectedKeyId = expectations.executionContextKeyId ?: @"";
 		if (![receipt.executionContext.keyId isEqualToString:expectedKeyId]) {
 			MAD_FAIL(MADReceiptV3FailureCategoryContextIncompatible, @"context_key_mismatch",
 				@"$.executionContext.keyId");
 		}
+		checked |= MADReceiptV3CheckedFactsExecutionContextKeyId;
 	}
-	checked |= MADReceiptV3CheckedFactsExecutionContextBinding;
 	NSString *expectedBinding = expectations.executionContextBinding ?: @"";
 	if (![receipt.executionContext.binding isEqualToString:expectedBinding]) {
 		MAD_FAIL(MADReceiptV3FailureCategoryContextIncompatible, @"context_binding_mismatch",
 			@"$.executionContext.binding");
 	}
+	checked |= MADReceiptV3CheckedFactsExecutionContextBinding;
 
 	// Declared sources and opaque identities.
-	checked |= MADReceiptV3CheckedFactsSources;
 	if (receipt.sources.count != expectations.expectedSources.count) {
 		MAD_FAIL(MADReceiptV3FailureCategoryInconsistentMetadata, @"source_count_mismatch", @"$.sources");
 	}
@@ -1351,24 +1364,25 @@ BOOL MADReceiptV3ValidateReceipt(NSData *data,
 				MADMemberPath(sourcePath, @"identity"));
 		}
 	}
+	checked |= MADReceiptV3CheckedFactsSources;
 
 	// Node plan completeness against the supplied execution plan.
-	checked |= MADReceiptV3CheckedFactsNodePlan;
 	NSArray<NSString *> *requiredNodeIdentifiers = expectations.requiredNodeIdentifiers ?: @[];
 	NSSet<NSString *> *requiredNodes = [NSSet setWithArray:requiredNodeIdentifiers];
 	NSSet<NSString *> *presentNodes = [NSSet setWithArray:receipt.nodeQueryIdentifiers];
 	for (NSString *requiredIdentifier in requiredNodeIdentifiers) {
 		if (![presentNodes containsObject:requiredIdentifier]) {
 			MAD_FAIL(MADReceiptV3FailureCategoryIncompletePublication, @"missing_required_nodes",
-				([NSString stringWithFormat:@"$.nodes.%@", requiredIdentifier]));
+				(MADSafeDynamicNodePath(requiredIdentifier)));
 		}
 	}
 	for (NSString *presentIdentifier in receipt.nodeQueryIdentifiers) {
 		if (![requiredNodes containsObject:presentIdentifier]) {
 			MAD_FAIL(MADReceiptV3FailureCategoryInconsistentMetadata, @"unexpected_nodes",
-				([NSString stringWithFormat:@"$.nodes.%@", presentIdentifier]));
+				(MADSafeDynamicNodePath(presentIdentifier)));
 		}
 	}
+	checked |= MADReceiptV3CheckedFactsNodePlan;
 
 	// Retained-map marker and observed map digest/length associations.
 	if (expectations.mapObservations == nil) {
@@ -1378,17 +1392,17 @@ BOOL MADReceiptV3ValidateReceipt(NSData *data,
 	}
 	for (NSUInteger i = 0; i < entries.count; i++) {
 		MADReceiptV3ResultEntry *entry = entries[i];
-		NSString *path = i == 0 ? @"$" : [NSString stringWithFormat:@"$.nodes.%@", entry.queryIdentifier];
+		NSString *path = i == 0 ? @"$" : MADSafeDynamicNodePath(entry.queryIdentifier);
 		if (expectations.mapObservations[entry.generation] == nil) {
 			if (resultOut != NULL) *resultOut = result;
 			return MADEvidenceUnavailable(result, checked, @"map_observation_missing", path, NO, error);
 		}
 	}
-	checked |= MADReceiptV3CheckedFactsMapAssociations;
-	BOOL allMapContentObserved = YES;
+	// Retained-map marker associations must all pass before the collection fact
+	// is established.
 	for (NSUInteger i = 0; i < entries.count; i++) {
 		MADReceiptV3ResultEntry *entry = entries[i];
-		NSString *entryPath = i == 0 ? @"$" : [NSString stringWithFormat:@"$.nodes.%@", entry.queryIdentifier];
+		NSString *entryPath = i == 0 ? @"$" : MADSafeDynamicNodePath(entry.queryIdentifier);
 		MADReceiptV3MapObservation *observation = expectations.mapObservations[entry.generation];
 		if (observation.markerState == MADReceiptV3MapMarkerStateAbsent) {
 			MAD_FAIL(MADReceiptV3FailureCategoryInconsistentMetadata, @"map_marker_missing",
@@ -1405,6 +1419,16 @@ BOOL MADReceiptV3ValidateReceipt(NSData *data,
 				markerError.userInfo[MADReceiptV3ReasonErrorKey] ?: @"map_marker_mismatch",
 				markerError.userInfo[MADReceiptV3FieldPathErrorKey] ?: entryPath);
 		}
+	}
+	checked |= MADReceiptV3CheckedFactsMapAssociations;
+
+	// Observed map content identity requires every entry to supply both values
+	// and all comparisons to match; partial evidence leaves the fact clear.
+	BOOL allMapContentObserved = YES;
+	for (NSUInteger i = 0; i < entries.count; i++) {
+		MADReceiptV3ResultEntry *entry = entries[i];
+		NSString *entryPath = i == 0 ? @"$" : MADSafeDynamicNodePath(entry.queryIdentifier);
+		MADReceiptV3MapObservation *observation = expectations.mapObservations[entry.generation];
 		if (observation.observedColumnMapSha256 != nil) {
 			if (![observation.observedColumnMapSha256 isEqualToString:entry.integrity.columnMapSha256]) {
 				MAD_FAIL(MADReceiptV3FailureCategoryInconsistentMetadata, @"map_content_identity_mismatch",
@@ -1428,7 +1452,6 @@ BOOL MADReceiptV3ValidateReceipt(NSData *data,
 	NSMutableArray<NSString *> *warnings = [NSMutableArray array];
 	MADReceiptV3MapMarker *auxiliary = expectations.auxiliaryStableMapMarker;
 	if (auxiliary != nil) {
-		checked |= MADReceiptV3CheckedFactsAuxiliaryStableMap;
 		if ([auxiliary.publicationId isEqualToString:receipt.publicationId]) {
 			NSError *markerError = nil;
 			if (!MADValidateMarker(auxiliary, receipt.publicationId, receipt.rootEntry.generation,
@@ -1440,12 +1463,13 @@ BOOL MADReceiptV3ValidateReceipt(NSData *data,
 		} else {
 			[warnings addObject:@"stale_auxiliary_stable_map"];
 		}
+		checked |= MADReceiptV3CheckedFactsAuxiliaryStableMap;
 	}
 	if (expectations.currentDocumentRevisionSha256 != nil) {
-		checked |= MADReceiptV3CheckedFactsDocumentRevision;
 		if (![expectations.currentDocumentRevisionSha256 isEqualToString:receipt.documentRevisionSha256]) {
 			[warnings addObject:@"presentation_only_revision_difference"];
 		}
+		checked |= MADReceiptV3CheckedFactsDocumentRevision;
 	}
 
 #undef MAD_FAIL

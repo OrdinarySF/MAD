@@ -23,8 +23,10 @@
 //    * A successful metadata validation never claims that row database
 //      contents, retained map bytes, execution context or other external facts
 //      were checked unless the corresponding expectation evidence was supplied
-//      and the supplied check passed.  The result's `checkedFacts` records what
-//      was actually verified.
+//      and the supplied check passed.  The result's `checkedFacts` records
+//      completed checks that satisfied their applicable policy; failed,
+//      unavailable or incomplete comparisons do not set their bit, and
+//      warning-bearing bits do not imply exact identity equality.
 //    * The integrity objective is accidental corruption, inconsistent metadata
 //      and incorrect association.  It does not establish authenticity,
 //      adversarial tamper resistance, power-loss durability or a historical
@@ -71,6 +73,10 @@
 //  is never conditional on the caller supplying an error slot.  Diagnostics
 //  carry field paths, reasons and opaque identifiers only — never raw
 //  credentials, parameter values, endpoints, account names or private paths.
+//  Known schema members retain precise paths and safe positional indices are
+//  preserved; unknown member names and malformed dynamic identifiers are
+//  represented by the safe placeholder `<unexpected>` instead of echoing the
+//  supplied name.
 //
 
 #ifndef MAD_MADReceiptV3_h
@@ -203,27 +209,52 @@ typedef NS_ENUM(NSInteger, MADReceiptV3VerificationState) {
 /// Machine token for a verification state (always non-nil).
 FOUNDATION_EXPORT NSString *MADReceiptV3VerificationStateToken(MADReceiptV3VerificationState state);
 
-/// External facts actually compared by a successful metadata validation.
+/// Completed checks that satisfied their applicable validation policy.
+///
+/// A bit is set only after its complete comparison succeeds.  A failed,
+/// unavailable or incomplete comparison (including a collection-level check
+/// that stops at a later source, node, map marker or map observation) never
+/// sets that bit.  Previously completed successful checks remain visible on a
+/// failed or evidence-unavailable validation result.  Parse/metadata-digest
+/// failure sets `MADReceiptV3CheckedFactsNone`.
+///
+/// Warning-bearing bits (`AuxiliaryStableMap`, `DocumentRevision`) are set
+/// when the supplied comparison completed under its policy, but do NOT prove
+/// exact identity equality; inspect `warnings` for
+/// `stale_auxiliary_stable_map` and `presentation_only_revision_difference`.
 typedef NS_OPTIONS(NSUInteger, MADReceiptV3CheckedFacts) {
 	MADReceiptV3CheckedFactsNone = 0,
-	/// Strict parse, envelope/schema, metadata digest and internal semantics.
+	/// Strict parse, envelope/schema, metadata digest and internal semantics all
+	/// completed successfully.
 	MADReceiptV3CheckedFactsMetadataIntegrity = 1UL << 0,
+	/// Execution-definition digest comparison matched.
 	MADReceiptV3CheckedFactsExecutionDefinition = 1UL << 1,
-	/// Parameter declaration presence and, when declared, declaration digest and
-	/// keyed value fingerprint.
+	/// Parameter absence matched, or declaration presence, declaration digest and
+	/// keyed value fingerprint all matched.
 	MADReceiptV3CheckedFactsParameterBinding = 1UL << 2,
+	/// Execution-context binding comparison matched.
 	MADReceiptV3CheckedFactsExecutionContextBinding = 1UL << 3,
-	/// Reported only when a current execution-context keyId was supplied.
+	/// Reported only when a current execution-context keyId was supplied and
+	/// matched.
 	MADReceiptV3CheckedFactsExecutionContextKeyId = 1UL << 4,
+	/// Entire declared source list (count, drivers and opaque identities) matched.
 	MADReceiptV3CheckedFactsSources = 1UL << 5,
+	/// Entire required node plan matched (no missing or unexpected nodes).
 	MADReceiptV3CheckedFactsNodePlan = 1UL << 6,
+	/// Every retained-map marker association for every entry matched.
 	MADReceiptV3CheckedFactsMapAssociations = 1UL << 7,
 	/// Reported only when every entry's map observation supplied an observed map
-	/// SHA-256 and byte length that matched the receipt.
+	/// SHA-256 and byte length and all matched the receipt.
 	MADReceiptV3CheckedFactsMapContentIdentity = 1UL << 8,
-	/// Reported only when an auxiliary stable-map marker observation was supplied.
+	/// Reported when an auxiliary stable-map marker observation was supplied and
+	/// compared under policy: either exact root agreement when its publicationId
+	/// matches, or a confirmed different-publication stale warning.  Does not
+	/// imply exact identity equality; inspect `stale_auxiliary_stable_map`.
 	MADReceiptV3CheckedFactsAuxiliaryStableMap = 1UL << 9,
-	/// Reported only when a current document revision was supplied.
+	/// Reported when a current document revision was supplied and compared:
+	/// equal without warning, or different with the presentation-only warning.
+	/// Does not imply exact revision equality; inspect
+	/// `presentation_only_revision_difference`.
 	MADReceiptV3CheckedFactsDocumentRevision = 1UL << 10,
 };
 
@@ -518,6 +549,8 @@ typedef NS_ENUM(NSInteger, MADReceiptV3MapMarkerState) {
 /// Non-fatal warning tokens in deterministic order:
 /// `stale_auxiliary_stable_map`, `presentation_only_revision_difference`.
 @property (nonatomic, readonly, copy) NSArray<NSString *> *warnings;
+/// Completed checks that satisfied their applicable policy; see
+/// `MADReceiptV3CheckedFacts` for exact semantics and warning-bearing bits.
 @property (nonatomic, readonly) MADReceiptV3CheckedFacts checkedFacts;
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
