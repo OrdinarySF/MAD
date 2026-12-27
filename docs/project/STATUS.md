@@ -183,7 +183,7 @@ cooperative cancellation/test synchronization).
 ## Candidates for upcoming work
 
 - **R1.0D2A receipt v3 metadata infrastructure (in review on branch
-  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, not
+  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`, not
   merged).** Implements the Engineering Director-approved R1.0D2A metadata
   portion of the receipt v3 revision-3 design in `MAD/Source/MADReceiptV3*.{h,m}`:
   strict UTF-8/JSON parsing with duplicate-key/Unicode/exact-integer rules,
@@ -191,7 +191,7 @@ cooperative cancellation/test synchronization).
   and entry/column/integrity/source/parameter/context/map-marker models,
   internal semantic validation and expectation-based contextual validation
   with distinct malformed/inconsistent/unsupported/incomplete/context/definition
-  and evidence-unavailable outcomes, checked-facts honesty and permanent
+  and evidence-unavailable outcomes, checked-facts completion honesty (failed/incomplete comparisons never establish a fact; warning-bearing bits do not imply exact equality), sentinel-safe dynamic diagnostic placeholders and permanent
   Apple/Linux/Windows tests consuming the committed D1.5 conformance corpus.
   Existing writers still emit v1/v2 and existing readers refuse a v3
   generation receipt as unsupported (never legacy). Verified-result ownership,

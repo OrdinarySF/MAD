@@ -7,7 +7,7 @@ Engineering Director's R1.0D2A assignment (2026-12-27) authorized production
 implementation of this revision-3 metadata read contract, canonical
 serialization, identity model and semantic validation only. That metadata
 infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`
-(implementation commit `20d42fafe` on branch
+(implementation commit `20d42fafe` plus independent-review correction `0e2c8a7bd` on branch
 `feat/r10d2a-receipt-v3-metadata`, in review); verified-result ownership
 (D2B), consumer and delivery integration (D3), writer activation (D4),
 derived layout identity (D5), native presentation/recovery (D6), a
@@ -1352,6 +1352,21 @@ receipt failure category and never a metadata-validated claim). Implemented
 metadata behavior, the conformance coverage matrix and pending D2B–D6
 responsibilities are recorded in
 [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md).
+
+**R1.0D2A independent-review correction (2026-12-27, commit `0e2c8a7bd`):**
+Diagnostics retain precise paths for known schema members and safe positional
+indices; unknown member names and dynamic node identifiers that have not
+passed syntax validation are represented by the safe placeholder
+`<unexpected>` instead of echoing the supplied name, and receipt values are
+never included in diagnostic representations. `checkedFacts` sets a bit only
+after the complete comparison satisfies its applicable policy: a failed,
+unavailable or incomplete comparison (including a collection-level check that
+stops at a later source, node, marker or observation) does not establish that
+fact, while previously completed successful facts remain visible on failed or
+evidence-unavailable results. The warning-bearing `AuxiliaryStableMap` and
+`DocumentRevision` bits mean the supplied comparison completed under its
+policy (including stale-auxiliary or presentation-only difference warnings),
+not exact identity equality; inspect `warnings`.
 
 **Verification states** are defined separately in §6.1. Metadata-only surfaces
 never claim content verification; structure-valid/content-unchecked results

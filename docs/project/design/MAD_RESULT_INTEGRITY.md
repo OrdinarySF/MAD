@@ -1125,7 +1125,8 @@ production-code portion of R1.0D2. It is metadata infrastructure only: it
 parses, represents, validates and canonically serializes the approved receipt
 v3 revision-3 metadata contract while leaving v1/v2 production behavior,
 writing, content verification, verified-result ownership and consumption
-unchanged. Implementation commit: `20d42fafe762ad9cbfc5b08824bb5015861f453d`
+unchanged. Implementation commit: `20d42fafe762ad9cbfc5b08824bb5015861f453d`;
+independent-review correction commit: `0e2c8a7bd07ef0334112107d2e687c63bcd4b599`
 (branch based on master `282a9b55e` after PR #145 merged BUG-083).
 
 - **Components and ownership.** `MAD/Source/MADReceiptV3JSON.{h,m}` owns strict
@@ -1178,10 +1179,16 @@ unchanged. Implementation commit: `20d42fafe762ad9cbfc5b08824bb5015861f453d`
   precision/nullability/temporal semantics remain DESIGN-008/3E.3C pending.
   Missing required expectation evidence produces the distinct
   `verification_evidence_unavailable` outcome (no failure category, never a
-  metadata-validated claim); `checkedFacts` reports exactly which external
-  facts were compared, so metadata validation never claims row/map content,
-  execution context or other external facts without supplied, checked
-  evidence.
+  metadata-validated claim); `checkedFacts` reports completed checks that
+  satisfied their applicable policy, so failed, unavailable or incomplete
+  comparisons never establish a fact, collection-level facts require the whole
+  collection check, and previously completed successful facts remain visible
+  on failed/evidence-unavailable results. Warning-bearing
+  `AuxiliaryStableMap` and `DocumentRevision` bits do not imply exact identity
+  equality; inspect the corresponding warnings. Diagnostics preserve known
+  schema members and safe positional indices, using `<unexpected>` for unknown
+  member names and unvalidated dynamic node identifiers; receipt values are
+  never echoed.
 - **Compatibility and non-claims.** Existing writers still emit v1/v2 and no
   v3 publication/consumption is enabled. Permanent tests confirm the existing
   v1/v2 reader refuses a v3 `generation.json` with `MADPublicationReceiptStateInvalid`
@@ -1208,22 +1215,42 @@ unchanged. Implementation commit: `20d42fafe762ad9cbfc5b08824bb5015861f453d`
   row substitution, retained-map byte substitution and coherent rewrite are
   deferred to D2B/D3/D4. The production/coverage matrix is in
   `scripts/conformance/README.md`.
-- **Verification on this branch (implementation commit `20d42fafe`).** Linux
-  GNUstep `MADReceiptV3Tests`: 14 tests / 2,903 checks / 0 failed; full Linux
-  image/ctest gate 137/137 suites pass; Apple iOS Simulator focused suite: 14
-  tests / 0 failures; focused Apple ASan+UBSan and TSan: 14 tests / 0
-  failures / no sanitizer findings; Linux ASan+UBSan targeted run: 14 tests /
-  2,903 checks / 0 failed, exit 0, no sanitizer findings (leak detection
-  disabled for the GNUstep harness); native Windows build: 137 executables
-  built, 0 failures, and `MADReceiptV3Tests`: 14 tests / 2,903 checks / 0
-  failed, `MADPublicationIntegrityTests`: 18 tests / 587 checks / 0 failed,
-  smoke: 0 failures; Tier 0 docs/links/registers/localization/source-list/
-  version/skills checks pass. Optional benchmark evidence for ordinary and
-  large composed synthetic receipts (Linux GNUstep Debug, Apple Simulator and
-  native Windows opt-in runs) is retained privately; no performance budget is
-  waived or invented. UI coverage disposition: intentionally internal
-  metadata infrastructure; no user-facing capability, workflow, save/reopen
-  contract or platform parity claim changed (reviewed unchanged).
+- **Independent-review correction (2026-12-27, commit `0e2c8a7bd`).**
+  The Engineering Director's review approved the architecture subject to two
+  targeted corrections. Diagnostic construction now replaces unknown JSON
+  member names and unvalidated dynamic node identifiers in field paths with
+  the safe placeholder `<unexpected>`, while keeping precise known-schema
+  paths and validated positional paths and never echoing values. `checkedFacts`
+  bits are set only after their complete comparison satisfies policy; failed,
+  unavailable or incomplete checks—including later collection members—do not
+  establish a fact, while previously completed facts remain on failures; the
+  warning-bearing auxiliary-map and document-revision bits are documented as
+  policy-completed comparisons rather than exact-equality proof. New permanent
+  sentinel-privacy and exact checked-facts regression suites reproduced 48
+  failing checks on reviewed HEAD `ead2bf5` and pass after the correction
+  (Apple/Linux/Windows 16 tests; Linux/Windows 4,042 checks). Prior benchmark
+  evidence remains historical from the pre-correction implementation; no new
+  performance campaign was run for this narrowly scoped correction.
+- **Verification on corrected branch (implementation `20d42fafe`, correction `0e2c8a7bd`).** Linux
+  GNUstep `MADReceiptV3Tests`: 16 tests / 4,042 checks / 0 failed; full Linux
+  image/ctest gate 137/137 suites pass; Apple iOS Simulator focused suite: 16
+  tests / 0 failures; focused Apple ASan+UBSan: 16 tests / 0 failures / no
+  sanitizer findings; Apple existing `MADPublicationIntegrityTests`: 14 tests
+  / 0 failures; Linux ASan+UBSan targeted run: 16 tests / 4,042 checks / 0
+  failed, exit 0, no sanitizer findings (leak detection disabled for the
+  GNUstep harness); native Windows build: 137 executables built, 0 failures,
+  and `MADReceiptV3Tests`: 16 tests / 4,042 checks / 0 failed,
+  `MADPublicationIntegrityTests`: 18 tests / 587 checks / 0 failed, smoke: 0
+  failures; Tier 0 docs/links/registers/localization/source-list/version/
+  skills checks pass. Prior TSan run remained clean before the targeted
+  correction (correction did not change concurrency paths); optional benchmark
+  evidence for ordinary and large composed synthetic receipts remains
+  historical pre-correction evidence (Linux GNUstep Debug, Apple Simulator and
+  native Windows opt-in runs) retained privately and is not represented as a
+  corrected-implementation measurement; no performance budget is waived or
+  invented. UI coverage disposition: intentionally internal metadata
+  infrastructure; no user-facing capability, workflow, save/reopen contract or
+  platform parity claim changed (reviewed unchanged).
 
 ## 7. Non-authorization
 

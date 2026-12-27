@@ -139,7 +139,7 @@ and `TODO.md` is never edited by agents.
 ### Candidates
 
 - **R1.0D2A receipt v3 metadata infrastructure (in review on
-  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, not
+  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`, not
   merged).**
   Implements the approved R1.0D2A metadata read contract, canonical
   serialization, identity model and semantic validation in
