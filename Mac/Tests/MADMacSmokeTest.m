@@ -500,8 +500,10 @@ static NSString *MADSmokeBuildComposedDocument(NSURL *invoicesURL, NSURL *paymen
 		[schemaTable setValue:queryName forKey:@"name"];
 		RptqObject *idField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:tableId + 2];
 		[idField setValue:@"invoice_id" forKey:@"name"];
+		[idField setValue:@(MADDataTypeInteger) forKey:@"dataType"];
 		RptqObject *amountField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:tableId + 3];
 		[amountField setValue:@"amount" forKey:@"name"];
+		[amountField setValue:@(MADDataTypeDouble) forKey:@"dataType"];
 		[database setValue:@[schemaTable] forKey:@"hasTables"];
 		[schemaTable setValue:@[idField, amountField] forKey:@"hasFields"];
 
@@ -766,6 +768,13 @@ static NSString *MADSmokeBuildStandardReport(NSURL *sourceURL, NSURL *madURL, NS
 	for (NSString *fieldName in fieldNames) {
 		RptqObject *schemaField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:fieldId++];
 		[schemaField setValue:fieldName forKey:@"name"];
+		NSNumber *dataType = @(MADDataTypeString);
+		if ([fieldName isEqualToString:@"invoice_id"] || [fieldName isEqualToString:@"id"] || [fieldName isEqualToString:@"a"]) {
+			dataType = @(MADDataTypeInteger);
+		} else if ([fieldName isEqualToString:@"amount"]) {
+			dataType = @(MADDataTypeDouble);
+		}
+		[schemaField setValue:dataType forKey:@"dataType"];
 		[schemaFields addObject:schemaField];
 	}
 	[database setValue:@[schemaTable] forKey:@"hasTables"];
@@ -875,6 +884,13 @@ static NSString *MADSmokeBuildItemsReport(NSString *directory, NSUInteger rowCou
 	for (NSString *fieldName in fieldNames) {
 		RptqObject *schemaField = [context insertObjectForEntity:@"RptqDatabaseSchemaField" identifier:fieldId++];
 		[schemaField setValue:fieldName forKey:@"name"];
+		NSNumber *dataType = @(MADDataTypeString);
+		if ([fieldName isEqualToString:@"invoice_id"] || [fieldName isEqualToString:@"id"] || [fieldName isEqualToString:@"a"]) {
+			dataType = @(MADDataTypeInteger);
+		} else if ([fieldName isEqualToString:@"amount"]) {
+			dataType = @(MADDataTypeDouble);
+		}
+		[schemaField setValue:dataType forKey:@"dataType"];
 		[schemaFields addObject:schemaField];
 	}
 	[database setValue:@[schemaTable] forKey:@"hasTables"];
