@@ -11,7 +11,7 @@ plan for the portable store, which is its own track (§4.2 / `TASKS.md` §9). Wo
 Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day against `master` at
 `c6e5cab0f`, once the user settled what the core task is.
 
-> **Status note (2026-12-14; refreshed 2026-12-26):** The sections below are a historical plan; they are kept for context
+> **Status note (2026-12-14; refreshed 2026-12-27):** The sections below are a historical plan; they are kept for context
 > and is not current status or a task queue. Statements below that the `mad` CLI
 > does not ship, that plaintext `--credentials user:pass` may be accepted, or that
 > the unimplemented CLI surface is two verbs are superseded: the CLI is part of
@@ -28,7 +28,7 @@ Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day again
 
 ## Current roadmap (2026-12-20)
 
-Refreshed 2026-12-26. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
+Refreshed 2026-12-27. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
 context and its anchors remain valid; where it conflicts with this section or
 [STATUS.md](../STATUS.md), the current snapshot and the registers govern. Planning order
 is not authorization to start work; `TASKS.md` remains the approved engineering queue,
@@ -39,21 +39,25 @@ and `TODO.md` is never edited by agents.
 - The portable `.mad` container/store, shared Objective-C/C engine, drivers, exporters,
   `mad` CLI and all four platform surfaces exist; 0.8.0 shipped composition reports and
   the version manifest governs intended releases.
-- Integrated master at this date (`906a225be`, PR #140 merging R1.0A at base
-  `e850da2ce`) includes the Stage 3E.3B.1 exact aggregate corrections (exact
-  decimal AVG/SUM and scale-six rounding across Apple and GNUstep), the Stage
-  3E.3B.2 measured rendering improvements (prepared element definitions scoped
-  by revision, page-index builder snapshots, UTF-16 export run appending and
-  Viewer navigation/lifecycle tests), the continuity package merged by PR
-  #131, PR #132 exact signed row-id/type/rendering corrections, PR #134 cleanup
-  reliability, PR #133 derived layout cache, PR #136 fail-closed canonical
-  binding (`BUG-067` fixed and moved to `BUGS_FIXED.md`), PR #135 visible-page
-  aggregate scheduler (`BUG-068` fixed and moved to `BUGS_FIXED.md`; `DEBT-015`
-  remains open), PR #137 immutable MADQL bound statements (`BUG-069` fixed and
-  moved to `BUGS_FIXED.md`), PR #138 cooperative cancellation/test
-  synchronization (`BUG-070` and `BUG-072` fixed and moved to `BUGS_FIXED.md`;
-  `BUG-071` remains open as a runtime/toolchain finding) and PR #140 result-read
-  integrity (`BUG-074` and `BUG-075` fixed and moved to `BUGS_FIXED.md`).
+- Integrated master at this date (`bef96a590`, PR #141 merging R1.0B at base
+  `906a225be`; R1.0B tested production commit `6194f8655`, final head
+  `24f1b06` differing only in `BUGS_FIXED.md`) includes the Stage 3E.3B.1 exact
+  aggregate corrections (exact decimal AVG/SUM and scale-six rounding across
+  Apple and GNUstep), the Stage 3E.3B.2 measured rendering improvements
+  (prepared element definitions scoped by revision, page-index builder
+  snapshots, UTF-16 export run appending and Viewer navigation/lifecycle
+  tests), the continuity package merged by PR #131, PR #132 exact signed
+  row-id/type/rendering corrections, PR #134 cleanup reliability, PR #133
+  derived layout cache, PR #136 fail-closed canonical binding (`BUG-067` fixed
+  and moved to `BUGS_FIXED.md`), PR #135 visible-page aggregate scheduler
+  (`BUG-068` fixed and moved to `BUGS_FIXED.md`; `DEBT-015` remains open),
+  PR #137 immutable MADQL bound statements (`BUG-069` fixed and moved to
+  `BUGS_FIXED.md`), PR #138 cooperative cancellation/test synchronization
+  (`BUG-070` and `BUG-072` fixed and moved to `BUGS_FIXED.md`; `BUG-071`
+  remains open as a runtime/toolchain finding), PR #140 result-read integrity
+  (`BUG-074` and `BUG-075` fixed and moved to `BUGS_FIXED.md`) and PR #141
+  result-schema integrity (`BUG-076`, `BUG-077` and `BUG-078` fixed and moved
+  to `BUGS_FIXED.md`; native UI paths source-audited only; UI-095 open).
   Live-provider suites remain conditional on available test servers.
 - The R0 engineering assessment and the R1.0 Authoritative Result Integrity
   experimental investigation (2026-12-21, assessed at `bfa9cbfd`) are complete, and
@@ -70,21 +74,28 @@ and `TODO.md` is never edited by agents.
   load-time/rendering portions of `BUG-076`/`BUG-077`; `BUGS_FIXED.md`,
   `DEBT-017`, `UI_COVERAGE.md` and `MAD_RESULT_INTEGRITY.md` record the
   evidence and remaining scope.
-- R1.0B result-schema integrity is an implementation candidate on
-  `fix/r10b-result-schema-integrity` at implementation commits `8e02683c6` and
-  `08e946f15`, plus independent-review correction commits (not merged): shared
-  logical map validation, SQLite ordinary-rowid result-table
+- R1.0B result-schema integrity merged in PR #141 at `bef96a590` (base
+  `906a225be`, tested production commit `6194f8655`, docs-only restoration
+  `24f1b06`): shared logical map validation, SQLite ordinary-rowid result-table
   identity/column/declared-type and cell storage-class validation (generated/
   hidden/virtual/shadow/`WITHOUT ROWID` and explicit rowid-alias protection),
   query-scoped document type/scale cross-checks, actually-verified serve
   generation state with reviewed-manifest/pin retention, additive verification
   metadata, COUNT aggregate typing and Apple/Linux/Windows/CLI regression
-  coverage address `BUG-076`, `BUG-077` and `BUG-078` within the current
+  coverage. Includes `BUG-076`, `BUG-077` and `BUG-078` within the current
   receipt format and documented unresolved-identifier/scale limits. Native UI
-  paths remain source-audited only (UI-095 direct-print gap retained). Review,
-  CI and merge approval remain pending; receipt v3/content binding (`BUG-073`),
-  legacy policy (`BUG-079`) and derived layout identity (`BUG-080`) remain
-  open.
+  paths remain source-audited only (UI-095 direct-print gap retained). Receipt
+  v3/content binding (`BUG-073`), legacy policy (`BUG-079`) and derived layout
+  identity (`BUG-080`) remain open.
+- R1.0C receipt v3 and verified-consumption architecture is delivered on design
+  branch `design/r10c-result-publication-integrity` (not merged; documentation
+  only): `docs/project/design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`
+  proposes receipt v3 with whole-file SHA-256 binding, a shared verified-reader
+  contract and verification states, historical/legacy policy, derived-layout
+  content identity, the field-type boundary, measurements and the R1.0D/R1.0E
+  roadmap. All proposals await owner approval; no production change or
+  implementation is authorized by this record. New follow-ups: `BUG-081`,
+  `BUG-082`, `DEBT-018`, `DEBT-019`.
 - Verified result publication, pinned/offline reads, private operation scratch and
   shared-engine contracts are in force across UIKit, AppKit, WPF/serve and the headless
   Linux/Windows builds.
@@ -101,15 +112,19 @@ and `TODO.md` is never edited by agents.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
-  `BUG-078`) is an implementation candidate awaiting review; R1.0C receipt v3
-  architecture and compatibility specification (`DESIGN-014`, `DESIGN-015`); R1.0D
-  publication content integrity implementation (`BUG-073`, `BUG-079`, `BUG-080`);
-  R1.0E pinned verification and durability/performance acceptance (`DEBT-016`,
-  `DEBT-017`); R1.1 independent numerical verification; R1.2 relational and
-  reporting correctness; R1.3 expanded fault injection and recovery; 3E.3C
-  field-type and storage architecture. Each stage needs a separate assignment and
-  owner approval. Approved directions (D1–D4) are recorded in
-  `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+  `BUG-078`) merged in PR #141; R1.0C receipt v3 architecture and compatibility
+  specification (`DESIGN-014`, `DESIGN-015`) delivered on a design branch
+  awaiting owner approval; R1.0D publication content integrity implementation
+  (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and
+  durability/performance acceptance (`DEBT-016`, `DEBT-017`); R1.1 independent
+  numerical verification; R1.2 relational and reporting correctness; R1.3
+  expanded fault injection and recovery; 3E.3C field-type and storage
+  architecture. Each stage needs a separate assignment and owner approval.
+  Approved directions (D1–D4) are recorded in
+  `docs/project/design/MAD_RESULT_INTEGRITY.md`; R1.0C proposals (receipt v3,
+  whole-file SHA-256, verification timing, legacy policy, layout identity and
+  machine contracts) are in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11 and
+  are not approved.
 - **Capability coverage inventory.** `docs/project/registers/UI_COVERAGE.md`
   records platform coverage and gaps (for example iOS composition authoring,
   classic-composition viewing/refresh, typed parameters, MADQL authoring, export
@@ -155,12 +170,13 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
 Michael retains architecture and merge authority. Decisions that block or reshape the
 candidates:
 
-- Result integrity (DESIGN-014): receipt v3 fields/version compatibility, canonical
-  row encoding vs DESIGN-008, verification timing/frequency and performance budgets
-  (including portable vs accelerated SHA-256), TOCTOU/immutability and segment reuse,
-  legacy/unverified surface policy and machine contracts, derived-layout content
-  identity, root-vs-node invalidation and the authenticity boundary. Approved D1/D3
-  directions are recorded in `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+- Result integrity (DESIGN-014; R1.0C design §11): approve the receipt v3 schema
+  and whole-file SHA-256 binding, the accelerated SHA-256 backend/linkage stance
+  with `MADSHA256` fallback, verification timing/reuse and performance budgets,
+  legacy/unverified surface policy (D5), derived-layout content identity and the
+  error/machine contracts (including root-vs-node composition semantics). R1.0C
+  recommendations are proposals awaiting approval; approved D1/D3 directions are
+  recorded in `docs/project/design/MAD_RESULT_INTEGRITY.md`.
 - Compatibility baseline (DESIGN-015): decide when the storage/field-type
   architecture is stable enough and approve the supported containers, store
   revisions, receipt versions, logical field-type contracts, snapshot
@@ -212,7 +228,7 @@ candidates:
 | MADQL | `mad-madql`, public MADQL spec, DESIGN-011 | 3E.3D.1, 3E.3E, 3G |
 | Expressions | DESIGN-004/007, `mad-report-element` | 3E.3E |
 | Data grid | DESIGN-006, `mad-performance` | 3F |
-| Result integrity and receipt contents | [MAD_RESULT_INTEGRITY.md](../design/MAD_RESULT_INTEGRITY.md), DESIGN-014, `mad-cache`, `mad-engineering-review` | R1.0A–R1.0E, R1.3 |
+| Result integrity and receipt contents | [MAD_RESULT_INTEGRITY.md](../design/MAD_RESULT_INTEGRITY.md), [MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md](../design/MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md), DESIGN-014, `mad-cache`, `mad-engineering-review` | R1.0A–R1.0E, R1.3 |
 | Capability coverage and platform parity | [UI_COVERAGE.md](UI_COVERAGE.md), `mad-ui-coverage` | Cross-cutting governance |
 
 Update this snapshot through `.claude/skills/mad-continuity/SKILL.md` as substantial PRs

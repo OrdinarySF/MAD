@@ -342,12 +342,13 @@ errors or treating normal exhaustion/early termination as failure. These
 corrections do not change the remaining R1.0B–R1.0E scope, persistent formats,
 field types or content-integrity claims.
 
-### R1.0B implementation status (2026-12-26, candidate on `fix/r10b-result-schema-integrity`, independent-review corrections)
+### R1.0B implementation status (2026-12-26; merged in PR #141 at `bef96a590`)
 
 Implementation commits `8e02683c6779974bbe34f839d77f07cf36bb7422` and
 `08e946f15d73254049d24455f24951a2f4159a6f`, followed by the independent-review
-correction commits on `fix/r10b-result-schema-integrity` (not yet merged),
-implement the approved R1.0B scope: schema/column/type validation and complete
+corrections on `fix/r10b-result-schema-integrity` (`6194f8655`, plus the
+docs-only register restoration `24f1b1b06`), implement the approved R1.0B
+scope: schema/column/type validation and complete
 error propagation through result consumers. The follow-up `08e946f15` accepts
 canonical driver/representation type families in the document schema
 cross-check (for example a Date schema field over a published String column)
@@ -568,6 +569,45 @@ row read refuses with `E_OUTPUT` without claiming validation.
   broad native printing redesign is authorized.
 - Content integrity is not established; **BUG-073**, **BUG-079**, **BUG-080**,
   DESIGN-014 and stages R1.0C–R1.0E remain separate work.
+
+### R1.0C architecture status (2026-12-27, design branch `design/r10c-result-publication-integrity`, not merged)
+
+R1.0B is merged: PR #141 merged at `bef96a590` (tested production commit
+`6194f8655`, final head `24f1b06` differing only in the `BUGS_FIXED.md`
+history restoration). The R1.0C assignment produced no production source,
+test, API, persistent format, dependency, CI, skill or `TODO.md` change. It
+delivered the proposed specification
+[`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
+and private R1.0C evidence retained outside the repository.
+
+The proposal: documents the publication/consumption lifecycle and confirms
+that no MAD reader, index creation or maintenance path writes a published
+generation (row bytes are finalized at `endBulkInsert` commit; readers open
+read-only; no sidecars observed); defines a strict receipt **v3** with an
+explicit `publication.state`, `rowStorage` format/version, required
+capabilities, per-entry whole-file `sha-256` digests and exact byte lengths for
+row databases and retained column maps, ordered column identity/type/encoding
+and optional authoritative scale (precision/nullability deferred to
+DESIGN-008/3E.3C), root/node entries, and a `madPublication` map marker for
+v3; recommends whole-file SHA-256 over finalized bytes (option A) over
+canonical logical, segmented/chunk and hybrid alternatives; specifies a shared
+verified-reader contract, per-operation verification timing, reuse and
+invalidation, verification states, root/node semantics decision, legacy/
+unverified policy proposal and indistinguishable stripped-modern limits; and
+defines derived-layout content identity and verified render reads for BUG-080.
+Bounded cross-platform prototypes measured MADSHA256, CommonCrypto/OpenSSL/
+BCrypt SHA-256, read-only SQLite access and existing CLI costs on small,
+331,603-row, ≈100 MiB and ≈1 GiB synthetic results (private evidence;
+curated PR artifact). Key measurement findings: platform-accelerated SHA-256 is
+~2.9–3.1 GB/s on Apple/Linux M4-class hardware and ~290–330 MB/s on the
+Windows Broadwell workstation (no SHA extensions); portable MADSHA256 depends
+strongly on build optimization (~415 MB/s optimized vs ~70 MB/s at `-O0`,
+matching the historical R1.0 number), and current Linux/Windows product build
+flags compile framework code at `-O0`, so accelerated backends are recommended.
+Receipt v3, verification policy, legacy policy, layout identity and the
+proposed error/machine contracts remain **proposals awaiting owner approval**
+(§11 of the design). BUG-073, BUG-079 and BUG-080 remain open; new follow-ups
+are `BUG-081`, `BUG-082` and `DEBT-018`/`DEBT-019`.
 
 ## 7. Non-authorization
 

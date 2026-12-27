@@ -177,3 +177,12 @@ rules. At the receipt/identity level:
 > owner-approved directions (D1–D4) and pending receipt v3/verification decisions
 > are recorded in [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) and
 > `DESIGN_ISSUES.md` DESIGN-014/DESIGN-015.
+
+> **Receipt v3 design note (R1.0C, 2026-12-27; proposed, not implemented):**
+> [`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
+> proposes a strict receipt v3 with whole-file SHA-256 content binding of the
+> finalized row database and retained column map, explicit publication
+> completion, `rowStorage` format/version and the v3 commit ordering (receipt
+> replacement becomes the commit point; the stable map is replaced after it).
+> The implemented contract above remains in force until that proposal is
+> approved and R1.0D implements it.

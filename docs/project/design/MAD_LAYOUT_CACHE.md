@@ -254,3 +254,27 @@ fresh-process xctest child is incompatible with ASan interceptor startup and is
 recorded as a harness limitation). TSan runs of the layout codec concurrency
 test (after making the test's worker context block-free) and the concurrent
 offline exports/page reads test passed with no race report.
+
+## R1.0C proposal: authoritative content identity (BUG-080, not implemented)
+
+The R1.0C architecture proposal
+([`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md`](MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md)
+§7) records the design response to BUG-080. The implemented `V1` identity above
+is unchanged; the proposal is not approved and no code changed.
+
+- **Verified rows are the primary control.** Rendering, printing and export
+  would obtain rows through the shared verified-reader contract; a healthy
+  derived layout would never authorize consumption of unverified or corrupted
+  authoritative rows.
+- **Layout identity v2.** A new `MAD-LAYOUT-DEPENDENCY-V2` digest would add the
+  authoritative content binding for the render result entry (for receipt v3:
+  row-file SHA-256 and byte length, retained-map SHA-256 and byte length,
+  receipt version; for v1/v2/session/legacy results an explicit `unbound`
+  marker plus the existing generation token/row count) to the existing
+  definition, schema, generation, platform, locale, geometry and render-node
+  inputs. Old v1 identities would not be reused; derived caches are disposable.
+- **Invalidation and recovery.** Identity/content/definition/schema changes,
+  failed or cancelled verification and damaged derived records discard only that
+  identity's derived namespace and rebuild once from verified rows; a second
+  failure returns the existing corruption error and preserves the destination.
+  Partial builds roll back and never commit `completed=1` from unverified rows.
