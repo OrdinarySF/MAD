@@ -1382,24 +1382,27 @@ delivery contract is activated (that remains D3 onward).
   private engineering review. The opt-in benchmark remains disabled in normal
   test runs.
 - **Representative paired performance (Linux Release, GNUstep arm64 container on
-  Apple M4 host; warm cache; three iterations except metadata parse 50
+  Apple M4 16 GB host; warm cache; three iterations except metadata parse 50
   iterations; `MAD_VR_BENCHMARK=1`, 331,603-row ledger fixture and 500,000-row
   synthetic fixture, composed 20,000-row/two-entry fixture).** Values are
-  medians from the retained opt-in benchmark log:
+  medians from the retained opt-in benchmark log; first verified access includes
+  handle open, receipt/map/row verification, first table and first row read
+  (measurement follow-up commit `e1df3b967`):
   ledger331k (20,430,848 B row; 20,431,931 B hashed first access including
-  1,083 B map): descriptor first verified access 1.97 ms / 0 copied, snapshot
-  2.04 ms / 20,430,848 B copied; reuse 0.07 ms / 0.19 ms (0 B hashed); fresh
-  operation 6.70 ms / 6.88 ms (20,430,848 B hashed); full 331,603-row
-  enumeration 2,320 ms / 2,343 ms (20,430,848 B hashed once, no per-row hash).
+  1,083 B map): descriptor first verified access 11.15 ms / 0 copied, snapshot
+  16.77 ms / 20,430,848 B copied; reuse 0.06 ms / 0.20 ms (0 B hashed); fresh
+  operation 6.68 ms / 6.91 ms (20,430,848 B hashed); full 331,603-row
+  enumeration 2,275 ms / 2,351 ms (20,430,848 B hashed once, no per-row hash).
   synthetic_large 500,000 rows (20,267,008 B row): descriptor first access
-  1.83 ms / snapshot 2.31 ms (+20,267,008 B copied); reuse 0.07 / 0.18 ms;
-  fresh 6.7-10.6 ms (20,267,008 B hashed); full 500,000-row enumeration
-  1,874 ms / 1,858 ms (20,267,008 B hashed once); metadata parse 0.28-0.39 ms
+  11.72 ms / snapshot 14.37 ms (+20,267,008 B copied); reuse 0.06 / 0.20 ms;
+  fresh 7.5-7.7 ms (20,267,008 B hashed); full 500,000-row enumeration
+  1,837 ms / 1,829 ms (20,267,008 B hashed once); metadata parse 0.24-0.34 ms
   and zero hashed/copied for all fixtures. composed20k (two entries, 1,589,248 B
-  row bytes total): composed open+first access 5.05 ms descriptor / 6.28 ms
+  row bytes total): composed open+first access 4.37 ms descriptor / 5.66 ms
   snapshot (1,590,977 B hashed including maps; snapshot copied 1,589,248 B);
-  reuse 0.10 / 0.34 ms; fresh both entries 0.84 / 1.00 ms (1,589,248 B hashed).
-  Peak RSS rose from about 49 MB baseline to 70-79 MB during fixture/adapters;
+  reuse 0.10 / 0.32 ms; fresh both entries 0.70 / 0.95 ms (1,589,248 B hashed).
+  Process max RSS rose from about 49 MB baseline to 72-77 MB for the 20.4 MB
+  ledger fixture and up to 115-120 MB after the 500,000-row synthetic fixture;
   snapshot temporary disk cost equals one verified row file per handle (about
   20.4 MB for the 20.4 MB fixture), removed on close. An intermediate
   implementation validated snapshot privacy/path and descriptor sidecars on
