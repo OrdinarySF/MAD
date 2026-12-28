@@ -1,6 +1,6 @@
 # ADR-0002 — Whole-file SHA-256 binding of finalized result files and retained maps
 
-- **Status:** Accepted — architectural direction; receipt v3 implementation proposed
+- **Status:** Accepted — architectural direction; receipt v3 metadata validation implemented in R1.0D2A (in review); content verification and writer proposed
 - **Decision date:** Not recorded separately; owner direction recorded 2026-12-21 and Engineering Director direction in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Owner-approved D3 integrity objective (`MAD_RESULT_INTEGRITY.md` §3) and owner direction on whole-file SHA-256; receipt v3 mechanism remains subject to independent review and implementation acceptance
@@ -52,8 +52,15 @@ inconsistencies, generation substitution and preservation of reviewed identity.
   component in `MADFoundation/Source/MADStreamingSHA256.{h,m}` with Apple,
   Linux and Windows tests and benchmarks, including sticky terminal-failure
   recording when `error:NULL` is passed.
-- No receipt v3 content digest is emitted or verified by production publication
-  or consumption code; `BUG-073`, `BUG-079` and `BUG-080` remain open.
+- **R1.0D2A (2026-12-27, branch `feat/r10d2a-receipt-v3-metadata`,
+  implementation commit `20d42fafe`, in review):** the receipt v3 metadata
+  model records and validates `integrity` digest/length fields (lowercase
+  SHA-256 hex and positive JSON-safe byte lengths) and compares supplied map
+  digest/length observations against them. It does not open or hash row
+  databases or retained maps, parse map bytes, verify content or implement
+  verified-result ownership; those remain D2B/D3/D4. No receipt v3 content
+  digest is emitted or verified by production publication or consumption code;
+  `BUG-073`, `BUG-079` and `BUG-080` remain open.
 
 ### Deferred or unresolved
 

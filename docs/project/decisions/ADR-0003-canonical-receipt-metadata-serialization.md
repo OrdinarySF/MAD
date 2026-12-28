@@ -1,6 +1,6 @@
 # ADR-0003 — Canonical receipt metadata serialization, checksum input and recorded-byte newline
 
-- **Status:** Accepted — architectural direction; exact revision-3 contract proposed
+- **Status:** Accepted — architectural direction; revision-3 strict parser, canonical serializer and `metadataSha256` implemented in R1.0D2A (in review); writer activation proposed
 - **Decision date:** Not recorded separately; clarification recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director clarifications recorded in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1/§5.2; exact receipt v3 format remains subject to independent review and implementation acceptance
@@ -57,7 +57,23 @@ and duplicate-key rules.
 ### Implemented today
 
 - The revision-3 rules and four complete examples are published in the design
-  document; no production receipt v3 parser or canonical writer exists.
+  document.
+- **R1.0D2A (2026-12-27, branch `feat/r10d2a-receipt-v3-metadata`,
+  implementation commit `20d42fafe`, in review):**
+  `MAD/Source/MADReceiptV3JSON.{h,m}` implements the strict UTF-8/JSON parser
+  (duplicate-key rejection before dictionary conversion including
+  escaped-equivalent keys, surrogate/escape rules, exact canonical integer
+  tokens and range, no booleans/nulls, documented 256-level nesting limit), the
+  canonical serializer (code-point key order, explicit escapes, literal UTF-8,
+  no normalization) and canonical receipt-file framing. `MADReceiptV3*.{h,m}`
+  implements `metadataSha256` over the domain separator and canonical payload
+  (no trailing newline), validates digest before semantic use and exposes
+  exact payload/checksum-input/canonical-file bytes for parsed receipts. The
+  production reader accepts benign key reordering and whitespace (semantic
+  canonical digest) and does not require canonical input bytes; the canonical
+  writer file form is implemented but no production path emits v3 receipts
+  yet (D4 pending). Permanent Apple/Linux/Windows tests consume the committed
+  D1.5 vectors and fixtures directly.
 - R1.0D1.5 adds permanent conformance fixtures, independently fixed expected
   bytes/digests and a standard-library reference checker under
   `scripts/conformance/`. The fixtures protect the proposed contract, not a

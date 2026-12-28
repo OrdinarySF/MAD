@@ -5,8 +5,9 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-27. **Integrated master at this date:** `3f1349302`
-(PR #144 merged R1.0D1.5 Architecture Decision Records and independent receipt
+**Snapshot date:** 2026-12-28. **Integrated master at this date:** `154235ac0`
+(PR #147 merged the BUG-086 private-storage descriptor double-close correction; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
 receipt-v3/verified-consumption
@@ -166,32 +167,40 @@ cooperative cancellation/test synchronization).
   (specification conformance only; no production receipt enforcement or
   user-facing capability). Details and verification stay in the PR/review
   record.
+- **Owner-private managed result storage (BUG-083, merged in PR #145 at
+  `282a9b55e`).** `MADFoundation/Source/MADPrivateStorage.{h,m}` enforces
+  owner-private managed cache namespaces and artifacts (POSIX/Apple
+  `0700`/`0600` with Apple ACL checks; Windows protected per-user DACLs on
+  local persistent-ACL volumes; refusal of protected/unsafe/shared/network
+  locations and links), with active-SQLite-lifetime coordination, safe repair
+  of recognizable existing namespaces, untrusted parameter-key refusal with
+  deliberate recovery, failed-reopen propagation and structured errors.
+  Report definitions remain shareable; explicit exports are unchanged.
+  Execution-context binding, explicit sharing and historical snapshots remain
+  pending `DESIGN-017`/`DESIGN-016`; the fixed-bug record is in
+  `BUGS_FIXED.md`. PR #147 merged BUG-086 at master `154235ac0`
+  (single-close `MADPrivateStorage` POSIX write/copy correction plus
+  publication-lock/pin diagnostics; `BUG-086` fixed and moved to
+  `BUGS_FIXED.md`).
 
 ## Candidates for upcoming work
 
-- **BUG-083 owner-private managed result storage (in review on branch
-  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`,
-  `daf936e4b` for the independent-review correction and `261b3829d` for the
-  final targeted reconciliation, not merged).**
-  Implements the approved filesystem privacy portion of ADR-0004/DESIGN-017
-  without receipt v3 or execution-context binding: a shared
-  `MADPrivateStorage` boundary enforces owner-only modes/Apple ACL checks and
-  Windows protected per-user DACLs for managed cache namespaces, row
-  databases, maps, receipts, keys, markers, locks, pins/stage and
-  scratch/session workspaces; recognizable existing MAD namespaces are safely
-  tightened without recursive migration or unrelated-file changes; protected
-  containers, links/reparse points, ownership mismatches and
-  network/roamed cache locations are refused with structured errors,
-  preserving definitions, explicit export destinations and previous healthy
-  publications. The correction pass adds active-SQLite-lifetime coordination
-  (metadata-only validation, DatabaseInUse repair refusal, SQLite backup copy),
-  failed-reopen/ArrayCaching failure propagation, validation-vs-provenance
-  boundaries, the owner-policy untrusted parameter-key refusal with deliberate
-  recovery, and child-first partial-repair sequencing/retry. Report
-  definitions remain shareable. Platform verification, live-provider matrix,
-  performance evidence, limits and the fixed-bug record are retained in the
-  PR/review record; execution-context binding and explicit sharing remain
-  pending `DESIGN-017`.
+- **R1.0D2A receipt v3 metadata infrastructure (in review on branch
+  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`; integrated with merged master `154235ac07392a8debc919795fb6e3a9e65c85d5` for revalidation, not merged).** Implements the Engineering Director-approved R1.0D2A metadata
+  portion of the receipt v3 revision-3 design in `MAD/Source/MADReceiptV3*.{h,m}`:
+  strict UTF-8/JSON parsing with duplicate-key/Unicode/exact-integer rules,
+  canonical JSON/`metadataSha256`/single-LF receipt framing, immutable receipt
+  and entry/column/integrity/source/parameter/context/map-marker models,
+  internal semantic validation and expectation-based contextual validation
+  with distinct malformed/inconsistent/unsupported/incomplete/context/definition
+  and evidence-unavailable outcomes, checked-facts completion honesty (failed/incomplete comparisons never establish a fact; warning-bearing bits do not imply exact equality), sentinel-safe dynamic diagnostic placeholders and permanent
+  Apple/Linux/Windows tests consuming the committed D1.5 conformance corpus.
+  Existing writers still emit v1/v2 and existing readers refuse a v3
+  generation receipt as unsupported (never legacy). Verified-result ownership,
+  content verification, retained-map parsing from verified bytes, consumer
+  and delivery integration, writer/commit activation, derived layout
+  identity, native presentation/recovery and historical snapshots remain
+  pending D2B–D6/`DESIGN-016`; `BUG-073`, `BUG-079` and `BUG-080` remain open.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -235,11 +244,16 @@ cooperative cancellation/test synchronization).
   shared streaming SHA-256 component and revision-3 design clarifications
   merged in PR #143 at `34c35e383` (implementation still proposal-only for
   receipt format/behavior); R1.0D1.5 Architecture Decision Records and
-  independent receipt conformance fixtures/checker are in review on branch
-  `feat/r10d15-adr-conformance-fixtures` (not merged; documentation/fixture-only,
-  no capability change); R1.0D
-  publication content integrity implementation (`BUG-073`, `BUG-079`,
-  `BUG-080`); R1.0E
+  independent receipt conformance fixtures/checker merged in PR #144 at
+  `3f1349302` (documentation/fixture-only, no capability change); BUG-083
+  owner-private managed result storage merged in PR #145 at `282a9b55e`;
+  R1.0D2A receipt v3 metadata infrastructure is in review on branch
+  `feat/r10d2a-receipt-v3-metadata` integrated with master `154235ac0` (metadata only; no writer/consumption/
+  content verification); R1.0D2B verified-result ownership, content
+  verification and SQLite lifetime integration; R1.0D3 consumer/delivery
+  integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
+  identity; R1.0D publication content integrity implementation (`BUG-073`,
+  `BUG-079`, `BUG-080`); R1.0E
   pinned verification and durability/performance acceptance (`DEBT-016`,
   `DEBT-017`); then R1.1 independent numerical verification, R1.2 relational and
   reporting correctness, R1.3 expanded fault injection and recovery, and 3E.3C

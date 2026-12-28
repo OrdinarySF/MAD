@@ -1,6 +1,6 @@
 # ADR-0005 — Immutable execution provenance, separate execution/publication time and presentation-only edits
 
-- **Status:** Accepted — architectural direction; v3 implementation proposed
+- **Status:** Accepted — architectural direction; receipt v3 provenance metadata representation/validation implemented in R1.0D2A (in review); writer/save/promotion integration proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director direction in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1 items 6–7 and §7; implementation remains proposed
@@ -68,8 +68,19 @@ Separate the conceptual identities and keep provenance immutable:
 - v1/v2 same-path presentation saves can restamp `definitionSha256` under the
   conditions above; Save As does not restamp; serve preview promotion creates a
   new publication with new `publishedAt` and preserves the generation UUID but
-  has no explicit original execution ID/time. No receipt v3 field or
-  execution-definition digest scheme is implemented.
+  has no explicit original execution ID/time. No production execution-definition
+  digest capture, v3 writer or promotion path is implemented.
+- **R1.0D2A (2026-12-27, branch `feat/r10d2a-receipt-v3-metadata`,
+  implementation commit `20d42fafe`, in review):** the receipt v3 metadata model
+  represents `publicationId`, `execution.{id,executedAt}`, `publishedAt`,
+  `documentRevisionSha256` and `executionDefinition.{scheme,digest}`, validates
+  strict UTC calendar timestamps and `executedAt <= publishedAt`, keeps
+  publication identity distinct from generations/execution ID, and reports a
+  supplied differing current document revision only as the
+  `presentation_only_revision_difference` warning. Execution-definition digest
+  computation/capture, immutable v3 writes, save/edit/promotion integration and
+  restamp reachability changes remain D3/D4; `BUG-084` remains open
+  Investigate.
 - R1.0D1.5 adds conformance expectations for timestamp ordering/calendar
   validity, execution-definition/context/parameter binding and presentation-only
   revision warning; these are reference fixtures, not production enforcement.

@@ -73,7 +73,11 @@ raced.
   verified-bytes path is implemented. R1.0A/R1.0B validate structure/count/schema
   at load time, and R1.0D1 (PR #143, `34c35e383`) provides the shared streaming
   SHA-256 primitive, but existing enumerator/export paths still open read-only
-  connections through pathnames.
+  connections through pathnames. R1.0D2A (2026-12-27, implementation commit
+  `20d42fafe`, in review) adds receipt v3 metadata and map-marker observation
+  validation only; it opens no row/map files and provides no verified-result
+  handle, descriptor ownership, SQLite connection factory or pathname-
+  replacement protection. Those remain D2B/D3 work.
 - Identity/pathname replacement experiments are private R1.0C evidence, not
   permanent production tests.
 

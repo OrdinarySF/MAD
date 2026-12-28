@@ -1,6 +1,6 @@
 # ADR-0004 — Private results by default, shared definitions, explicit distribution and separate execution/access context
 
-- **Status:** Accepted — architectural direction; owner-private filesystem storage implemented in review (BUG-083); execution-context/import details proposed
+- **Status:** Accepted — architectural direction; owner-private filesystem storage merged in PR #145 at `282a9b55e` (BUG-083 fixed); execution-context metadata model/validation implemented in R1.0D2A (in review); descriptor/key/import details proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification and R1.0C review reconciliation
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Owner product context and Engineering Director directions in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1, §2; implementation details remain proposed
@@ -64,9 +64,9 @@ distribution design is not authorized here.
 
 - Owner-private managed result storage (BUG-083, authorized implementation
   branch `fix/bug083-private-result-storage`, implementation/tests commit
-  `54537b0f6`, independent-review correction commit `daf936e4b`, and final
-  targeted reconciliation commit `261b3829d` on the same branch, in review
-  until merged):
+  `54537b0f6`, independent-review correction commit `daf936e4b`, final
+  targeted reconciliation commit `261b3829d`; merged in PR #145 at master
+  `282a9b55e`, fixed record in `BUGS_FIXED.md`):
   `MADFoundation/Source/MADPrivateStorage.{h,m}` establishes and validates the
   filesystem privacy boundary for MAD-managed cache namespaces and artifacts
   (row databases, maps, receipts, markers, keys, telemetry, locks, pins/stage
@@ -97,9 +97,17 @@ distribution design is not authorized here.
   context identity. Existing parameter identity prevents plaintext value
   persistence and detects value mismatch within the same cache key; it does not
   bind the execution account/profile/session.
-- No receipt v3, execution-context binding, explicit sharing/import contract or
-  historical snapshot is implemented. `DESIGN-017` remains pending for the
-  execution-context descriptor/key/sharing decisions.
+- **R1.0D2A (2026-12-27, branch `feat/r10d2a-receipt-v3-metadata`,
+  implementation commit `20d42fafe`, in review):** the immutable receipt v3
+  metadata model represents `executionContext` (`MAD-EXECUTION-CONTEXT-V1`,
+  `user-local`, `keyId`, `binding`) and opaque `MAD-SOURCE-IDENTITY-V1`
+  sources; validation requires every `sources[].identity.keyId` to equal the
+  receipt's own `executionContext.keyId` (`inconsistent_metadata` if
+  contradictory) and compares coherent receipts against supplied current
+  context keyId/binding (`context_incompatible` on mismatch). No local
+  execution-context descriptor/key derivation, capture, explicit sharing/import
+  contract or historical snapshot is implemented. `DESIGN-017` remains
+  pending for descriptor/key/sharing decisions.
 
 ### Deferred or unresolved
 

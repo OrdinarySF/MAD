@@ -11,7 +11,7 @@ plan for the portable store, which is its own track (§4.2 / `TASKS.md` §9). Wo
 Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day against `master` at
 `c6e5cab0f`, once the user settled what the core task is.
 
-> **Status note (2026-12-14; refreshed 2026-12-27):** The sections below are a historical plan; they are kept for context
+> **Status note (2026-12-14; refreshed 2026-12-28):** The sections below are a historical plan; they are kept for context
 > and is not current status or a task queue. Statements below that the `mad` CLI
 > does not ship, that plaintext `--credentials user:pass` may be accepted, or that
 > the unimplemented CLI surface is two verbs are superseded: the CLI is part of
@@ -28,7 +28,7 @@ Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day again
 
 ## Current roadmap (2026-12-20)
 
-Refreshed 2026-12-27. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
+Refreshed 2026-12-28. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
 context and its anchors remain valid; where it conflicts with this section or
 [STATUS.md](../STATUS.md), the current snapshot and the registers govern. Planning order
 is not authorization to start work; `TASKS.md` remains the approved engineering queue,
@@ -59,6 +59,18 @@ and `TODO.md` is never edited by agents.
   result-schema integrity (`BUG-076`, `BUG-077` and `BUG-078` fixed and moved
   to `BUGS_FIXED.md`; native UI paths source-audited only; UI-095 open).
   Live-provider suites remain conditional on available test servers.
+- PR #145 merged BUG-083 owner-private managed result storage at master
+  `282a9b55e` (owner-private managed cache namespaces/artifacts on
+  Apple/Linux/Windows, active-SQLite-lifetime coordination, safe tightening of
+  recognizable existing namespaces, structured privacy errors; `BUG-083` fixed
+  and moved to `BUGS_FIXED.md`). Execution-context binding, explicit sharing and
+  historical snapshots remain pending `DESIGN-017`/`DESIGN-016`.
+- PR #147 merged BUG-086 at master `154235ac0` (code/tests commit `d25612007`,
+  final branch head `b07df66df`): `MADPosixWriteDataPrivate` and
+  `MADPosixCopyFilePrivate` now close each temporary descriptor once, removing
+  the process-fd double-close that caused PR #146 concurrent exporter failures;
+  publication lock/pin errors preserve underlying causes and render-pin failures
+  log safe fields. `BUG-086` fixed and moved to `BUGS_FIXED.md`.
 - The R0 engineering assessment and the R1.0 Authoritative Result Integrity
   experimental investigation (2026-12-21, assessed at `bfa9cbfd`) are complete, and
   Stage R1.0G established the governance baseline: `UI_COVERAGE.md` (authoritative
@@ -132,19 +144,17 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
-- **BUG-083 owner-private managed result storage (in review on
-  `fix/bug083-private-result-storage`, implementation/tests commits `54537b0f6`,
-  `daf936e4b` for the independent-review correction and `261b3829d` for the
-  final targeted reconciliation, not merged).**
-  Implements the approved filesystem privacy boundary only: owner-private
-  managed cache namespaces and artifacts on Apple/Linux/Windows, safe tightening
-  of recognizable existing MAD namespaces, refusal of protected/unsafe/shared/
-  network locations and links, preserved definitions/exports/previous
-  publications, active SQLite lock/lifetime coordination, failed-reopen
-  propagation, owner-policy parameter-key refusal/recovery, child-first partial
-  repair, structured privacy errors, and cross-platform/live-provider/
-  performance evidence in the private review and PR artifacts.
-  Execution-context binding and explicit sharing remain pending `DESIGN-017`.
+- **R1.0D2A receipt v3 metadata infrastructure (in review on
+  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`; integrated with merged master `154235ac07392a8debc919795fb6e3a9e65c85d5` for revalidation, not
+  merged).**
+  Implements the approved R1.0D2A metadata read contract, canonical
+  serialization, identity model and semantic validation in
+  `MAD/Source/MADReceiptV3*.{h,m}`, with permanent Apple/Linux/Windows tests
+  consuming the committed D1.5 conformance corpus. Existing writers emit
+  v1/v2 and existing readers refuse v3 generation receipts as unsupported;
+  no verified-result ownership, file content verification, consumer/delivery
+  integration, writer activation, layout identity or native UI is enabled.
+  Pending D2B–D6 and `BUG-073`/`BUG-079`/`BUG-080` remain open.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -155,12 +165,15 @@ and `TODO.md` is never edited by agents.
   in PR #143; R1.0D1.5 Architecture Decision Records and independent receipt
   conformance fixtures/checker merged in PR #144 at `3f1349302`
   (documentation/fixture-only); `BUG-083` owner-private managed result storage
-  implemented in review on `fix/bug083-private-result-storage` (filesystem
-  ownership only; no receipt v3 or execution-context binding; independent-review
-  correction commits `daf936e4b`, `261b3829d`); R1.0D
-  publication content integrity implementation (`BUG-073`, `BUG-079`,
-  `BUG-080`, `BUG-084`) with the D1 digest component independent and required
-  readers/
+  merged in PR #145 at `282a9b55e`; PR #147 merged BUG-086 private-storage
+  descriptor fix at `154235ac0`; R1.0D2A receipt v3 metadata infrastructure
+  in review on `feat/r10d2a-receipt-v3-metadata` integrated with master
+  `154235ac0` (metadata only); R1.0D2B
+  verified-result ownership/content verification; R1.0D3 consumer/delivery
+  integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
+  identity; R1.0D publication content integrity implementation (`BUG-073`,
+  `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and
+  required readers/
   verified consumption before gated v3 writer activation (no permanent
   dual-write); R1.0E pinned verification and
   durability/performance acceptance (`DEBT-016`, `DEBT-017`); R1.1 independent

@@ -1,29 +1,41 @@
 # Receipt v3, verified result ownership and private execution — proposed architecture
 
 **Status:** proposed architecture and specification, **independent-review
-reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**.
-**Not approved; not implemented.** Nothing in this document authorizes
-production source, test, persistent-format, UI, CI or dependency changes,
+reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**;
+**R1.0D2A receipt v3 metadata infrastructure implemented (in review).** The
+Engineering Director's R1.0D2A assignment (2026-12-27) authorized production
+implementation of this revision-3 metadata read contract, canonical
+serialization, identity model and semantic validation only. That metadata
+infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`
+(implementation commit `20d42fafe` plus independent-review correction `0e2c8a7bd` on branch
+`feat/r10d2a-receipt-v3-metadata`, in review); verified-result ownership
+(D2B), consumer and delivery integration (D3), writer activation (D4),
+derived layout identity (D5), native presentation/recovery (D6), a
+compatibility baseline and historical snapshots remain unimplemented and
+unapproved. Nothing in this document authorizes other production source,
+test, persistent-format, UI, CI or dependency changes, other
 R1.0D/R1.0E implementation, or merge. The owner-approved directions are only
 those recorded in [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) §1–§4
 (D1–D4) and the owner/Engineering Director directions summarized in §0.1
 below. No final persistent specification or compatibility baseline is adopted
-here, and no implementation approval is claimed. Revision 3 records approved
-Engineering Director clarifications only: canonical receipt serialization
-(§5.2), privacy-consistent opaque source identities (§2.3, §5.3, schema and
-examples), commit-attempt `publishedAt` finalization and maintenance
-revalidation (§4.2–§4.5), verified-result adapter proof/fallback requirements
-(§3.3–§3.6), and activation prerequisites (§10.1). The R1.0D1 streaming
-SHA-256 component is implemented separately as shared infrastructure; no
-receipt format, SQLite row handling or publication behavior was implemented.
+here. Revision 3 records approved Engineering Director clarifications only:
+canonical receipt serialization (§5.2), privacy-consistent opaque source
+identities (§2.3, §5.3, schema and examples), commit-attempt `publishedAt`
+finalization and maintenance revalidation (§4.2–§4.5), verified-result adapter
+proof/fallback requirements (§3.3–§3.6), and activation prerequisites (§10.1).
+The R1.0D1 streaming SHA-256 component is implemented separately as shared
+infrastructure; no SQLite row handling, content verification, writer or
+consumer behavior is implemented by R1.0D2A.
 
 **Base revision:** `f5aebeb0b` (merge of PR #142, R1.0C revision 2; R1.0B
 originated at `bef96a590`). Revision 3 applies the Engineering Director
 clarifications requested with the R1.0D1 assignment and reconciles the
 independent architecture review of commit
 `d1e107469aa7d9325e382be17a794b7caab3f17d`; it merged in PR #143 at
-`34c35e383` (implementation branch `feat/r10d1-streaming-sha256`). Production
-receipt v3 remains unimplemented.
+`34c35e383` (implementation branch `feat/r10d1-streaming-sha256`). R1.0D2A is
+based on master `282a9b55e` (merge of PR #145, BUG-083 owner-private managed
+result storage). Production receipt v3 writer/consumption behavior remains
+unimplemented.
 
 **Related records:** [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md),
 [`MAD_LAYOUT_CACHE.md`](MAD_LAYOUT_CACHE.md),
@@ -1282,6 +1294,16 @@ Adding them requires the DESIGN-008/3E.3C logical field contract, a new
 capability token and a defined receipt extension/version (§9.3); v3 does not
 pretend to guarantee them.
 
+**R1.0D2A implementation clarification (2026-12-27):** the implemented
+metadata validator accepts the known `MADDataType` tokens (excluding the enum
+gap), requires each type's deterministic encoding token, and permits an
+authoritative `scale` only on `MADDataTypeDecimal` and `MADDataTypeNumber`
+with a positive value 1–38. Unknown type tokens are `unsupported_publication`;
+`scale` on any other logical type is `inconsistent_metadata`; scale values
+outside 1–38 are malformed metadata. `dataPercision` is never reinterpreted as
+general precision and no precision, nullability or temporal semantics are
+inferred. `DESIGN-008` remains the separate pending field-contract decision.
+
 ### 5.6 Validation order, failure categories and verification states
 
 A v3 reader validates in order, failing closed at the first blocking category:
@@ -1318,6 +1340,33 @@ additions): `malformed_receipt`, `inconsistent_metadata`,
 substitution/refresh/credentials/destination change; diagnostics identify
 receipt field/entry/file role/generation token/reason without row values,
 parameter values, account secrets or credentials.
+
+**R1.0D2A implementation clarification (2026-12-27):** the implemented
+validator treats an internally contradictory `sources[].identity.keyId` and
+the receipt's own `executionContext.keyId` as `inconsistent_metadata` before
+any current-context comparison; an internally coherent receipt whose required
+execution context differs from the independently supplied current context is
+`context_incompatible`. Missing required external verification evidence is
+reported as a distinct `verification_evidence_unavailable` outcome (not a
+receipt failure category and never a metadata-validated claim). Implemented
+metadata behavior, the conformance coverage matrix and pending D2B–D6
+responsibilities are recorded in
+[`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md).
+
+**R1.0D2A independent-review correction (2026-12-27, commit `0e2c8a7bd`):**
+Diagnostics retain precise paths for known schema members and safe positional
+indices; unknown member names and dynamic node identifiers that have not
+passed syntax validation are represented by the safe placeholder
+`<unexpected>` instead of echoing the supplied name, and receipt values are
+never included in diagnostic representations. `checkedFacts` sets a bit only
+after the complete comparison satisfies its applicable policy: a failed,
+unavailable or incomplete comparison (including a collection-level check that
+stops at a later source, node, marker or observation) does not establish that
+fact, while previously completed successful facts remain visible on failed or
+evidence-unavailable results. The warning-bearing `AuxiliaryStableMap` and
+`DocumentRevision` bits mean the supplied comparison completed under its
+policy (including stale-auxiliary or presentation-only difference warnings),
+not exact identity equality; inspect `warnings`.
 
 **Verification states** are defined separately in §6.1. Metadata-only surfaces
 never claim content verification; structure-valid/content-unchecked results
