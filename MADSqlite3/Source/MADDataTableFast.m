@@ -1338,6 +1338,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	}
 	NSString *sql = [[NSString alloc] initWithFormat:@"SELECT COUNT(*) FROM %@;", [self tableName]];
 	sqlite3_stmt *statement = NULL;
+	MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindRecount);
 	int prepareResult = sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL);
 	if (prepareResult != SQLITE_OK || statement == NULL) {
 		const char *message = sqlite3_errmsg(handle);

@@ -298,8 +298,9 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 @property (nonatomic, readonly) MADVerifiedResultOperation operation;
 @property (nonatomic, readonly, copy) NSString *publicationId;
 @property (nonatomic, readonly, copy) NSString *metadataSha256;
-/// Requested query identifiers in deterministic observation order; nil/empty
-/// requests resolve to the handle's ordered eager-selection entries.
+/// Requested query identifiers in deterministic observation order, captured as
+/// immutable canonical strings; nil/empty requests resolve to the handle's
+/// ordered eager-selection entries.
 @property (nonatomic, readonly, copy) NSArray<NSString *> *selectedQueryIdentifiers;
 @property (nonatomic, readonly, copy) NSArray<MADVerifiedResultEntryObservation *> *entries;
 /// YES only after a complete metadata validation with required evidence.
@@ -335,11 +336,17 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 @property (nonatomic, readonly, copy, nullable) NSError *failureError;
 /// YES when the failure was cancellation; cancellation never claims damage.
 @property (nonatomic, readonly) BOOL cancelled;
-/// Cumulative handle work counters captured when the observation was produced.
+/// Cumulative handle-wide completed verification/copy counters captured when
+/// the observation was produced; may include concurrent operations on the same
+/// handle.
 @property (nonatomic, readonly) uint64_t totalMapBytesVerified;
 @property (nonatomic, readonly) uint64_t totalRowBytesHashed;
 @property (nonatomic, readonly) uint64_t totalSnapshotBytesCopied;
-/// Work performed by this observation call (exact deltas; zero on reuse).
+/// Completed verified/copied bytes attributed to this observation call on the
+/// calling thread (zero on reuse).  Concurrent operations on other entries do
+/// not contribute.  Only completed verified/copied bytes are counted; partial
+/// attempted work from a failed read or hash and table/SQL decoding work are
+/// not included.
 @property (nonatomic, readonly) uint64_t mapBytesVerifiedDuringObservation;
 @property (nonatomic, readonly) uint64_t rowBytesHashedDuringObservation;
 @property (nonatomic, readonly) uint64_t snapshotBytesCopiedDuringObservation;
@@ -439,9 +446,12 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 											error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 /// Revalidates that `observation` belongs to this handle, names its current
-/// publication and entries, and that the handle is still live at the
-/// observation's state epoch.  Cheap (no whole-file hashing).  A stale or
-/// foreign observation is refused; its immutable recorded facts are unchanged.
+/// publication and entries in ordered correspondence with the recorded entry
+/// facts (including generation), and that the handle is still live at the
+/// observation's state epoch.  Cheap (no whole-file hashing).  A stale,
+/// foreign or selection-mismatched observation is refused; its immutable
+/// recorded facts are unchanged.  Validation alone never authorizes row
+/// consumption (check the operation and recorded decision separately).
 - (BOOL)validateObservation:(MADVerifiedResultObservation *)observation
 					   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
@@ -481,6 +491,13 @@ FOUNDATION_EXPORT void MADVerifiedResultSetTestMapLimits(uint64_t maximumColumnM
 /// is actually closed exactly once.  Used to exercise write/finalization error
 /// rollback and cleanup.  Production never calls this.
 FOUNDATION_EXPORT void MADVerifiedResultSetTestSnapshotCloseFailure(BOOL failNextClose);
+
+/// Test-only deterministic column-map read fault injection: when enabled, the
+/// next descriptor-backed column-map read reports the same IO /
+/// `column_map_read_failed` error as a failed raw read without altering the
+/// file.  Used to exercise lazy-map retry and classification.  Production never
+/// calls this.
+FOUNDATION_EXPORT void MADVerifiedResultSetTestMapReadFailure(BOOL failNextRead);
 
 NS_ASSUME_NONNULL_END
 

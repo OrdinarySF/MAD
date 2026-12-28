@@ -80,6 +80,7 @@ static int gMADVerifiedTestInterlockInstalled;
 static uint64_t gMADVerifiedTestMaximumColumnMapBytes;
 static uint64_t gMADVerifiedTestMaximumRetainedMapBytes;
 static BOOL gMADVerifiedTestSnapshotCloseFailure;
+static BOOL gMADVerifiedTestMapReadFailure;
 
 static uint64_t MADVerifiedMaximumColumnMapBytesValue(void) {
 	NSLock *lock = MADVerifiedTestCoordinationLock();
@@ -130,6 +131,22 @@ static BOOL MADVerifiedConsumeTestSnapshotCloseFailure(void) {
 	return value;
 }
 
+void MADVerifiedResultSetTestMapReadFailure(BOOL failNextRead) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	gMADVerifiedTestMapReadFailure = failNextRead;
+	[lock unlock];
+}
+
+static BOOL MADVerifiedConsumeTestMapReadFailure(void) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	BOOL value = gMADVerifiedTestMapReadFailure;
+	gMADVerifiedTestMapReadFailure = NO;
+	[lock unlock];
+	return value;
+}
+
 static void MADVerifiedRunInterlock(NSString *stage) {
 	if (__atomic_load_n(&gMADVerifiedTestInterlockInstalled, __ATOMIC_ACQUIRE) == 0) return;
 	NSLock *lock = MADVerifiedTestCoordinationLock();
@@ -137,6 +154,63 @@ static void MADVerifiedRunInterlock(NSString *stage) {
 	void (^block)(NSString *) = [gMADVerifiedTestInterlock copy];
 	[lock unlock];
 	if (block != NULL) block(stage);
+}
+
+#pragma mark - Per-operation work accounting
+
+/// Thread-local completed verification/copy accumulator for one observation call.
+/// Concurrent operations run on separate threads and therefore never contribute
+/// to each other's per-call fields; handle-wide cumulative counters remain
+/// separate and are captured under the handle lock at completion.
+@interface MADVerifiedWorkAccount : NSObject {
+@public
+	uint64_t mapBytes;
+	uint64_t rowBytes;
+	uint64_t copyBytes;
+}
+@end
+
+@implementation MADVerifiedWorkAccount
+@end
+
+static NSString * const MADVerifiedWorkAccountStackKey = @"MADVerifiedWorkAccountStack";
+
+static void MADVerifiedPushWorkAccount(MADVerifiedWorkAccount *account) {
+	if (account == nil) return;
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedWorkAccountStackKey];
+	if (![stack isKindOfClass:[NSMutableArray class]]) {
+		stack = [[NSMutableArray alloc] init];
+		dictionary[MADVerifiedWorkAccountStackKey] = stack;
+	}
+	[stack addObject:account];
+}
+
+static void MADVerifiedPopWorkAccount(void) {
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedWorkAccountStackKey];
+	if ([stack isKindOfClass:[NSMutableArray class]] && stack.count > 0) [stack removeLastObject];
+}
+
+static MADVerifiedWorkAccount *MADVerifiedCurrentWorkAccount(void) {
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedWorkAccountStackKey];
+	return [stack isKindOfClass:[NSMutableArray class]] ? stack.lastObject : nil;
+}
+
+static void MADVerifiedRecordVerifiedMapBytes(uint64_t bytes) {
+	MADVerifiedWorkAccount *account = MADVerifiedCurrentWorkAccount();
+	if (account != nil) account->mapBytes += bytes;
+}
+
+static void MADVerifiedRecordVerifiedRowBytes(uint64_t bytes) {
+	MADVerifiedWorkAccount *account = MADVerifiedCurrentWorkAccount();
+	if (account != nil) account->rowBytes += bytes;
+}
+
+static void MADVerifiedRecordCopiedSnapshotBytes(uint64_t bytes) {
+	MADVerifiedWorkAccount *account = MADVerifiedCurrentWorkAccount();
+	if (account != nil) account->copyBytes += bytes;
 }
 
 #pragma mark - Errors
@@ -286,8 +360,7 @@ static MADVerifiedFailureClass MADVerifiedClassifyFailure(NSError *rawError,
 		}
 		if ([category isEqualToString:@"content_digest_mismatch"] ||
 			[category isEqualToString:@"structural_damage"] ||
-			[category isEqualToString:@"inconsistent_metadata"] ||
-			[category isEqualToString:@"unsupported_publication"]) {
+			[category isEqualToString:@"inconsistent_metadata"]) {
 			if (MADVerifiedErrorHasResourceCause(effective)) {
 				if (outClassified != NULL) *outClassified = MADVerifiedResourceError(effective, effectiveReason, generation);
 				return MADVerifiedFailureClassUnavailable;
@@ -310,6 +383,11 @@ static MADVerifiedFailureClass MADVerifiedClassifyFailure(NSError *rawError,
 			} else if (outClassified != NULL) {
 				*outClassified = effective;
 			}
+			return MADVerifiedFailureClassUnavailable;
+		}
+		if (effective.code == MADVerifiedResultErrorUnsupportedPublication ||
+			[category isEqualToString:@"unsupported_publication"]) {
+			if (outClassified != NULL) *outClassified = effective;
 			return MADVerifiedFailureClassUnavailable;
 		}
 		if (MADVerifiedErrorHasResourceCause(effective)) {
@@ -822,6 +900,11 @@ static BOOL MADVerifiedReadDescriptorBytes(int fd,
 										   NSError **error) {
 	if (outData != NULL) *outData = nil;
 	if (!MADVerifiedRawSeekStart(fd, error)) return NO;
+	if (MADVerifiedConsumeTestMapReadFailure()) {
+		if (error) *error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"column_map_read_failed",
+			@"The retained column map could not be read.", nil, nil);
+		return NO;
+	}
 	if (expectedLength > (uint64_t)NSUIntegerMax) {
 		if (error) *error = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
 			@"The retained column map is too large for this build.", nil, nil);
@@ -2352,6 +2435,12 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 								 class:(MADVerifiedFailureClass)failureClass {
 	if (state == nil || classifiedError == nil) return;
 	[_lock lock];
+	if (state.invalid) {
+		// Terminal entry damage (and its preserved observed facts/error) cannot
+		// be overwritten by a later concurrent success or unavailability.
+		[_lock unlock];
+		return;
+	}
 	switch (failureClass) {
 		case MADVerifiedFailureClassConfirmedDamage:
 			state.tableKindVerified = NO;
@@ -2406,6 +2495,10 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	if (failureClass == MADVerifiedFailureClassNone && tableObservation != nil &&
 		tableObservation.structurallyConsistent) {
 		[_lock lock];
+		if (state.invalid) {
+			[_lock unlock];
+			return;
+		}
 		BOOL changed = state.structureState != MADVerifiedResultStructureStateValid ||
 			state.observedRowCount == nil ||
 			![state.observedRowCount isEqualToNumber:tableObservation.observedRowCount] ||
@@ -2422,6 +2515,10 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	// Structural failure: keep the observed count when the SQLite count was
 	// actually observed (for example a count mismatch), otherwise report unknown.
 	[_lock lock];
+	if (state.invalid) {
+		[_lock unlock];
+		return;
+	}
 	if (tableObservation != nil) {
 		state.observedRowCount = tableObservation.observedRowCount;
 	} else {
@@ -2606,6 +2703,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		}
 		[_lock lock];
 		_totalRowBytesVerified += state.receiptEntry.integrity.rowFileBytes;
+		MADVerifiedRecordVerifiedRowBytes(state.receiptEntry.integrity.rowFileBytes);
 		[_lock unlock];
 	}
 	return YES;
@@ -3241,7 +3339,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			if (declaredMapBytes > MADVerifiedMaximumColumnMapBytesValue()) {
 				NSError *tooLarge = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
 					@"The retained column map is too large for this build.", state.generation, nil);
-				[self markEntryInvalid:state error:tooLarge actions:actions];
+				// A capacity/unsupported refusal is diagnostic, not corruption:
+				// leave the entry retryable and let the caller record Unavailable.
 				if (error != NULL) *error = tooLarge;
 				return NO;
 			}
@@ -3263,7 +3362,17 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				if (MADVerifiedErrorIsCancellation(mapError)) {
 					[self markHandleCancelledWithError:mapError actions:actions];
 				} else {
-					[self markEntryInvalid:state error:mapError actions:actions];
+					NSError *classified = nil;
+					MADVerifiedFailureClass cls = MADVerifiedClassifyFailure(mapError, nil, state.generation, &classified);
+					if (classified == nil) classified = mapError;
+					mapError = classified;
+					if (cls == MADVerifiedFailureClassConfirmedDamage) {
+						[self markEntryInvalid:state error:classified actions:actions];
+					} else if (cls == MADVerifiedFailureClassCancelled) {
+						[self markHandleCancelledWithError:classified actions:actions];
+					}
+					// IO/resource/unsupported refusals remain retryable; the
+					// caller records them as Unavailable without damage.
 				}
 				if (error != NULL) *error = mapError;
 				return NO;
@@ -3273,6 +3382,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			state.observedColumnMapSha256 = observation.observedColumnMapSha256;
 			state.observedColumnMapBytes = (uint64_t)observation.observedColumnMapBytes.unsignedLongLongValue;
 			_totalMapBytesVerified += mapBytes;
+			MADVerifiedRecordVerifiedMapBytes(mapBytes);
 			[self bumpStateEpochLocked];
 			[_lock unlock];
 		}
@@ -3415,6 +3525,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				state.digestVerified = YES;
 				[self bumpStateEpochLocked];
 				_totalRowBytesVerified += observed;
+				MADVerifiedRecordVerifiedRowBytes(observed);
 				_adapterUsed = MADVerifiedResultAdapterDescriptorPath;
 				[_lock unlock];
 			} else {
@@ -3592,7 +3703,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				state.digestVerified = YES;
 				[self bumpStateEpochLocked];
 				_totalRowBytesVerified += receiptEntry.integrity.rowFileBytes * 2ULL;
+				MADVerifiedRecordVerifiedRowBytes(receiptEntry.integrity.rowFileBytes * 2ULL);
 				_totalSnapshotBytesCopied += copied;
+				MADVerifiedRecordCopiedSnapshotBytes(copied);
 				_adapterUsed = MADVerifiedResultAdapterPrivateSnapshot;
 				[_lock unlock];
 			}
@@ -3683,7 +3796,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		if ([failure.domain isEqualToString:MADVerifiedResultErrorDomain]) {
 			NSString *category = failure.userInfo[MADVerifiedResultFailureCategoryErrorKey];
 			if ([category isEqualToString:@"content_digest_mismatch"] || [category isEqualToString:@"structural_damage"] ||
-				[category isEqualToString:@"inconsistent_metadata"] || [category isEqualToString:@"unsupported_publication"]) {
+				[category isEqualToString:@"inconsistent_metadata"]) {
 				cls = MADVerifiedFailureClassConfirmedDamage;
 			}
 		}
@@ -3868,9 +3981,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			requestFailure:(NSError *)requestFailure
 			 invalidRequest:(BOOL)invalidRequest
 			selectionOwned:(BOOL)selectionOwned
-				 mapBefore:(uint64_t)mapBefore
-				 rowBefore:(uint64_t)rowBefore
-				copyBefore:(uint64_t)copyBefore
+			  workAccount:(MADVerifiedWorkAccount *)workAccount
 				   failure:(NSError * _Nullable __autoreleasing * _Nullable)errorOut {
 	[_lock lock];
 	uint64_t mapAfter = _totalMapBytesVerified;
@@ -3900,7 +4011,11 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		if (entryFailure != nil) entry.rowConsumptionPermitted = NO;
 		[entryObservations addObject:entry];
 	}
-	observation.selectedQueryIdentifiers = requested ?: @[];
+	NSMutableArray<NSString *> *canonicalSelected = [NSMutableArray arrayWithCapacity:requested.count];
+	for (NSString *identifier in requested) {
+		[canonicalSelected addObject:[identifier copy]];
+	}
+	observation.selectedQueryIdentifiers = [canonicalSelected copy];
 	observation.entries = [entryObservations copy];
 	observation.handleIdentifier = _handleIdentifier ?: @"";
 	observation.stateEpoch = epoch;
@@ -3908,9 +4023,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	observation.totalMapBytesVerified = mapAfter;
 	observation.totalRowBytesHashed = rowAfter;
 	observation.totalSnapshotBytesCopied = copyAfter;
-	observation.mapBytesVerifiedDuringObservation = mapAfter >= mapBefore ? mapAfter - mapBefore : 0;
-	observation.rowBytesHashedDuringObservation = rowAfter >= rowBefore ? rowAfter - rowBefore : 0;
-	observation.snapshotBytesCopiedDuringObservation = copyAfter >= copyBefore ? copyAfter - copyBefore : 0;
+	observation.mapBytesVerifiedDuringObservation = workAccount != nil ? workAccount->mapBytes : 0;
+	observation.rowBytesHashedDuringObservation = workAccount != nil ? workAccount->rowBytes : 0;
+	observation.snapshotBytesCopiedDuringObservation = workAccount != nil ? workAccount->copyBytes : 0;
 	NSError *firstFailure = nil;
 	for (NSString *identifier in requested) {
 		NSError *entryFailure = entryFailures[identifier];
@@ -4001,10 +4116,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	if (error != NULL) *error = nil;
 	MADVerifiedResultObservation *observation = [[MADVerifiedResultObservation alloc] init];
 	observation.operation = operation;
+	MADVerifiedWorkAccount *workAccount = [[MADVerifiedWorkAccount alloc] init];
+	MADVerifiedPushWorkAccount(workAccount);
 	[_lock lock];
-	uint64_t mapBefore = _totalMapBytesVerified;
-	uint64_t rowBefore = _totalRowBytesVerified;
-	uint64_t copyBefore = _totalSnapshotBytesCopied;
 	observation.publicationId = _publicationId ?: @"";
 	observation.metadataSha256 = _metadataSha256 ?: @"";
 	observation.metadataValidated = _metadataValidated;
@@ -4027,7 +4141,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"invalid_operation",
 			@"The requested observation operation is not supported.", nil, nil);
 	} else if (queryIdentifiers == nil || queryIdentifiers.count == 0) {
-		requested = defaultSelected;
+		requested = [defaultSelected copy];
 		if (requested.count == 0) {
 			invalidRequest = YES;
 			requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"empty_selection",
@@ -4043,20 +4157,23 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					@"A requested result entry identifier is malformed.", nil, nil);
 				break;
 			}
-			if ([seen containsObject:identifier]) {
+			// Capture an immutable canonical string now; caller-owned mutable
+			// strings must not be able to rewrite this observation later.
+			NSString *canonicalIdentifier = [((NSString *)identifier) copy];
+			if ([seen containsObject:canonicalIdentifier]) {
 				invalidRequest = YES;
 				requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"duplicate_query_identifier",
 					@"A requested result entry identifier is duplicated.", nil, nil);
 				break;
 			}
-			[seen addObject:identifier];
-			if (entriesByQuery[identifier] == nil) {
+			[seen addObject:canonicalIdentifier];
+			if (entriesByQuery[canonicalIdentifier] == nil) {
 				invalidRequest = YES;
 				requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
 					@"The requested result entry is not part of this verified publication.", nil, nil);
 				break;
 			}
-			[ordered addObject:(NSString *)identifier];
+			[ordered addObject:canonicalIdentifier];
 		}
 		requested = [ordered copy];
 	}
@@ -4067,10 +4184,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				  requestFailure:requestFailure
 				  invalidRequest:YES
 				  selectionOwned:NO
-					   mapBefore:mapBefore
-					   rowBefore:rowBefore
-					  copyBefore:copyBefore
+					workAccount:workAccount
 						 failure:error];
+		MADVerifiedPopWorkAccount();
 		return observation;
 	}
 	if (!handleLive) {
@@ -4082,10 +4198,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				  requestFailure:failure
 				  invalidRequest:NO
 				  selectionOwned:YES
-					   mapBefore:mapBefore
-					   rowBefore:rowBefore
-					  copyBefore:copyBefore
+					workAccount:workAccount
 						 failure:error];
+		MADVerifiedPopWorkAccount();
 		return observation;
 	}
 	if (MADVerifiedCancellationRequested(cancellation)) {
@@ -4099,10 +4214,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				  requestFailure:cancelled
 				  invalidRequest:NO
 				  selectionOwned:YES
-					   mapBefore:mapBefore
-					   rowBefore:rowBefore
-					  copyBefore:copyBefore
+					workAccount:workAccount
 						 failure:error];
+		MADVerifiedPopWorkAccount();
 		return observation;
 	}
 	if (operation == MADVerifiedResultOperationInspectMetadata) {
@@ -4112,10 +4226,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				  requestFailure:nil
 				  invalidRequest:NO
 				  selectionOwned:YES
-					   mapBefore:mapBefore
-					   rowBefore:rowBefore
-					  copyBefore:copyBefore
+					workAccount:workAccount
 						 failure:error];
+		MADVerifiedPopWorkAccount();
 		return observation;
 	}
 	NSMutableDictionary<NSString *, NSError *> *entryFailures = [NSMutableDictionary dictionary];
@@ -4187,10 +4300,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			  requestFailure:nil
 			  invalidRequest:NO
 			  selectionOwned:YES
-				   mapBefore:mapBefore
-				   rowBefore:rowBefore
-				  copyBefore:copyBefore
+				workAccount:workAccount
 					 failure:error];
+	MADVerifiedPopWorkAccount();
 	return observation;
 }
 
@@ -4227,10 +4339,44 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			@"The observation's metadata is not validated.", nil, nil);
 		return NO;
 	}
-	for (NSString *identifier in observation.selectedQueryIdentifiers) {
-		if (entriesByQuery[identifier] == nil) {
+	NSArray<NSString *> *selectedIdentifiers = observation.selectedQueryIdentifiers;
+	NSArray<MADVerifiedResultEntryObservation *> *observedEntries = observation.entries;
+	if (![selectedIdentifiers isKindOfClass:[NSArray class]] ||
+		![observedEntries isKindOfClass:[NSArray class]] ||
+		selectedIdentifiers.count != observedEntries.count) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+			@"The observation selection and entry facts are not in ordered correspondence.", nil, nil);
+		return NO;
+	}
+	NSMutableSet<NSString *> *seenIdentifiers = [NSMutableSet setWithCapacity:selectedIdentifiers.count];
+	for (NSUInteger index = 0; index < selectedIdentifiers.count; index++) {
+		id identifierObject = selectedIdentifiers[index];
+		id entryObject = observedEntries[index];
+		if (![identifierObject isKindOfClass:[NSString class]] ||
+			((NSString *)identifierObject).length == 0 ||
+			![entryObject isKindOfClass:[MADVerifiedResultEntryObservation class]]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation selection contains malformed entry facts.", nil, nil);
+			return NO;
+		}
+		NSString *identifier = (NSString *)identifierObject;
+		if ([seenIdentifiers containsObject:identifier]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation selection contains duplicate entry identifiers.", nil, nil);
+			return NO;
+		}
+		[seenIdentifiers addObject:identifier];
+		MADVerifiedEntryState *state = entriesByQuery[identifier];
+		if (state == nil) {
 			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
 				@"The observation selection is not part of this verified-result publication.", nil, nil);
+			return NO;
+		}
+		MADVerifiedResultEntryObservation *entry = (MADVerifiedResultEntryObservation *)entryObject;
+		if (![entry.queryIdentifier isEqualToString:identifier] ||
+			![entry.generation isEqualToString:state.generation]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation's ordered entry facts do not match its selected identities.", nil, nil);
 			return NO;
 		}
 	}
@@ -4576,13 +4722,14 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			if (selectedIdentifiers.count == 0) selectedIdentifiers = @[@"0"];
 			NSMutableSet<NSString *> *selectedSet = [NSMutableSet setWithCapacity:selectedIdentifiers.count];
 			if (openError == nil) {
-				for (NSString *identifier in selectedIdentifiers) {
+				for (id identifier in selectedIdentifiers) {
 					if (![identifier isKindOfClass:[NSString class]] || byQuery[identifier] == nil) {
 						openError = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"selected_entry_not_found",
 							@"A selected result entry is not part of the publication.", nil, nil);
 						break;
 					}
-					[selectedSet addObject:identifier];
+					NSString *canonicalIdentifier = [((NSString *)identifier) copy];
+					[selectedSet addObject:canonicalIdentifier];
 				}
 			}
 			if (openError == nil) {
@@ -4611,7 +4758,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					NSMutableArray<NSString *> *selectedOrdered = [NSMutableArray arrayWithCapacity:selectedSet.count];
 					for (MADVerifiedEntryState *orderedState in ordered) {
 						if ([selectedSet containsObject:orderedState.queryIdentifier]) {
-							[selectedOrdered addObject:orderedState.queryIdentifier];
+							[selectedOrdered addObject:[orderedState.queryIdentifier copy]];
 						}
 					}
 					handle->_selectedOrderedQueryIdentifiers = [selectedOrdered copy];

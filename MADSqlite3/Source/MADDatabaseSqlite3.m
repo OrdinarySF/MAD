@@ -83,6 +83,49 @@ static BOOL MADVerifiedRowAccessConsumeForcedVerifiedOpenFailure(void) {
 	return fail;
 }
 
+static NSLock *MADVerifiedSQLCheckTraceLock(void) {
+	static NSLock *lock = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		lock = [[NSLock alloc] init];
+	});
+	return lock;
+}
+
+static int gMADVerifiedSQLCheckTraceEnabled;
+static NSUInteger gMADVerifiedSQLCheckTraceCounts[3];
+
+void MADVerifiedSQLCheckTraceSetEnabled(BOOL enabled) {
+	__atomic_store_n(&gMADVerifiedSQLCheckTraceEnabled, enabled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void MADVerifiedSQLCheckTraceReset(void) {
+	NSLock *lock = MADVerifiedSQLCheckTraceLock();
+	[lock lock];
+	for (NSUInteger i = 0; i < 3; i++) gMADVerifiedSQLCheckTraceCounts[i] = 0;
+	[lock unlock];
+}
+
+NSUInteger MADVerifiedSQLCheckTraceCount(MADVerifiedSQLCheckKind kind) {
+	NSInteger index = (NSInteger)kind;
+	if (index < 0 || index >= 3) return 0;
+	NSLock *lock = MADVerifiedSQLCheckTraceLock();
+	[lock lock];
+	NSUInteger value = gMADVerifiedSQLCheckTraceCounts[index];
+	[lock unlock];
+	return value;
+}
+
+void MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKind kind) {
+	if (__atomic_load_n(&gMADVerifiedSQLCheckTraceEnabled, __ATOMIC_ACQUIRE) == 0) return;
+	NSInteger index = (NSInteger)kind;
+	if (index < 0 || index >= 3) return;
+	NSLock *lock = MADVerifiedSQLCheckTraceLock();
+	[lock lock];
+	gMADVerifiedSQLCheckTraceCounts[index] += 1;
+	[lock unlock];
+}
+
 #if __APPLE__
 #import <CoreFoundation/CFString.h>
 #import <CoreFoundation/CFData.h>
@@ -3508,6 +3551,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		return NO;
 	}
 	sqlite3_stmt *statement = NULL;
+	MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindSchema);
 	int prepareResult = sqlite3_prepare_v2(database, pragmaSQL, -1, &statement, NULL);
 	sqlite3_free(pragmaSQL);
 	if (prepareResult != SQLITE_OK || statement == NULL) {
@@ -3592,6 +3636,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 	BOOL tableListUnsupported = NO;
 	{
 		sqlite3_stmt *kindStatement = NULL;
+		MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindSchema);
 		int kindPrepare = sqlite3_prepare_v2(database,
 			"SELECT type, wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1;", -1, &kindStatement, NULL);
 		if (kindPrepare == SQLITE_OK && kindStatement != NULL) {
@@ -3622,6 +3667,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		// but keep a conservative fallback that still refuses views and tables
 		// without an implicit rowid.
 		sqlite3_stmt *typeStatement = NULL;
+		MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindSchema);
 		if (sqlite3_prepare_v2(database, "SELECT type FROM sqlite_master WHERE name = ?1 AND type IN ('table','view');", -1, &typeStatement, NULL) != SQLITE_OK ||
 			typeStatement == NULL) {
 			if (typeStatement != NULL) sqlite3_finalize(typeStatement);
@@ -3648,6 +3694,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		if ([objectType isEqualToString: @"table"]) {
 			char *rowidSQL = sqlite3_mprintf("SELECT rowid FROM \"%w\" LIMIT 0;", tableName.UTF8String);
 			sqlite3_stmt *rowidStatement = NULL;
+			if (rowidSQL != NULL) MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindSchema);
 			BOOL rowidOK = rowidSQL != NULL &&
 				sqlite3_prepare_v2(database, rowidSQL, -1, &rowidStatement, NULL) == SQLITE_OK &&
 				rowidStatement != NULL;
@@ -3847,8 +3894,14 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 	sqlite3_int64 pageSizeValue = 0;
 	sqlite3_int64 pageCountValue = 0;
 	NSString *reason = nil;
-	if (!MADSQLitePragmaInteger(database, "PRAGMA page_size;", &pageSizeValue, &reason) ||
-		!MADSQLitePragmaInteger(database, "PRAGMA page_count;", &pageCountValue, &reason)) {
+	MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindFileIntegrity);
+	BOOL pageSizeOK = MADSQLitePragmaInteger(database, "PRAGMA page_size;", &pageSizeValue, &reason);
+	BOOL pageCountOK = NO;
+	if (pageSizeOK) {
+		MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindFileIntegrity);
+		pageCountOK = MADSQLitePragmaInteger(database, "PRAGMA page_count;", &pageCountValue, &reason);
+	}
+	if (!pageSizeOK || !pageCountOK) {
 		if (error != NULL) {
 			NSString *detail = [NSString stringWithFormat:
 				NSLocalizedString(@"The row database header could not be read (%@).", @"Integrity check failure with the SQLite header read error."),
