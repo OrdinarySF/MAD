@@ -274,6 +274,30 @@ static NSString *MADVRPhysicalColumnKey(NSString *identifier) {
 	return [NSString stringWithFormat:@"c%lu", (unsigned long)[identifier hash]];
 }
 
+static BOOL MADVRCreateSQLiteFileFromScript(NSURL *url, NSString *script, NSError **error) {
+	NSString *path = url.path;
+	[[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+	NSError *storageError = nil;
+	if (![MADPrivateStorage prepareManagedFileAtURL:url createIfMissing:YES error:&storageError]) {
+		if (error) *error = storageError;
+		return NO;
+	}
+	sqlite3 *database = NULL;
+	if (sqlite3_open_v2(path.UTF8String, &database, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || database == NULL) {
+		if (database != NULL) sqlite3_close(database);
+		if (error) *error = [NSError errorWithDomain:@"MADVR" code:11 userInfo:@{ NSLocalizedDescriptionKey: @"sqlite script open failed" }];
+		return NO;
+	}
+	char *errmsg = NULL;
+	BOOL ok = sqlite3_exec(database, script.UTF8String, NULL, NULL, &errmsg) == SQLITE_OK;
+	if (!ok) {
+		if (error) *error = [NSError errorWithDomain:@"MADVR" code:12 userInfo:@{ NSLocalizedDescriptionKey: errmsg != NULL ? [NSString stringWithUTF8String:errmsg] : @"sqlite script failed" }];
+	}
+	if (errmsg != NULL) sqlite3_free(errmsg);
+	sqlite3_close(database);
+	return ok;
+}
+
 static BOOL MADVRCreateSQLiteFile(NSURL *url, NSUInteger tag, NSArray<NSDictionary *> *columns, NSArray *rows, NSError **error) {
 	NSString *path = url.path;
 	NSFileManager *fm = [NSFileManager defaultManager];
@@ -475,7 +499,14 @@ static BOOL MADVRCreateSQLiteFile(NSURL *url, NSUInteger tag, NSArray<NSDictiona
 	entry[@"columnMapFile"] = [NSString stringWithFormat:@"%@.mdcache", entry[@"generation"]];
 	NSURL *rowURL = [directory URLByAppendingPathComponent:entry[@"rowFile"]];
 	NSURL *mapURL = [directory URLByAppendingPathComponent:entry[@"columnMapFile"]];
-	if (!MADVRCreateSQLiteFile(rowURL, [entry[@"tag"] unsignedIntegerValue], entry[@"columns"], entry[@"rows"], error)) return NO;
+	NSString *sqliteScript = entry[@"sqliteScript"];
+	if ([sqliteScript isKindOfClass:[NSString class]]) {
+		if (!MADVRCreateSQLiteFileFromScript(rowURL, sqliteScript, error)) return NO;
+	} else {
+		NSArray *sqliteColumns = [entry[@"sqliteColumns"] isKindOfClass:[NSArray class]] ? entry[@"sqliteColumns"] : entry[@"columns"];
+		NSArray *sqliteRows = [entry[@"sqliteRows"] isKindOfClass:[NSArray class]] ? entry[@"sqliteRows"] : entry[@"rows"];
+		if (!MADVRCreateSQLiteFile(rowURL, [entry[@"tag"] unsignedIntegerValue], sqliteColumns, sqliteRows, error)) return NO;
+	}
 	NSData *rowData = MADVRReadFile(rowURL);
 	entry[@"rowFileBytes"] = @((unsigned long long)rowData.length);
 	entry[@"rowFileSHA"] = MADVRSHA256OfData(rowData) ?: @"";
@@ -645,6 +676,56 @@ static MADVerifiedResultOptions *MADVROptions(MADVerifiedResultAdapter adapter, 
 	options.selectedQueryIdentifiers = selected;
 	options.closeTimeout = 3.0;
 	return options;
+}
+
+static MADVerifiedResultOptions *MADVRMetadataOnlyOptions(MADVerifiedResultAdapter adapter, NSArray<NSString *> *selected) {
+	MADVerifiedResultOptions *options = MADVROptions(adapter, selected);
+	options.verificationDepth = MADVerifiedResultVerificationDepthMetadataOnly;
+	return options;
+}
+
+/// Independently supplied expected facts as literals (not derived from a
+/// publication object), matching the default synthetic publication identity.
+static MADVerifiedResultEvidence *MADVRLiteralEvidence(NSArray<NSString *> *nodeIdentifiers) {
+	NSArray<MADReceiptV3Source *> *sources = @[
+		[[MADReceiptV3Source alloc] initWithDriver:@"sqlite3"
+									identityScheme:@"MAD-SOURCE-IDENTITY-V1"
+								 identityAlgorithm:@"hmac-sha256"
+									  identityKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+								   identityDigest:@"4444444444444444444444444444444444444444444444444444444444444444"],
+	];
+	return [[MADVerifiedResultEvidence alloc]
+		initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+				   executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+				executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+						  expectedSources:sources
+				 requiredNodeIdentifiers:nodeIdentifiers ?: @[]
+					   parameterDeclared:@NO
+			  parameterDeclarationDigest:nil
+			  parameterValueFingerprint:nil
+			  currentDocumentRevision:@"5555555555555555555555555555555555555555555555555555555555555555"];
+}
+
+static NSArray<NSDictionary *> *MADVRPhysicalColumnsWithAmountType(NSString *sqlType) {
+	NSMutableArray<NSDictionary *> *columns = [NSMutableArray array];
+	for (NSDictionary *column in MADVRStandardColumns()) {
+		NSMutableDictionary *copy = [column mutableCopy];
+		if ([copy[@"key"] isEqualToString:@"amount"]) copy[@"sqlType"] = sqlType;
+		[columns addObject:copy];
+	}
+	return [columns copy];
+}
+
+static NSString *MADVRViewScriptForStandardRowsA(NSUInteger tag) {
+	NSString *a = MADVRPhysicalColumnKey(@"id");
+	NSString *b = MADVRPhysicalColumnKey(@"label");
+	NSString *c = MADVRPhysicalColumnKey(@"amount");
+	NSString *d = MADVRPhysicalColumnKey(@"note");
+	return [NSString stringWithFormat:
+		@"CREATE TABLE t%lu_real (\"%@\" INTEGER, \"%@\" TEXT, \"%@\" TEXT, \"%@\" TEXT);"
+		 "INSERT INTO t%lu_real VALUES (1,'alpha','1250.00','first'),(2,'beta','10.50',NULL),(3,'gamma','-3.25','third');"
+		 "CREATE VIEW t%lu AS SELECT * FROM t%lu_real;",
+		(unsigned long)tag, a, b, c, d, (unsigned long)tag, (unsigned long)tag, (unsigned long)tag];
 }
 
 // Rewrite one entry's retained map plist and update the receipt's map digest
@@ -1280,6 +1361,27 @@ static BOOL MADVRReadMapPlistRowCounter(NSURL *mapURL, NSUInteger *outRowCounter
 	if (![value isKindOfClass:[NSNumber class]]) return NO;
 	if (outRowCounter != NULL) *outRowCounter = [value unsignedIntegerValue];
 	return YES;
+}
+
+static BOOL MADVRCountSQLiteRows(NSURL *rowURL, NSUInteger tag, NSUInteger *outCount) {
+	if (outCount != NULL) *outCount = 0;
+	sqlite3 *database = NULL;
+	if (sqlite3_open_v2(rowURL.path.UTF8String, &database, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || database == NULL) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	NSString *sql = [NSString stringWithFormat:@"SELECT COUNT(*) FROM t%lu;", (unsigned long)tag];
+	sqlite3_stmt *statement = NULL;
+	BOOL ok = NO;
+	if (sqlite3_prepare_v2(database, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK) {
+		if (sqlite3_step(statement) == SQLITE_ROW) {
+			if (outCount != NULL) *outCount = (NSUInteger)sqlite3_column_int64(statement, 0);
+			ok = YES;
+		}
+		sqlite3_finalize(statement);
+	}
+	sqlite3_close(database);
+	return ok;
 }
 
 #pragma mark - Tests
@@ -4833,6 +4935,150 @@ static void MADVRBenchOneFixture(NSString *name, MADVRPublication *pub, NSURL *d
 	}
 }
 
+static void MADVRBenchObservation(NSString *name, MADVRPublication *pub, NSURL *directory,
+								  MADVerifiedResultAdapter adapter,
+								  NSArray<NSString *> *selected, NSArray<NSString *> *nodePlan) {
+	const char *adapterName = adapter == MADVerifiedResultAdapterPrivateSnapshot ? "snapshot" : "descriptor";
+	NSError *error = nil;
+	for (int iteration = 0; iteration < 3; iteration++) {
+		error = nil;
+		double start = MADVRNowMilliseconds();
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				  evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																				   options:MADVRMetadataOnlyOptions(adapter, selected)
+																			  cancellation:nil error:&error];
+		double openMs = MADVRNowMilliseconds() - start;
+		if (handle == nil) {
+			printf("MADVR-BENCH fixture=%s adapter=%s metric=observation_open_failed error=%s\n",
+				   name.UTF8String, adapterName, error != nil ? [[error localizedDescription] UTF8String] : "unknown");
+			return;
+		}
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=metadata_only_open ms=%.3f bytes_hashed=%llu bytes_copied=%llu\n",
+			   name.UTF8String, adapterName, iteration, openMs,
+			   (unsigned long long)handle.totalMapBytesVerified,
+			   (unsigned long long)handle.totalSnapshotBytesCopied);
+		uint64_t hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		uint64_t copiedBefore = handle.totalSnapshotBytesCopied;
+		start = MADVRNowMilliseconds();
+		MADVerifiedResultObservation *metaObs = [handle observeOperation:MADVerifiedResultOperationInspectMetadata
+														 queryIdentifiers:nil
+															freshContent:NO
+																   error:&error];
+		double metaMs = MADVRNowMilliseconds() - start;
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=observation_metadata ms=%.3f bytes_hashed=%llu bytes_copied=%llu error=%s\n",
+			   name.UTF8String, adapterName, iteration, metaMs,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   (unsigned long long)(handle.totalSnapshotBytesCopied - copiedBefore),
+			   (metaObs == nil || error != nil) ? "yes" : "no");
+		error = nil;
+		hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		copiedBefore = handle.totalSnapshotBytesCopied;
+		start = MADVRNowMilliseconds();
+		MADVerifiedResultObservation *consumeObs = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+															 queryIdentifiers:nil
+																freshContent:NO
+																	   error:&error];
+		double consumeMs = MADVRNowMilliseconds() - start;
+		MADVerifiedResultEntryObservation *rootEntry = [consumeObs entryObservationForQueryIdentifier:@"0"];
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=first_consumption_observation ms=%.3f bytes_hashed=%llu bytes_copied=%llu ready=%d observed=%llu error=%s\n",
+			   name.UTF8String, adapterName, iteration, consumeMs,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   (unsigned long long)(handle.totalSnapshotBytesCopied - copiedBefore),
+			   consumeObs != nil && consumeObs.mayConsumeRows ? 1 : 0,
+			   rootEntry != nil && rootEntry.observedRowCount != nil
+				? (unsigned long long)rootEntry.observedRowCount.unsignedLongLongValue : 0ULL,
+			   error != nil ? [[error localizedDescription] UTF8String] : "no");
+		error = nil;
+		hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		copiedBefore = handle.totalSnapshotBytesCopied;
+		start = MADVRNowMilliseconds();
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MADDataTableObjectEnumerator *firstEnum = table != nil ? [table objectEnumeratorFromRow:0 limit:1 error:&error] : nil;
+		@autoreleasepool {
+			if (firstEnum != nil) (void)[firstEnum nextObject];
+		}
+		[firstEnum close];
+		double tableMs = MADVRNowMilliseconds() - start;
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=first_usable_table ms=%.3f bytes_hashed=%llu bytes_copied=%llu table=%d\n",
+			   name.UTF8String, adapterName, iteration, tableMs,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   (unsigned long long)(handle.totalSnapshotBytesCopied - copiedBefore),
+			   table != nil ? 1 : 0);
+		hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		copiedBefore = handle.totalSnapshotBytesCopied;
+		start = MADVRNowMilliseconds();
+		MADVerifiedResultObservation *reuseObs = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+														  queryIdentifiers:nil
+															 freshContent:NO
+																	error:NULL];
+		double reuseObsMs = MADVRNowMilliseconds() - start;
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=observation_reuse ms=%.3f bytes_hashed=%llu bytes_copied=%llu ready=%d\n",
+			   name.UTF8String, adapterName, iteration, reuseObsMs,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   (unsigned long long)(handle.totalSnapshotBytesCopied - copiedBefore),
+			   reuseObs != nil && reuseObs.mayConsumeRows ? 1 : 0);
+		error = nil;
+		hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		start = MADVRNowMilliseconds();
+		MADDataTableObjectEnumerator *reuseEnum = table != nil ? [table objectEnumeratorFromRow:1 limit:1 error:&error] : nil;
+		@autoreleasepool {
+			if (reuseEnum != nil) (void)[reuseEnum nextObject];
+		}
+		[reuseEnum close];
+		double reuseMs = MADVRNowMilliseconds() - start;
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=reuse ms=%.3f bytes_hashed=%llu bytes_copied=0 error=%s\n",
+			   name.UTF8String, adapterName, iteration, reuseMs,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   error != nil ? [[error localizedDescription] UTF8String] : "no");
+		error = nil;
+		hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		copiedBefore = handle.totalSnapshotBytesCopied;
+		start = MADVRNowMilliseconds();
+		MADVerifiedResultObservation *freshObs = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+														  queryIdentifiers:nil
+															 freshContent:YES
+																	error:&error];
+		double freshObsMs = MADVRNowMilliseconds() - start;
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=observation_fresh ms=%.3f bytes_hashed=%llu bytes_copied=%llu ready=%d error=%s\n",
+			   name.UTF8String, adapterName, iteration, freshObsMs,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   (unsigned long long)(handle.totalSnapshotBytesCopied - copiedBefore),
+			   freshObs != nil && freshObs.mayConsumeRows ? 1 : 0,
+			   error != nil ? [[error localizedDescription] UTF8String] : "no");
+		error = nil;
+		hashedBefore = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		start = MADVRNowMilliseconds();
+		NSError *enumError = nil;
+		MADDataTableObjectEnumerator *enumerator = table != nil ? [table objectEnumeratorFromRow:0 limit:NSNotFound error:&enumError] : nil;
+		NSUInteger decoded = 0;
+		if (enumerator != nil) {
+			for (;;) {
+				@autoreleasepool {
+					if ([enumerator nextObject] == nil) break;
+					decoded += 1;
+				}
+			}
+			if (enumerator.error != nil) enumError = enumerator.error;
+			[enumerator close];
+		}
+		double enumMs = MADVRNowMilliseconds() - start;
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=observation_full_enumeration ms=%.3f rows=%lu bytes_hashed=%llu bytes_copied=0 error=%s\n",
+			   name.UTF8String, adapterName, iteration, enumMs, (unsigned long)decoded,
+			   (unsigned long long)(handle.totalRowBytesVerified + handle.totalMapBytesVerified - hashedBefore),
+			   enumError != nil ? "yes" : "no");
+		[table closeConnections];
+		NSURL *snapshotDir = handle.snapshotDirectoryURL;
+		BOOL hadSnapshot = (snapshotDir != nil);
+		BOOL closeOK = [handle closeWithError:NULL];
+		BOOL snapshotRemoved = !hadSnapshot || ![[NSFileManager defaultManager] fileExistsAtPath:snapshotDir.path];
+		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=cleanup selected_entries=%lu snapshot_used=%d snapshot_removed=%d pins_released=%d close_ok=%d bytes_copied_total=%llu\n",
+			   name.UTF8String, adapterName, iteration, (unsigned long)selected.count,
+			   hadSnapshot ? 1 : 0, snapshotRemoved ? 1 : 0,
+			   !handle.hasActivePins ? 1 : 0, closeOK ? 1 : 0,
+			   (unsigned long long)handle.totalSnapshotBytesCopied);
+	}
+}
+
 static void testOptInVerifiedResultBenchmark(void) {
 	const char *enabled = getenv("MAD_VR_BENCHMARK");
 	if (enabled == NULL || strcmp(enabled, "1") != 0) return;
@@ -4851,8 +5097,10 @@ static void testOptInVerifiedResultBenchmark(void) {
 																	   @"0", 7777, &error);
 		if (pub != nil) {
 			MADVRBenchOneFixture(@"ledger331k", pub, directory, MADVerifiedResultAdapterAutomatic);
+			MADVRBenchObservation(@"ledger331k", pub, directory, MADVerifiedResultAdapterAutomatic, @[@"0"], @[]);
 #if !defined(_WIN32)
 			MADVRBenchOneFixture(@"ledger331k", pub, directory, MADVerifiedResultAdapterPrivateSnapshot);
+			MADVRBenchObservation(@"ledger331k", pub, directory, MADVerifiedResultAdapterPrivateSnapshot, @[@"0"], @[]);
 #endif
 		} else {
 			printf("MADVR-BENCH fixture=ledger331k setup_failed error=%s\n", error != nil ? [[error localizedDescription] UTF8String] : "unknown");
@@ -4866,8 +5114,10 @@ static void testOptInVerifiedResultBenchmark(void) {
 																		 @"12121212-1212-4212-8212-121212121212", &composedError);
 		if (pub != nil) {
 			MADVRBenchComposed(@"composed20k", pub, directory, MADVerifiedResultAdapterAutomatic);
+			MADVRBenchObservation(@"composed20k", pub, directory, MADVerifiedResultAdapterAutomatic, @[@"0", @"13"], @[@"13"]);
 #if !defined(_WIN32)
 			MADVRBenchComposed(@"composed20k", pub, directory, MADVerifiedResultAdapterPrivateSnapshot);
+			MADVRBenchObservation(@"composed20k", pub, directory, MADVerifiedResultAdapterPrivateSnapshot, @[@"0", @"13"], @[@"13"]);
 #endif
 		} else {
 			printf("MADVR-BENCH fixture=composed20k setup_failed error=%s\n",
@@ -5620,6 +5870,1826 @@ static void testVerifiedSQLiteOpenBindingAndSnapshotAdmission(void) {
 #endif
 }
 
+static void testVerifiedAvailabilityObservationAndCountProvenance(void) {
+	NSError *error = nil;
+	NSArray<NSURL *> *snapshotsBefore = MADVRSnapshotDirectories();
+#if !defined(_WIN32)
+	int baselineFDs = MADVROpenDescriptorCount();
+#endif
+
+	// ---- A. Valid nonempty table: metadata-only, structural inspection and consumption ----
+	NSURL *directory = MADVRNewNamespace(@"availability-basic");
+	MAD_PASS(directory != nil, "availability basic namespace created");
+	if (directory == nil) return;
+	MADVRPublication *pub = MADVRStandardPublication(@"b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1",
+													@"c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1", MADVRStandardRowsA());
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "availability publication written: %s", MADVRUTF8(error));
+	uint64_t rowBytes = [pub.root[@"rowFileBytes"] unsignedLongLongValue];
+	uint64_t mapBytes = [pub.root[@"columnMapBytes"] unsignedLongLongValue];
+	MAD_PASS(rowBytes > 0 && mapBytes > 0, "availability fixture byte lengths recorded");
+
+	MADVerifiedResultEvidence *literalEvidence = MADVRLiteralEvidence(@[]);
+	error = nil;
+	MADVerifiedResult *metaHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				  evidence:literalEvidence
+																				   options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																			  cancellation:nil error:&error];
+	MAD_PASS(metaHandle != nil, "metadata-only handle opens: %s", MADVRUTF8(error));
+	if (metaHandle != nil) {
+		MAD_PASS(metaHandle.metadataValidated && metaHandle.wholePublicationMapsVerified,
+				 "metadata-only open validates metadata and retained maps");
+		MAD_PASS(metaHandle.verificationState == MADReceiptV3VerificationStateContentUnchecked,
+				 "metadata-only open leaves content unchecked (state=%s)", MADVRUTF8(metaHandle.verificationStateToken));
+		MAD_PASS(metaHandle.totalMapBytesVerified == mapBytes, "metadata-only open hashes maps only (%llu vs %llu)",
+				 (unsigned long long)metaHandle.totalMapBytesVerified, (unsigned long long)mapBytes);
+		MAD_PASS(metaHandle.totalRowBytesVerified == 0 && metaHandle.totalSnapshotBytesCopied == 0,
+				 "metadata-only open hashes/copies no row bytes");
+		MAD_PASS(metaHandle.snapshotDirectoryURL == nil, "metadata-only open creates no snapshot directory");
+		MAD_PASS(metaHandle.hasActivePins, "metadata-only open still acquires durable pins");
+		MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count, "metadata-only open leaks no snapshot directory");
+		MADVerifiedResultEntry *metaEntry = [metaHandle entryForQueryIdentifier:@"0"];
+		MAD_PASS(metaEntry != nil, "metadata-only handle exposes entry metadata");
+		MAD_PASS(metaEntry.declaredRowCount == 3 && metaEntry.rowCount == 3, "declared count provenance is the receipt count 3");
+		MAD_PASS(metaEntry.observedRowCount == nil, "declared-only metadata has unknown observed count");
+		MAD_PASS(metaEntry.structureState == MADVerifiedResultStructureStateUnobserved, "structure unobserved before inspection");
+		MAD_PASS(!metaEntry.structurallyAvailable && !metaEntry.tableKindVerified && !metaEntry.physicalSchemaVerified,
+				 "metadata alone confers no structural availability");
+		MAD_PASS(!metaEntry.rowContentVerified && !metaEntry.rowContentDigestVerified, "metadata-alone entry has no digest fact");
+		MAD_PASS(metaEntry.contentVerificationState == MADVerifiedResultContentStateUnchecked,
+				 "metadata-alone entry content unchecked");
+
+		// Metadata-only inspection performs no hash, copy or SQLite structure work.
+		error = nil;
+		MADVerifiedResultObservation *metaObs = [metaHandle observeOperation:MADVerifiedResultOperationInspectMetadata
+															 queryIdentifiers:nil
+																freshContent:NO
+																	   error:&error];
+		MAD_PASS(metaObs != nil && error == nil, "metadata-only observation succeeds: %s", MADVRUTF8(error));
+		MAD_PASS(metaObs.operation == MADVerifiedResultOperationInspectMetadata, "operation recorded");
+		MAD_PASS(metaObs.metadataValidated && metaObs.wholePublicationMapsVerified, "observation metadata facts match validated handle");
+		MAD_PASS(metaObs.checkedFacts == metaHandle.checkedFacts, "checked facts match handle");
+		MAD_PASS([metaObs.warnings isEqualToArray:metaHandle.warnings], "warnings match handle");
+		MAD_PASS_EQUAL(metaObs.publicationId, pub.publicationId, "publication identity bound");
+		MAD_PASS_EQUAL(metaObs.metadataSha256, metaHandle.metadataSha256, "metadata digest bound");
+		MAD_PASS_EQUAL(metaObs.selectedQueryIdentifiers, (@[@"0"]), "default selection is the owned root");
+		MAD_PASS(metaObs.entries.count == 1 && metaObs.selectionCurrent, "observation bound to live selection");
+		MAD_PASS(!metaObs.structurallyAvailable && !metaObs.contentVerified && !metaObs.mayConsumeRows,
+				 "metadata-only observation makes no availability/content/consumption claim");
+		MAD_PASS_EQUAL(metaObs.rowConsumptionRefusalReason, @"inspection_only", "metadata inspection refusal token");
+		MAD_PASS(metaObs.failureError == nil && !metaObs.cancelled, "metadata-only observation has no failure");
+		MAD_PASS(metaObs.mapBytesVerifiedDuringObservation == 0 && metaObs.rowBytesHashedDuringObservation == 0 &&
+				 metaObs.snapshotBytesCopiedDuringObservation == 0, "metadata-only observation did no additional work");
+		MAD_PASS(metaObs.totalRowBytesHashed == 0 && metaObs.totalSnapshotBytesCopied == 0, "metadata-only totals report no row work");
+		MADVerifiedResultEntryObservation *me = [metaObs entryObservationForQueryIdentifier:@"0"];
+		MAD_PASS(me != nil && me.declaredRowCount != nil && me.declaredRowCount.unsignedLongLongValue == 3,
+				 "metadata entry observation carries declared count 3");
+		MAD_PASS(me.observedRowCount == nil, "metadata entry observation has unknown observed count");
+		MAD_PASS(me.structureState == MADVerifiedResultStructureStateUnobserved && !me.structurallyAvailable &&
+				 !me.tableKindVerified && !me.physicalSchemaVerified, "metadata entry makes no structural claim");
+		MAD_PASS(!me.rowContentDigestVerified && me.contentVerificationState == MADVerifiedResultContentStateUnchecked &&
+				 me.failureError == nil && !me.rowConsumptionPermitted, "metadata entry makes no content/consumption claim");
+		NSError *validateError = nil;
+		MAD_PASS([metaHandle validateObservation:metaObs error:&validateError] && validateError == nil,
+				 "live metadata observation validates against its handle");
+
+		// Structural inspection uses verified bytes/connections, exposes no rows,
+		// and reports exactly the work performed (full hash/copy if required).
+		error = nil;
+		MADVerifiedResultObservation *structureObs = [metaHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																   queryIdentifiers:nil
+																		freshContent:NO
+																			   error:&error];
+		MAD_PASS(structureObs != nil && error == nil, "structural inspection succeeds: %s", MADVRUTF8(error));
+		MAD_PASS(structureObs.structurallyAvailable && structureObs.contentVerified, "structural inspection establishes structure and content");
+		MAD_PASS(!structureObs.mayConsumeRows && [structureObs.rowConsumptionRefusalReason isEqualToString:@"inspection_only"],
+				 "inspection never consumes rows even when verified");
+		MAD_PASS(structureObs.failureError == nil, "structured inspection has no failure");
+		MADVerifiedResultEntryObservation *se = [structureObs entryObservationForQueryIdentifier:@"0"];
+		MAD_PASS(se.structureState == MADVerifiedResultStructureStateValid && se.structurallyAvailable &&
+				 se.tableKindVerified && se.physicalSchemaVerified, "ordinary table kind/schema/types verified");
+		MAD_PASS(se.declaredRowCount.unsignedLongLongValue == 3 && se.observedRowCount != nil &&
+				 se.observedRowCount.unsignedLongLongValue == 3, "observed and declared counts both 3 with separate provenance");
+		MAD_PASS(se.rowContentDigestVerified && se.contentVerificationState == MADVerifiedResultContentStateVerified,
+				 "digest fact and consumer content state verified");
+		MAD_PASS(!se.rowConsumptionPermitted, "inspection entry is not row-consuming");
+		BOOL snapshotAdapter = (metaHandle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot);
+		MAD_PASS_EQUAL(@(structureObs.rowBytesHashedDuringObservation), @(snapshotAdapter ? rowBytes * 2ULL : rowBytes),
+					   "structural inspection reports exact bytes hashed for adapter");
+		MAD_PASS_EQUAL(@(structureObs.snapshotBytesCopiedDuringObservation), @(snapshotAdapter ? rowBytes : 0ULL),
+					   "structural inspection reports exact snapshot bytes copied for adapter");
+		MAD_PASS_EQUAL(@(structureObs.mapBytesVerifiedDuringObservation), @0, "maps were already verified at open");
+		MAD_PASS_EQUAL(@(metaHandle.activeLeaseCount), @0, "inspection balances its temporary table lease");
+		MAD_PASS_EQUAL(@(metaHandle.leasedConnectionCount), @0, "inspection closes its temporary SQLite connection");
+
+		// Reuse performs no additional hash/copy; fresh performs one whole-file hash.
+		error = nil;
+		MADVerifiedResultObservation *structureReuse = [metaHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																	queryIdentifiers:nil
+																	   freshContent:NO
+																			  error:&error];
+		MAD_PASS(structureReuse != nil && error == nil && structureReuse.structurallyAvailable,
+				 "structural inspection reuse succeeds");
+		MAD_PASS(structureReuse.mapBytesVerifiedDuringObservation == 0 &&
+				 structureReuse.rowBytesHashedDuringObservation == 0 &&
+				 structureReuse.snapshotBytesCopiedDuringObservation == 0,
+				 "structural inspection reuse hashes/copies zero bytes");
+		error = nil;
+		MADVerifiedResultObservation *structureFresh = [metaHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																	queryIdentifiers:nil
+																	   freshContent:YES
+																			  error:&error];
+		MAD_PASS(structureFresh != nil && error == nil && structureFresh.structurallyAvailable,
+				 "fresh structural inspection succeeds: %s", MADVRUTF8(error));
+		MAD_PASS_EQUAL(@(structureFresh.rowBytesHashedDuringObservation), @(rowBytes),
+					   "fresh structural inspection hashes exactly one row-file length");
+		MAD_PASS_EQUAL(@(structureFresh.snapshotBytesCopiedDuringObservation), @0,
+					   "fresh structural inspection reuses the verified snapshot without recopying");
+		MAD_PASS(structureFresh.entries[0].observedRowCount != nil &&
+				 structureFresh.entries[0].observedRowCount.unsignedLongLongValue == 3,
+				 "fresh structural inspection observes count 3");
+		NSError *staleMetaError = nil;
+		MAD_PASS(![metaHandle validateObservation:metaObs error:&staleMetaError] && staleMetaError != nil &&
+				 [staleMetaError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"observation_stale"],
+				 "later structural state change supersedes/refuses an older observation");
+
+		// Row-consumption observation and real table/enumerator/export-source use.
+		error = nil;
+		MADVerifiedResultObservation *consumeObs = [metaHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:nil
+																   freshContent:NO
+																		  error:&error];
+		MAD_PASS(consumeObs != nil && error == nil, "consumption observation succeeds: %s", MADVRUTF8(error));
+		MAD_PASS(consumeObs.mayConsumeRows && consumeObs.structurallyAvailable && consumeObs.contentVerified &&
+				 consumeObs.selectionCurrent, "ready consumption observation reports all established facts");
+		MAD_PASS(consumeObs.rowConsumptionRefusalReason == nil && consumeObs.failureError == nil && !consumeObs.cancelled,
+				 "ready consumption observation has no refusal/failure");
+		MAD_PASS(consumeObs.rowBytesHashedDuringObservation == 0 && consumeObs.snapshotBytesCopiedDuringObservation == 0 &&
+				 consumeObs.mapBytesVerifiedDuringObservation == 0, "consumption observation reuses verified epoch without hash/copy");
+		MAD_PASS(consumeObs.entries[0].rowConsumptionPermitted, "selected entry permitted for consumption");
+		MAD_PASS([metaHandle validateObservation:consumeObs error:&validateError] && validateError == nil,
+				 "live consumption observation validates");
+
+		NSError *tableError = nil;
+		MADDataTableFast *table = [metaHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&tableError];
+		MAD_PASS(table != nil && tableError == nil, "verified table loads through observation-aware factory: %s", MADVRUTF8(tableError));
+		if (table != nil) {
+			MAD_PASS(table.isVerifiedResult && table.numberOfRows == 3, "verified table reports observed count 3");
+			uint64_t hashBeforePage = metaHandle.totalRowBytesVerified;
+			MADDataTableObjectEnumerator *page = [table objectEnumeratorFromRow:0 limit:2 error:&tableError];
+			MAD_PASS(page != nil, "verified page enumerator created: %s", MADVRUTF8(tableError));
+			NSMutableArray *pageRows = [NSMutableArray array];
+			id rowObject = nil;
+			while ((rowObject = [page nextObject]) != nil) [pageRows addObject:rowObject];
+			[page close];
+			MAD_PASS(pageRows.count == 2 && MADVRAmountEquals(pageRows[0][@"amount"], @"1250"),
+					 "verified page reads exact A rows");
+			MAD_PASS_EQUAL(@(metaHandle.totalRowBytesVerified), @(hashBeforePage),
+						   "page read performs no repeated full hash");
+			uint64_t hashBeforeAll = metaHandle.totalRowBytesVerified;
+			MAD_PASS(MADVRRowsAreA(MADVRReadRows(table, &tableError)),
+					 "verified table enumerates exact A rows: %s", MADVRUTF8(tableError));
+			MAD_PASS(metaHandle.totalRowBytesVerified == hashBeforeAll + rowBytes,
+					 "full enumeration hashes the row file once, not per row (%llu vs %llu)",
+					 (unsigned long long)(metaHandle.totalRowBytesVerified - hashBeforeAll),
+					 (unsigned long long)rowBytes);
+			[table closeConnections];
+			MAD_PASS_EQUAL(@(metaHandle.activeLeaseCount), @0, "table close ends its lease");
+		}
+		MADReportExportSource *source = [metaHandle newVerifiedExportSourceForQueryIdentifier:@"0" error:&tableError];
+		MAD_PASS(source != nil, "verified export source created: %s", MADVRUTF8(tableError));
+		if (source != nil) {
+			MADReportRowReader *reader = [source rowReaderFromRow:0 limit:NSNotFound error:&tableError];
+			MAD_PASS(reader != nil, "verified export reader created: %s", MADVRUTF8(tableError));
+			if (reader != nil) {
+				NSDictionary *exportRow = [reader nextRowWithError:&tableError];
+				MAD_PASS(exportRow != nil && MADVRAmountEquals(exportRow[@"amount"], @"1250"),
+						 "verified export source reads exact A row: %s", MADVRUTF8(tableError));
+				MAD_PASS(MADVRRowsAreA(MADVRReadRows(source.fallbackTable, &tableError)),
+						 "verified export source table rows remain exact A");
+				[reader close];
+			}
+			[source.fallbackTable closeConnections];
+		}
+
+		// Invalidation makes prior ready observations stale and refuses the same handle.
+		MADVerifiedResultObservation *readyObs = [metaHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:nil
+																   freshContent:NO
+																		  error:NULL];
+		MAD_PASS(readyObs.mayConsumeRows, "ready observation before invalidation");
+		[metaHandle invalidateWithReason:@"availability_test_invalidation"];
+		NSError *staleError = nil;
+		MAD_PASS(![metaHandle validateObservation:readyObs error:&staleError] && staleError != nil,
+				 "invalidated handle refuses a prior ready observation");
+		MAD_PASS(staleError.code == MADVerifiedResultErrorInvalidated, "stale observation error category");
+		MAD_PASS(readyObs.mayConsumeRows, "immutable observation keeps its recorded readiness fact");
+		NSError *afterError = nil;
+		MADVerifiedResultObservation *afterInvalidation = [metaHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	  queryIdentifiers:nil
+																		 freshContent:NO
+																				error:&afterError];
+		MAD_PASS(afterInvalidation != nil && afterError != nil, "refusal observation reports error: %s", MADVRUTF8(afterError));
+		MAD_PASS(!afterInvalidation.selectionCurrent && !afterInvalidation.mayConsumeRows &&
+				 afterInvalidation.failureError != nil, "invalidated selection is not current or usable");
+		MAD_PASS_EQUAL(afterInvalidation.rowConsumptionRefusalReason, @"selection_invalidated", "invalidated refusal token");
+		MAD_PASS(afterInvalidation.failureError.code == MADVerifiedResultErrorInvalidated, "preserved invalidation error code");
+		MAD_PASS([metaHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:NULL] == nil,
+				 "invalidated handle refuses verified table with error:NULL");
+		MAD_PASS([metaHandle newVerifiedExportSourceForQueryIdentifier:@"0" error:NULL] == nil,
+				 "invalidated handle refuses export source with error:NULL");
+		NSError *closeError = nil;
+		MAD_PASS([metaHandle closeWithError:&closeError], "metadata-only handle closes: %s", MADVRUTF8(closeError));
+		MAD_PASS(!metaHandle.hasActivePins && metaHandle.retainedMapBytes == 0, "close releases pins and map budget");
+		MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count, "metadata-only handle close leaks no snapshot directory");
+	}
+
+	// Default-opened handle: D2B digest success at open is accurate but is not structural availability.
+	error = nil;
+	MADVerifiedResult *defaultHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				 evidence:literalEvidence
+																				  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																			 cancellation:nil error:&error];
+	MAD_PASS(defaultHandle != nil, "default handle opens: %s", MADVRUTF8(error));
+	if (defaultHandle != nil) {
+		MAD_PASS(defaultHandle.verificationState == MADReceiptV3VerificationStateContentVerified,
+				 "default open retains D2B content-verified digest state");
+		MADVerifiedResultEntry *de = [defaultHandle entryForQueryIdentifier:@"0"];
+		MAD_PASS(de.rowContentVerified && de.rowContentDigestVerified, "default open records exact digest fact");
+		MAD_PASS(de.observedRowCount == nil && de.structureState == MADVerifiedResultStructureStateUnobserved &&
+				 !de.structurallyAvailable, "default open makes no structural availability claim");
+		MAD_PASS(de.contentVerificationState == MADVerifiedResultContentStateUnchecked,
+				 "digest fact without structure is not content-verified consumer state");
+		uint64_t rowsBeforeMeta = defaultHandle.totalRowBytesVerified;
+		MADVerifiedResultObservation *preMeta = [defaultHandle observeOperation:MADVerifiedResultOperationInspectMetadata
+																queryIdentifiers:nil
+																   freshContent:NO
+																		  error:&error];
+		MAD_PASS(preMeta != nil && error == nil, "default-open metadata observation succeeds");
+		MAD_PASS(preMeta.entries[0].rowContentDigestVerified, "internal digest fact remains accurate");
+		MAD_PASS(!preMeta.structurallyAvailable && !preMeta.contentVerified && !preMeta.mayConsumeRows &&
+				 preMeta.entries[0].observedRowCount == nil, "digest success alone is not an all-clear");
+		MAD_PASS_EQUAL(@(defaultHandle.totalRowBytesVerified), @(rowsBeforeMeta), "metadata observation adds no hash");
+		uint64_t rowsBeforeStructure = defaultHandle.totalRowBytesVerified;
+		uint64_t copiesBeforeStructure = defaultHandle.totalSnapshotBytesCopied;
+		MADVerifiedResultObservation *readyDefault = [defaultHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	 queryIdentifiers:nil
+																		freshContent:NO
+																			   error:&error];
+		MAD_PASS(readyDefault != nil && error == nil && readyDefault.mayConsumeRows &&
+				 readyDefault.structurallyAvailable && readyDefault.contentVerified,
+				 "consumption observation performs structural observation and becomes ready: %s", MADVRUTF8(error));
+		MAD_PASS(readyDefault.rowBytesHashedDuringObservation == 0 && readyDefault.snapshotBytesCopiedDuringObservation == 0,
+				 "structure observation after default open adds no full hash or copy");
+		MAD_PASS(defaultHandle.totalRowBytesVerified == rowsBeforeStructure &&
+				 defaultHandle.totalSnapshotBytesCopied == copiesBeforeStructure,
+				 "default-open counters unchanged by structural observation");
+		MAD_PASS(readyDefault.entries[0].observedRowCount.unsignedLongLongValue == 3, "observed count 3 after structure observation");
+		NSError *freshError = nil;
+		MADVerifiedResultObservation *freshDefault = [defaultHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	 queryIdentifiers:nil
+																		freshContent:YES
+																			   error:&freshError];
+		MAD_PASS(freshDefault != nil && freshError == nil && freshDefault.mayConsumeRows,
+				 "fresh consumption observation succeeds: %s", MADVRUTF8(freshError));
+		MAD_PASS_EQUAL(@(freshDefault.rowBytesHashedDuringObservation), @(rowBytes),
+					   "fresh consumption rehashes exactly one row-file length");
+		MAD_PASS_EQUAL(@(freshDefault.snapshotBytesCopiedDuringObservation), @0, "fresh consumption copies no bytes");
+		MAD_PASS([defaultHandle closeWithError:NULL], "default handle closes");
+		MAD_PASS(!defaultHandle.hasActivePins, "default handle releases pins");
+	}
+	MADVRRemoveDirectory(directory);
+
+	// ---- B. Valid empty table: zero is observed, not unknown ----
+	NSURL *zeroDir = MADVRNewNamespace(@"availability-zero");
+	MAD_PASS(zeroDir != nil, "availability zero namespace created");
+	if (zeroDir != nil) {
+		MADVRPublication *zeroPub = MADVRStandardPublication(@"b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2",
+															 @"c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2", @[]);
+		MAD_PASS([zeroPub writeAllToDirectory:zeroDir error:&error], "zero publication written: %s", MADVRUTF8(error));
+		MADVerifiedResult *zeroHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:zeroDir
+																					 evidence:MADVRLiteralEvidence(@[])
+																					  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																				 cancellation:nil error:&error];
+		MAD_PASS(zeroHandle != nil, "zero-row metadata-only handle opens: %s", MADVRUTF8(error));
+		if (zeroHandle != nil) {
+			MADVerifiedResultObservation *zeroMeta = [zeroHandle observeOperation:MADVerifiedResultOperationInspectMetadata
+																  queryIdentifiers:nil
+																	 freshContent:NO
+																			error:&error];
+			MAD_PASS(zeroMeta != nil && error == nil && !zeroMeta.mayConsumeRows, "zero metadata observation");
+			MADVerifiedResultEntryObservation *zme = zeroMeta.entries[0];
+			MAD_PASS(zme.declaredRowCount != nil && zme.declaredRowCount.unsignedLongLongValue == 0,
+					 "zero table declared count is zero, not unknown");
+			MAD_PASS(zme.observedRowCount == nil, "zero table observed count is unknown before structure observation");
+			MADVerifiedResultObservation *zeroStructure = [zeroHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																	   queryIdentifiers:nil
+																		  freshContent:NO
+																				 error:&error];
+			MAD_PASS(zeroStructure != nil && error == nil && zeroStructure.structurallyAvailable,
+					 "zero table structural inspection succeeds: %s", MADVRUTF8(error));
+			MAD_PASS(zeroStructure.entries[0].observedRowCount != nil &&
+					 zeroStructure.entries[0].observedRowCount.unsignedLongLongValue == 0 &&
+					 zeroStructure.entries[0].declaredRowCount.unsignedLongLongValue == 0,
+					 "observed zero is distinct from unknown");
+			MADVerifiedResultObservation *zeroConsume = [zeroHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	queryIdentifiers:nil
+																	   freshContent:NO
+																			  error:&error];
+			MAD_PASS(zeroConsume != nil && error == nil && zeroConsume.mayConsumeRows,
+					 "zero table consumption observation is ready: %s", MADVRUTF8(error));
+			MAD_PASS(zeroConsume.entries[0].contentVerificationState == MADVerifiedResultContentStateVerified &&
+					 zeroConsume.entries[0].observedRowCount.unsignedLongLongValue == 0,
+					 "zero table verified with observed count 0");
+			MADDataTableFast *zeroTable = [zeroHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			MAD_PASS(zeroTable != nil && zeroTable.numberOfRows == 0, "zero table loads with 0 rows: %s", MADVRUTF8(error));
+			if (zeroTable != nil) {
+				MADDataTableObjectEnumerator *zeroEnum = [zeroTable objectEnumeratorFromRow:0 limit:NSNotFound error:&error];
+				MAD_PASS(zeroEnum != nil && [zeroEnum allObjects].count == 0 && zeroEnum.error == nil,
+						 "zero table enumerator yields zero rows");
+				[zeroEnum close];
+				[zeroTable closeConnections];
+			}
+			MAD_PASS([zeroHandle closeWithError:NULL], "zero handle closes");
+		}
+		MADVRRemoveDirectory(zeroDir);
+	}
+
+	// ---- C. Matching digest with wrong physical count ----
+	NSURL *wrongDir = MADVRNewNamespace(@"availability-wrong-count");
+	MAD_PASS(wrongDir != nil, "wrong-count namespace created");
+	if (wrongDir != nil) {
+		MADVRPublication *wrongPub = MADVRStandardPublication(@"b3b3b3b3-b3b3-4b3b-8b3b-b3b3b3b3b3b3",
+															  @"c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3", MADVRStandardRowsA());
+		wrongPub.root[@"rowCount"] = @2;
+		MAD_PASS([wrongPub writeAllToDirectory:wrongDir error:&error], "wrong-count publication written: %s", MADVRUTF8(error));
+		NSURL *wrongRowURL = [wrongDir URLByAppendingPathComponent:wrongPub.root[@"rowFile"]];
+		NSURL *wrongMapURL = [wrongDir URLByAppendingPathComponent:wrongPub.root[@"columnMapFile"]];
+		NSUInteger physicalRows = 0;
+		NSUInteger mapRowCounter = 0;
+		MAD_PASS(MADVRCountSQLiteRows(wrongRowURL, 4242, &physicalRows) && physicalRows == 3,
+				 "wrong-count fixture physical database has 3 rows");
+		MAD_PASS(MADVRReadMapPlistRowCounter(wrongMapURL, &mapRowCounter) && mapRowCounter == 2,
+				 "wrong-count fixture map consistently declares 2 rows");
+		MADReceiptV3Receipt *wrongReceipt = MADReceiptV3ParseReceipt(wrongPub.receiptData, NULL);
+		NSData *wrongRowData = MADVRReadFile(wrongRowURL);
+		MAD_PASS(wrongReceipt != nil && wrongReceipt.rootEntry.rowCount == 2,
+				 "wrong-count fixture receipt consistently declares 2 rows");
+		MAD_PASS(wrongReceipt != nil &&
+				 [MADVRSHA256OfData(wrongRowData) isEqualToString:wrongReceipt.rootEntry.integrity.rowFileSha256] &&
+				 wrongRowData.length == (NSUInteger)wrongReceipt.rootEntry.integrity.rowFileBytes,
+				 "wrong-count fixture byte digest and length match the actual 3-row database");
+
+		// Baseline distinction: D2B open succeeds with the declared count and digest fact.
+		error = nil;
+		MADVerifiedResult *baselineHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:wrongDir
+																						  evidence:MADVRLiteralEvidence(@[])
+																						   options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																					  cancellation:nil error:&error];
+		MAD_PASS(baselineHandle != nil, "wrong-count default open succeeds because actual byte digest matches: %s", MADVRUTF8(error));
+		if (baselineHandle != nil) {
+			MADVerifiedResultEntry *be = [baselineHandle entryForQueryIdentifier:@"0"];
+			MAD_PASS(baselineHandle.verificationState == MADReceiptV3VerificationStateContentVerified &&
+					 be.rowContentDigestVerified && be.declaredRowCount == 2 && be.observedRowCount == nil &&
+					 be.structureState == MADVerifiedResultStructureStateUnobserved,
+					 "digest success reports declared 2 with structure unobserved");
+			MADVerifiedResultObservation *baselineMeta = [baselineHandle observeOperation:MADVerifiedResultOperationInspectMetadata
+																		 queryIdentifiers:nil
+																			freshContent:NO
+																				   error:&error];
+			MAD_PASS(baselineMeta != nil && error == nil && !baselineMeta.mayConsumeRows &&
+					 baselineMeta.entries[0].rowContentDigestVerified &&
+					 baselineMeta.entries[0].observedRowCount == nil,
+					 "digest success alone is not usable or structurally observed");
+			MADVerifiedResultObservation *baselineConsume = [baselineHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																			queryIdentifiers:nil
+																			   freshContent:NO
+																					  error:&error];
+			MAD_PASS(baselineConsume != nil && error != nil, "wrong-count consumption observation refuses: %s", MADVRUTF8(error));
+			MAD_PASS(!baselineConsume.mayConsumeRows && !baselineConsume.structurallyAvailable &&
+					 baselineConsume.contentVerified == NO, "wrong-count result is not usable");
+			MAD_PASS_EQUAL(baselineConsume.rowConsumptionRefusalReason, @"structure_invalid", "wrong-count refusal token");
+			MAD_PASS([MADVRFailureCategory(baselineConsume.failureError) isEqualToString:@"structural_damage"],
+					 "wrong-count failure category is structural_damage: %s", MADVRUTF8(baselineConsume.failureError));
+			MAD_PASS_EQUAL(baselineConsume.failureError.userInfo[MADVerifiedResultReasonErrorKey], @"row_count_mismatch",
+						   "wrong-count reason token");
+			MADVerifiedResultEntryObservation *bce = baselineConsume.entries[0];
+			MAD_PASS(bce != nil, "wrong-count entry observation present");
+			MAD_PASS(bce.declaredRowCount.unsignedLongLongValue == 2, "declared count remains 2");
+			MAD_PASS(bce.observedRowCount != nil && bce.observedRowCount.unsignedLongLongValue == 3,
+					 "observed SQLite count is 3 with separate provenance");
+			MAD_PASS(bce.structureState == MADVerifiedResultStructureStateInvalid && !bce.structurallyAvailable &&
+					 !bce.tableKindVerified && !bce.physicalSchemaVerified, "wrong-count structure invalid");
+			MAD_PASS(bce.rowContentDigestVerified, "digest fact remains accurate after structural failure");
+			MAD_PASS(bce.contentVerificationState == MADVerifiedResultContentStateInvalid, "consumer content state invalid");
+			MAD_PASS(!bce.rowConsumptionPermitted, "wrong-count entry not permitted");
+			MAD_PASS(baselineHandle.verificationState == MADReceiptV3VerificationStateContentInvalid &&
+					 ![baselineHandle entryForQueryIdentifier:@"0"].rowContentVerified && !baselineHandle.isInvalidated,
+					 "entry invalidated without stale verified success or whole-handle cancellation");
+			MADVerifiedResultEntry *invalidSnapshot = [baselineHandle entryForQueryIdentifier:@"0"];
+			MAD_PASS(invalidSnapshot.observedRowCount.unsignedLongLongValue == 3 &&
+					 invalidSnapshot.rowContentDigestVerified &&
+					 invalidSnapshot.contentVerificationState == MADVerifiedResultContentStateInvalid,
+					 "entry snapshot exposes exact invalid state and observed count");
+			// Retry with the same handle is refused without repeating verification work.
+			uint64_t rowWorkBeforeRetry = baselineHandle.totalRowBytesVerified;
+			uint64_t copyWorkBeforeRetry = baselineHandle.totalSnapshotBytesCopied;
+			NSError *retryError = nil;
+			MADVerifiedResultObservation *retryObs = [baselineHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	 queryIdentifiers:nil
+																		freshContent:YES
+																			   error:&retryError];
+			MAD_PASS(retryObs != nil && retryError != nil && !retryObs.mayConsumeRows,
+					 "same-handle retry remains refused");
+			MAD_PASS_EQUAL(MADVRFailureCategory(retryObs.failureError), @"structural_damage", "retry preserves category");
+			MAD_PASS_EQUAL(retryObs.failureError.userInfo[MADVerifiedResultReasonErrorKey], @"row_count_mismatch",
+						   "retry preserves original reason");
+			MAD_PASS(retryObs.entries[0].observedRowCount.unsignedLongLongValue == 3 &&
+					 retryObs.entries[0].rowContentDigestVerified &&
+					 retryObs.entries[0].contentVerificationState == MADVerifiedResultContentStateInvalid,
+					 "retry preserves exact entry state");
+			MAD_PASS(baselineHandle.totalRowBytesVerified == rowWorkBeforeRetry &&
+					 baselineHandle.totalSnapshotBytesCopied == copyWorkBeforeRetry,
+					 "invalid entry retry does not rehash or recopy");
+			NSError *tableRetryError = nil;
+			MAD_PASS([baselineHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:YES error:&tableRetryError] == nil,
+					 "same-handle table factory remains refused after failure");
+			MAD_PASS_EQUAL(MADVRFailureCategory(tableRetryError), @"structural_damage", "table retry preserves category");
+			MAD_PASS_EQUAL(tableRetryError.userInfo[MADVerifiedResultReasonErrorKey], @"row_count_mismatch",
+						   "table retry preserves reason");
+			MAD_PASS([baselineHandle newVerifiedExportSourceForQueryIdentifier:@"0" error:NULL] == nil,
+					 "same-handle export factory remains refused after failure");
+			// A newly selected valid generation succeeds without substitution or fallback.
+			MADVRPublication *validB = MADVRStandardPublication(@"b4b4b4b4-b4b4-4b4b-8b4b-b4b4b4b4b4b4",
+															   @"c4c4c4c4-c4c4-4c4c-8c4c-c4c4c4c4c4c4", MADVRStandardRowsA());
+			MAD_PASS([validB writeAllToDirectory:wrongDir error:&error], "valid replacement publication written: %s", MADVRUTF8(error));
+			MADVerifiedResultOptions *expectedBOptions = MADVROptions(MADVerifiedResultAdapterAutomatic, nil);
+			expectedBOptions.expectedPublicationId = validB.publicationId;
+			expectedBOptions.expectedGenerationsByQueryIdentifier = @{ @"0": validB.root[@"generation"] };
+			error = nil;
+			MADVerifiedResult *validBHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:wrongDir
+																						  evidence:MADVRLiteralEvidence(@[])
+																						   options:expectedBOptions
+																					  cancellation:nil error:&error];
+			MAD_PASS(validBHandle != nil, "newly selected valid generation opens: %s", MADVRUTF8(error));
+			// Old handle remains pinned to its failed publication and never switches to B.
+			NSError *oldRetryError = nil;
+			MADVerifiedResultObservation *oldRetry = [baselineHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	   queryIdentifiers:nil
+																		  freshContent:NO
+																			 error:&oldRetryError];
+			MAD_PASS(oldRetry != nil && !oldRetry.mayConsumeRows &&
+					 [oldRetry.publicationId isEqualToString:wrongPub.publicationId] &&
+					 [MADVRFailureCategory(oldRetry.failureError) isEqualToString:@"structural_damage"],
+					 "failed handle stays bound to its publication with its preserved refusal");
+			if (validBHandle != nil) {
+				MADVerifiedResultObservation *validBObs = [validBHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																		   queryIdentifiers:nil
+																			  freshContent:NO
+																					 error:&error];
+				MAD_PASS(validBObs != nil && error == nil && validBObs.mayConsumeRows &&
+						 [validBObs.publicationId isEqualToString:validB.publicationId] &&
+						 validBObs.entries[0].observedRowCount.unsignedLongLongValue == 3,
+						 "newly selected valid generation is usable with observed count 3: %s", MADVRUTF8(error));
+				MADDataTableFast *validBTable = [validBHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+				MAD_PASS(validBTable != nil && MADVRRowsAreA(MADVRReadRows(validBTable, &error)),
+						 "newly selected valid generation reads exact A rows: %s", MADVRUTF8(error));
+				[validBTable closeConnections];
+				MAD_PASS([validBHandle closeWithError:NULL], "valid generation handle closes");
+				MAD_PASS(!validBHandle.hasActivePins, "valid generation handle releases pins");
+			}
+			MAD_PASS([baselineHandle closeWithError:NULL], "failed handle closes");
+			MAD_PASS(!baselineHandle.hasActivePins, "failed handle releases pins");
+		}
+		// error:NULL parity on a second pair of metadata-only handles.
+		NSURL *parityDir = MADVRNewNamespace(@"availability-wrong-count-parity");
+		MAD_PASS(parityDir != nil, "wrong-count parity namespace created");
+		if (parityDir != nil) {
+			MADVRPublication *parityPub = MADVRStandardPublication(@"b9b9b9b9-b9b9-4b9b-8b9b-b9b9b9b9b9b9",
+																		@"c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9", MADVRStandardRowsA());
+			parityPub.root[@"rowCount"] = @2;
+			MAD_PASS([parityPub writeAllToDirectory:parityDir error:&error], "wrong-count parity publication written: %s", MADVRUTF8(error));
+			MADVerifiedResult *parityHandleA = [MADVerifiedResult openVerifiedResultInCacheDirectory:parityDir
+																				   evidence:MADVRLiteralEvidence(@[])
+																					options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																			   cancellation:nil error:NULL];
+			MADVerifiedResult *parityHandleB = [MADVerifiedResult openVerifiedResultInCacheDirectory:parityDir
+																				   evidence:MADVRLiteralEvidence(@[])
+																					options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																			   cancellation:nil error:&error];
+			MAD_PASS(parityHandleA != nil && parityHandleB != nil, "paired metadata-only handles open on wrong-count publication");
+			if (parityHandleA != nil && parityHandleB != nil) {
+				NSError *parityError = nil;
+				MADVerifiedResultObservation *obsNull = [parityHandleA observeOperation:MADVerifiedResultOperationConsumeRows
+																			   queryIdentifiers:nil
+																				  freshContent:NO
+																						 error:NULL];
+				MADVerifiedResultObservation *obsErr = [parityHandleB observeOperation:MADVerifiedResultOperationConsumeRows
+																			 queryIdentifiers:nil
+																				freshContent:NO
+																					   error:&parityError];
+				MAD_PASS(obsNull != nil && obsErr != nil && parityError != nil, "paired wrong-count observations refuse");
+				MAD_PASS(obsNull.failureError != nil && obsErr.failureError != nil &&
+						 obsNull.failureError.code == obsErr.failureError.code &&
+						 [MADVRFailureCategory(obsNull.failureError) isEqualToString:MADVRFailureCategory(obsErr.failureError)] &&
+						 [obsNull.failureError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:
+							obsErr.failureError.userInfo[MADVerifiedResultReasonErrorKey]],
+						 "error:NULL and error destination classify identically");
+				MAD_PASS(obsNull.mayConsumeRows == obsErr.mayConsumeRows &&
+						 obsNull.entries[0].rowContentDigestVerified == obsErr.entries[0].rowContentDigestVerified &&
+						 obsNull.entries[0].contentVerificationState == obsErr.entries[0].contentVerificationState &&
+						 [obsNull.entries[0].observedRowCount isEqualToNumber:obsErr.entries[0].observedRowCount],
+						 "error:NULL and error destination produce identical observation state");
+				MAD_PASS(parityHandleA.verificationState == parityHandleB.verificationState &&
+						 parityHandleA.hasActivePins && parityHandleB.hasActivePins,
+						 "error slot does not change handle state or pin lifetime");
+				NSError *pairedRetryB = nil;
+				MADVerifiedResultObservation *retryNull = [parityHandleA observeOperation:MADVerifiedResultOperationConsumeRows
+																			  queryIdentifiers:nil
+																				 freshContent:NO
+																						error:NULL];
+				MADVerifiedResultObservation *retryErr = [parityHandleB observeOperation:MADVerifiedResultOperationConsumeRows
+																		 queryIdentifiers:nil
+																			freshContent:NO
+																				   error:&pairedRetryB];
+				MAD_PASS(retryNull.failureError != nil && retryErr.failureError != nil &&
+						 retryNull.failureError.code == retryErr.failureError.code &&
+						 [MADVRFailureCategory(retryNull.failureError) isEqualToString:MADVRFailureCategory(retryErr.failureError)],
+						 "retry classification matches with and without an error slot");
+				MAD_PASS([parityHandleA closeWithError:NULL] && [parityHandleB closeWithError:NULL],
+						 "parity handles close");
+			}
+			MADVRRemoveDirectory(parityDir);
+		}
+		MADVRRemoveDirectory(wrongDir);
+	}
+
+	// ---- D. Incompatible physical schema with matching digest ----
+	NSURL *schemaDir = MADVRNewNamespace(@"availability-wrong-schema");
+	MAD_PASS(schemaDir != nil, "wrong-schema namespace created");
+	if (schemaDir != nil) {
+		MADVRPublication *schemaPub = MADVRStandardPublication(@"b5b5b5b5-b5b5-4b5b-8b5b-b5b5b5b5b5b5",
+															   @"c5c5c5c5-c5c5-4c5c-8c5c-c5c5c5c5c5c5", MADVRStandardRowsA());
+		schemaPub.root[@"sqliteColumns"] = MADVRPhysicalColumnsWithAmountType(@"INTEGER");
+		MAD_PASS([schemaPub writeAllToDirectory:schemaDir error:&error], "wrong-schema publication written: %s", MADVRUTF8(error));
+		MADVerifiedResult *schemaHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:schemaDir
+																						 evidence:MADVRLiteralEvidence(@[])
+																						  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					 cancellation:nil error:&error];
+		MAD_PASS(schemaHandle != nil, "wrong-schema metadata-only handle opens (digest matches): %s", MADVRUTF8(error));
+		if (schemaHandle != nil) {
+			MADVerifiedResultObservation *schemaObs = [schemaHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	  queryIdentifiers:nil
+																		 freshContent:NO
+																				error:&error];
+			MAD_PASS(schemaObs != nil && error != nil && !schemaObs.mayConsumeRows, "wrong-schema observation refuses");
+			MAD_PASS_EQUAL(MADVRFailureCategory(schemaObs.failureError), @"structural_damage", "wrong-schema category");
+			MAD_PASS_EQUAL(schemaObs.failureError.userInfo[MADVerifiedResultReasonErrorKey], @"row_schema_mismatch",
+						   "wrong-schema reason token");
+			MAD_PASS_EQUAL(schemaObs.rowConsumptionRefusalReason, @"structure_invalid", "wrong-schema refusal token");
+			MADVerifiedResultEntryObservation *soe = schemaObs.entries[0];
+			MAD_PASS(soe.structureState == MADVerifiedResultStructureStateInvalid &&
+					 soe.observedRowCount != nil && soe.observedRowCount.unsignedLongLongValue == 3 &&
+					 soe.declaredRowCount.unsignedLongLongValue == 3,
+					 "count agreed (3) but schema mismatch still invalidates structure");
+			MAD_PASS(soe.rowContentDigestVerified && soe.contentVerificationState == MADVerifiedResultContentStateInvalid &&
+					 !soe.tableKindVerified && !soe.physicalSchemaVerified && !soe.rowConsumptionPermitted,
+					 "digest matched but content state invalid with no schema claim");
+			NSError *retrySchemaError = nil;
+			MAD_PASS([schemaHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&retrySchemaError] == nil &&
+					 [MADVRFailureCategory(retrySchemaError) isEqualToString:@"structural_damage"] &&
+					 [retrySchemaError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"row_schema_mismatch"],
+					 "wrong-schema retry preserves error");
+			MAD_PASS([schemaHandle newVerifiedExportSourceForQueryIdentifier:@"0" error:NULL] == nil,
+					 "wrong-schema export source refused");
+			MAD_PASS([schemaHandle closeWithError:NULL], "wrong-schema handle closes");
+			MAD_PASS(!schemaHandle.hasActivePins, "wrong-schema handle releases pins");
+		}
+		MADVRRemoveDirectory(schemaDir);
+	}
+	NSURL *viewDir = MADVRNewNamespace(@"availability-wrong-kind");
+	MAD_PASS(viewDir != nil, "wrong-kind namespace created");
+	if (viewDir != nil) {
+		MADVRPublication *viewPub = MADVRStandardPublication(@"b6b6b6b6-b6b6-4b6b-8b6b-b6b6b6b6b6b6",
+															 @"c6c6c6c6-c6c6-4c6c-8c6c-c6c6c6c6c6c6", MADVRStandardRowsA());
+		viewPub.root[@"sqliteScript"] = MADVRViewScriptForStandardRowsA(4242);
+		MAD_PASS([viewPub writeAllToDirectory:viewDir error:&error], "view-kind publication written: %s", MADVRUTF8(error));
+		MADVerifiedResult *viewHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:viewDir
+																					  evidence:MADVRLiteralEvidence(@[])
+																					   options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																				  cancellation:nil error:&error];
+		MAD_PASS(viewHandle != nil, "view-kind metadata-only handle opens: %s", MADVRUTF8(error));
+		if (viewHandle != nil) {
+			MADVerifiedResultObservation *viewObs = [viewHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																 queryIdentifiers:nil
+																	freshContent:NO
+																		   error:&error];
+			MAD_PASS(viewObs != nil && error != nil && !viewObs.mayConsumeRows, "view-kind observation refuses");
+			MAD_PASS_EQUAL(MADVRFailureCategory(viewObs.failureError), @"structural_damage", "view-kind category");
+			MAD_PASS_EQUAL(viewObs.failureError.userInfo[MADVerifiedResultReasonErrorKey], @"row_schema_mismatch",
+						   "view-kind reason token");
+			MAD_PASS(viewObs.entries[0].structureState == MADVerifiedResultStructureStateInvalid &&
+					 !viewObs.entries[0].tableKindVerified && !viewObs.entries[0].rowConsumptionPermitted,
+					 "view is not an ordinary rowid table with verified structure");
+			MAD_PASS([viewHandle closeWithError:NULL], "view-kind handle closes");
+		}
+		MADVRRemoveDirectory(viewDir);
+	}
+
+	// ---- E. Same-count changed bytes after metadata-only open ----
+	NSURL *changeDir = MADVRNewNamespace(@"availability-same-count-change");
+	MAD_PASS(changeDir != nil, "same-count change namespace created");
+	if (changeDir != nil) {
+		MADVRPublication *changePub = MADVRStandardPublication(@"b7b7b7b7-b7b7-4b7b-8b7b-b7b7b7b7b7b7",
+															   @"c7c7c7c7-c7c7-4c7c-8c7c-c7c7c7c7c7c7", MADVRStandardRowsA());
+		MAD_PASS([changePub writeAllToDirectory:changeDir error:&error], "same-count change publication written");
+		MADVerifiedResult *changeHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:changeDir
+																						 evidence:MADVRLiteralEvidence(@[])
+																						  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					 cancellation:nil error:&error];
+		MAD_PASS(changeHandle != nil, "same-count change metadata-only handle opens: %s", MADVRUTF8(error));
+		NSURL *changeRowURL = [changeDir URLByAppendingPathComponent:changePub.root[@"rowFile"]];
+		NSData *beforeMutate = MADVRReadFile(changeRowURL);
+		MAD_PASS(MADVRMutateRowAmount(changeRowURL, @"1350.00"), "same-count row cell mutated in place");
+		NSData *afterMutate = MADVRReadFile(changeRowURL);
+		MAD_PASS(afterMutate.length == beforeMutate.length &&
+				 ![MADVRSHA256OfData(afterMutate) isEqualToString:MADVRSHA256OfData(beforeMutate)],
+				 "same-count mutation preserves length and changes bytes");
+		if (changeHandle != nil) {
+			MADVerifiedResultObservation *changeObs = [changeHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	   queryIdentifiers:nil
+																		  freshContent:NO
+																				 error:&error];
+			MAD_PASS(changeObs != nil && error != nil && !changeObs.mayConsumeRows, "same-count changed bytes refused");
+			MAD_PASS_EQUAL(MADVRFailureCategory(changeObs.failureError), @"content_digest_mismatch",
+						   "same-count change digest-mismatch category");
+			MADVerifiedResultEntryObservation *ce = changeObs.entries[0];
+			MAD_PASS(ce.structureState == MADVerifiedResultStructureStateInvalid && !ce.structurallyAvailable &&
+					 !ce.rowContentDigestVerified && ce.observedRowCount == nil &&
+					 ce.contentVerificationState == MADVerifiedResultContentStateInvalid && !ce.rowConsumptionPermitted,
+					 "same-count change clears digest fact and exposes no rows");
+			MAD_PASS_EQUAL(changeObs.rowConsumptionRefusalReason, @"structure_invalid", "same-count change refusal token");
+			NSError *changeRetryError = nil;
+			MADVerifiedResultObservation *changeRetry = [changeHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																		 queryIdentifiers:nil
+																			freshContent:NO
+																				   error:&changeRetryError];
+			MAD_PASS(changeRetry != nil && !changeRetry.mayConsumeRows &&
+					 [MADVRFailureCategory(changeRetry.failureError) isEqualToString:@"content_digest_mismatch"],
+					 "same-count change retry preserves content mismatch");
+			MAD_PASS([changeHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:NULL] == nil &&
+					 [changeHandle newVerifiedExportSourceForQueryIdentifier:@"0" error:NULL] == nil,
+					 "same-count change refuses table and export factories");
+			MAD_PASS([changeHandle closeWithError:NULL], "same-count change handle closes");
+			MAD_PASS(!changeHandle.hasActivePins, "same-count change handle releases pins");
+		}
+		MADVRRemoveDirectory(changeDir);
+	}
+
+	// ---- F. Legacy receipt refusal control ----
+	NSURL *legacyDir = MADVRNewNamespace(@"availability-legacy");
+	MAD_PASS(legacyDir != nil, "legacy control namespace created");
+	if (legacyDir != nil) {
+		MADVRPublication *legacyPub = MADVRStandardPublication(@"b8b8b8b8-b8b8-4b8b-8b8b-b8b8b8b8b8b8",
+															   @"c8c8c8c8-c8c8-4c8c-8c8c-c8c8c8c8c8c8", MADVRStandardRowsA());
+		MAD_PASS([legacyPub writeFilesToDirectory:legacyDir error:&error], "legacy fixture files written");
+		MAD_PASS(MADVRWriteRawReceipt(legacyDir, [@"{\"version\":2,\"generation\":\"c8c8c8c8-c8c8-4c8c-8c8c-c8c8c8c8c8c8\"}\n" dataUsingEncoding:NSUTF8StringEncoding]),
+				 "legacy v2 receipt written");
+		NSError *legacyError = nil;
+		MADVerifiedResult *legacyHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:legacyDir
+																						 evidence:MADVRLiteralEvidence(@[])
+																						  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					 cancellation:nil error:&legacyError];
+		MAD_PASS(legacyHandle == nil && legacyError != nil &&
+				 legacyError.code == MADVerifiedResultErrorUnverifiedHistorical &&
+				 [MADVRFailureCategory(legacyError) isEqualToString:@"unverified_historical"],
+				 "legacy v1/v2 receipt is unverified historical, never verified or consumed");
+		MADVerifiedResult *legacyNullError = [MADVerifiedResult openVerifiedResultInCacheDirectory:legacyDir
+																						   evidence:MADVRLiteralEvidence(@[])
+																							options:nil
+																					   cancellation:nil error:NULL];
+		MAD_PASS(legacyNullError == nil, "legacy refusal is identical with error:NULL");
+		MAD_PASS(!MADVRDirectoryContainsPrefix(legacyDir, @".mad-serve-pin-"),
+				 "legacy refusal leaks no pins");
+		MADVRRemoveDirectory(legacyDir);
+	}
+
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineFDs,
+			 "availability count-provenance tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineFDs);
+#endif
+	MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count,
+			 "availability count-provenance tests leak no snapshot directories");
+}
+
+static void testVerifiedAvailabilitySelectionEvidenceAndBoundaries(void) {
+	NSError *error = nil;
+	NSArray<NSURL *> *snapshotsBefore = MADVRSnapshotDirectories();
+#if !defined(_WIN32)
+	int baselineFDs = MADVROpenDescriptorCount();
+#endif
+
+	// ---- A. Composed selection: root only, node only, multiple required entries ----
+	NSURL *composedDir = MADVRNewNamespace(@"availability-composed");
+	MAD_PASS(composedDir != nil, "composed availability namespace created");
+	if (composedDir != nil) {
+		MADVRPublication *pub = MADVRStandardPublication(@"d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1",
+														@"e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1", MADVRStandardRowsA());
+		NSMutableDictionary *node = [pub newEntryWithGeneration:@"e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2"
+												queryIdentifier:@"13"
+														columns:MADVRStandardColumns()
+														   rows:@[
+															   @[ @11, @"node-one", @"2424.00", @"n1" ],
+															   @[ @12, @"node-two", @"-12.34", [NSNull null] ],
+														   ]
+														   tag:5151];
+		pub.nodes[@"13"] = node;
+		MAD_PASS([pub writeAllToDirectory:composedDir error:&error], "composed publication written: %s", MADVRUTF8(error));
+		uint64_t rootBytes = [pub.root[@"rowFileBytes"] unsignedLongLongValue];
+		uint64_t nodeBytes = [node[@"rowFileBytes"] unsignedLongLongValue];
+		MADVerifiedResultEvidence *evidence = MADVRLiteralEvidence(@[@"13"]);
+
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:composedDir
+																				evidence:evidence
+																				 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, @[@"0", @"13"])
+																			cancellation:nil error:&error];
+		MAD_PASS(handle != nil, "composed metadata-only handle opens: %s", MADVRUTF8(error));
+		if (handle != nil) {
+			MADVerifiedResultObservation *meta = [handle observeOperation:MADVerifiedResultOperationInspectMetadata
+															 queryIdentifiers:nil
+																freshContent:NO
+																	   error:&error];
+			MAD_PASS(meta != nil && error == nil, "composed metadata observation succeeds");
+			MAD_PASS_EQUAL(meta.selectedQueryIdentifiers, (@[@"0", @"13"]), "default selection preserves root then node order");
+			MAD_PASS(meta.entries.count == 2, "metadata observation covers both entries");
+			MADVerifiedResultEntryObservation *metaRoot = [meta entryObservationForQueryIdentifier:@"0"];
+			MADVerifiedResultEntryObservation *metaNode = [meta entryObservationForQueryIdentifier:@"13"];
+			MAD_PASS(metaRoot.declaredRowCount.unsignedLongLongValue == 3 &&
+					 metaNode.declaredRowCount.unsignedLongLongValue == 2 &&
+					 metaRoot.observedRowCount == nil && metaNode.observedRowCount == nil,
+					 "composed declared counts are 3 and 2, observed unknown");
+			MAD_PASS(!meta.mayConsumeRows && [meta.rowConsumptionRefusalReason isEqualToString:@"inspection_only"] &&
+					 meta.rowBytesHashedDuringObservation == 0 && meta.snapshotBytesCopiedDuringObservation == 0,
+					 "composed metadata observation performs no row work");
+			MAD_PASS(metaRoot.structureState == MADVerifiedResultStructureStateUnobserved &&
+					 metaNode.structureState == MADVerifiedResultStructureStateUnobserved &&
+					 !metaRoot.structurallyAvailable && metaNode.contentVerificationState == MADVerifiedResultContentStateUnchecked,
+					 "composed metadata entries make no structural/content claim");
+
+			// Node-only structural inspection verifies only the node; root stays unchecked.
+			MADVerifiedResultObservation *nodeStructure = [handle observeOperation:MADVerifiedResultOperationInspectStructure
+																   queryIdentifiers:@[@"13"]
+																		freshContent:NO
+																			   error:&error];
+			MAD_PASS(nodeStructure != nil && error == nil, "node-only structural inspection succeeds: %s", MADVRUTF8(error));
+			MAD_PASS_EQUAL(nodeStructure.selectedQueryIdentifiers, (@[@"13"]), "node-only selection recorded");
+			MAD_PASS(nodeStructure.entries.count == 1 &&
+					 [nodeStructure.entries[0].queryIdentifier isEqualToString:@"13"],
+					 "node-only observation contains only node 13");
+			MAD_PASS(nodeStructure.structurallyAvailable && nodeStructure.contentVerified && !nodeStructure.mayConsumeRows,
+					 "node-only inspection establishes node structure/content without consuming rows");
+			MAD_PASS(nodeStructure.entries[0].structureState == MADVerifiedResultStructureStateValid &&
+					 nodeStructure.entries[0].observedRowCount.unsignedLongLongValue == 2 &&
+					 nodeStructure.entries[0].declaredRowCount.unsignedLongLongValue == 2 &&
+					 nodeStructure.entries[0].rowContentDigestVerified &&
+					 nodeStructure.entries[0].contentVerificationState == MADVerifiedResultContentStateVerified,
+					 "node-only observed count and verified state exact");
+			MAD_PASS(nodeStructure.rowBytesHashedDuringObservation ==
+					 (handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot ? nodeBytes * 2ULL : nodeBytes),
+					 "node-only structural inspection hashes only node row bytes");
+			MAD_PASS(nodeStructure.snapshotBytesCopiedDuringObservation ==
+					 (handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot ? nodeBytes : 0ULL),
+					 "node-only structural inspection copies only node snapshot bytes");
+			MADVerifiedResultEntry *rootHandleEntry = [handle entryForQueryIdentifier:@"0"];
+			MAD_PASS(!rootHandleEntry.rowContentVerified && !rootHandleEntry.rowContentDigestVerified &&
+					 rootHandleEntry.observedRowCount == nil &&
+					 rootHandleEntry.structureState == MADVerifiedResultStructureStateUnobserved &&
+					 rootHandleEntry.contentVerificationState == MADVerifiedResultContentStateUnchecked,
+					 "unchecked root sibling does not inherit node verified status");
+			MAD_PASS([handle entryForQueryIdentifier:@"13"].structureState == MADVerifiedResultStructureStateValid &&
+					 [handle entryForQueryIdentifier:@"13"].observedRowCount.unsignedLongLongValue == 2,
+					 "node entry state recorded on handle");
+
+			// Root-only consumption observation verifies and consumes root only.
+			MADVerifiedResultObservation *rootConsume = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:@[@"0"]
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(rootConsume != nil && error == nil && rootConsume.mayConsumeRows,
+					 "root-only consumption observation ready: %s", MADVRUTF8(error));
+			MAD_PASS_EQUAL(rootConsume.selectedQueryIdentifiers, (@[@"0"]), "root-only selection recorded");
+			MAD_PASS(rootConsume.entries.count == 1 &&
+					 rootConsume.entries[0].observedRowCount.unsignedLongLongValue == 3 &&
+					 rootConsume.entries[0].rowConsumptionPermitted &&
+					 rootConsume.failureError == nil && rootConsume.rowConsumptionRefusalReason == nil,
+					 "root-only consumption exact");
+			MAD_PASS(rootConsume.rowBytesHashedDuringObservation ==
+					 (handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot ? rootBytes * 2ULL : rootBytes),
+					 "root-only consumption hashes root row bytes once");
+
+			// Node-only consumption reuses the already verified node epoch.
+			MADVerifiedResultObservation *nodeConsume = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:@[@"13"]
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(nodeConsume != nil && error == nil && nodeConsume.mayConsumeRows, "node-only consumption ready");
+			MAD_PASS(nodeConsume.rowBytesHashedDuringObservation == 0 && nodeConsume.snapshotBytesCopiedDuringObservation == 0 &&
+					 nodeConsume.entries[0].observedRowCount.unsignedLongLongValue == 2,
+					 "node-only reuse performs no hash/copy");
+			MAD_PASS([handle validateObservation:nodeConsume error:NULL], "node consumption observation current");
+
+			// Combined root+node consumption reuses both verified epochs.
+			MADVerifiedResultObservation *bothConsume = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:@[@"0", @"13"]
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(bothConsume != nil && error == nil && bothConsume.mayConsumeRows &&
+					 bothConsume.entries.count == 2 &&
+					 bothConsume.entries[0].rowConsumptionPermitted && bothConsume.entries[1].rowConsumptionPermitted,
+					 "combined consumption observation ready for both entries");
+			MAD_PASS(bothConsume.rowBytesHashedDuringObservation == 0 &&
+					 bothConsume.snapshotBytesCopiedDuringObservation == 0 &&
+					 bothConsume.entries[0].observedRowCount.unsignedLongLongValue == 3 &&
+					 bothConsume.entries[1].observedRowCount.unsignedLongLongValue == 2,
+					 "combined reuse preserves counts without extra hash/copy");
+
+			// Tables, enumerators and the internal export-source factory consume verified entries.
+			MADDataTableFast *rootTable = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			MAD_PASS(rootTable != nil && rootTable.numberOfRows == 3 &&
+					 MADVRRowsAreA(MADVRReadRows(rootTable, &error)),
+					 "composed root table reads exact root A rows: %s", MADVRUTF8(error));
+			[rootTable closeConnections];
+			MADDataTableFast *nodeTable = [handle newVerifiedTableForQueryIdentifier:@"13" freshContentVerification:NO error:&error];
+			MAD_PASS(nodeTable != nil && nodeTable.numberOfRows == 2, "composed node table loads: %s", MADVRUTF8(error));
+			if (nodeTable != nil) {
+				NSArray *nodeRows = MADVRReadRows(nodeTable, &error);
+				MAD_PASS(nodeRows.count == 2 && [nodeRows[0][@"label"] isEqualToString:@"node-one"] &&
+						 MADVRAmountEquals(nodeRows[0][@"amount"], @"2424") &&
+						 nodeRows[1][@"note"] == [NSNull null],
+						 "composed node rows read exact values");
+				[nodeTable closeConnections];
+			}
+			MADReportExportSource *nodeSource = [handle newVerifiedExportSourceForQueryIdentifier:@"13" error:&error];
+			MAD_PASS(nodeSource != nil, "composed verified export source created: %s", MADVRUTF8(error));
+			if (nodeSource != nil) {
+				MADReportRowReader *reader = [nodeSource rowReaderFromRow:0 limit:1 error:&error];
+				MAD_PASS(reader != nil, "composed export reader created");
+				if (reader != nil) {
+					NSDictionary *exportRow = [reader nextRowWithError:&error];
+					MAD_PASS(exportRow != nil && [exportRow[@"id"] longLongValue] == 11 &&
+							 MADVRAmountEquals(exportRow[@"amount"], @"2424"),
+							 "composed export reads verified node row");
+					[reader close];
+				}
+				[nodeSource.fallbackTable closeConnections];
+			}
+			MAD_PASS_EQUAL(@(handle.activeLeaseCount), @0, "composed readers leave no active leases");
+
+			// Invalid requests are answered without rows or verified claims.
+			NSError *invalidError = nil;
+			MADVerifiedResultObservation *dupObs = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+															 queryIdentifiers:@[@"0", @"0"]
+																freshContent:NO
+																	   error:&invalidError];
+			MAD_PASS(dupObs != nil && invalidError != nil && !dupObs.mayConsumeRows &&
+					 dupObs.entries.count == 0 && [dupObs.rowConsumptionRefusalReason isEqualToString:@"invalid_selection"] &&
+					 invalidError.code == MADVerifiedResultErrorInvalidRequest &&
+					 [invalidError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"duplicate_query_identifier"],
+					 "duplicate selection refused as invalid request");
+			NSError *unknownError = nil;
+			MADVerifiedResultObservation *unknownObs = [handle observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:@[@"99"]
+																   freshContent:NO
+																		  error:&unknownError];
+			MAD_PASS(unknownObs != nil && unknownError != nil && !unknownObs.mayConsumeRows &&
+					 [unknownError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"entry_not_found"],
+					 "unknown selection entry refused");
+			NSError *opError = nil;
+			MADVerifiedResultObservation *badOpObs = [handle observeOperation:(MADVerifiedResultOperation)999
+															 queryIdentifiers:nil
+																freshContent:NO
+																	   error:&opError];
+			MAD_PASS(badOpObs != nil && opError != nil && !badOpObs.mayConsumeRows &&
+					 [opError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"invalid_operation"],
+					 "invalid operation refused");
+			MAD_PASS([handle closeWithError:NULL], "composed handle closes");
+			MAD_PASS(!handle.hasActivePins, "composed handle releases pins");
+		}
+
+		// Root-only eager selection: unchecked sibling cannot inherit verified status,
+		// and explicit node observation verifies that entry per entry.
+		MADVerifiedResult *rootOnly = [MADVerifiedResult openVerifiedResultInCacheDirectory:composedDir
+																				   evidence:evidence
+																					options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																			   cancellation:nil error:&error];
+		MAD_PASS(rootOnly != nil, "root-only metadata handle opens: %s", MADVRUTF8(error));
+		if (rootOnly != nil) {
+			MADVerifiedResultObservation *rootReady = [rootOnly observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:nil
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(rootReady != nil && error == nil && rootReady.mayConsumeRows &&
+					 [rootReady.selectedQueryIdentifiers isEqualToArray:@[@"0"]] && rootReady.entries.count == 1,
+					 "root-only default observation ready");
+			MADVerifiedResultEntry *sibling = [rootOnly entryForQueryIdentifier:@"13"];
+			MAD_PASS(!sibling.rowContentVerified && !sibling.rowContentDigestVerified &&
+					 sibling.observedRowCount == nil &&
+					 sibling.structureState == MADVerifiedResultStructureStateUnobserved &&
+					 sibling.contentVerificationState == MADVerifiedResultContentStateUnchecked,
+					 "unchecked sibling on root-only handle does not inherit verified status");
+			// Explicitly selecting the node verifies it per entry without touching root's facts.
+			MADVerifiedResultObservation *nodeLazy = [rootOnly observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:@[@"13"]
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(nodeLazy != nil && error == nil && nodeLazy.mayConsumeRows &&
+					 nodeLazy.entries.count == 1 &&
+					 nodeLazy.entries[0].observedRowCount.unsignedLongLongValue == 2 &&
+					 nodeLazy.entries[0].contentVerificationState == MADVerifiedResultContentStateVerified,
+					 "explicit node observation verifies node per entry: %s", MADVRUTF8(error));
+			MAD_PASS([rootOnly entryForQueryIdentifier:@"0"].structureState == MADVerifiedResultStructureStateValid &&
+					 [rootOnly entryForQueryIdentifier:@"0"].observedRowCount.unsignedLongLongValue == 3,
+					 "root facts remain verified");
+			MADVerifiedResultObservation *bothLazy = [rootOnly observeOperation:MADVerifiedResultOperationConsumeRows
+																queryIdentifiers:@[@"0", @"13"]
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(bothLazy != nil && error == nil && bothLazy.mayConsumeRows && bothLazy.entries.count == 2 &&
+					 bothLazy.rowBytesHashedDuringObservation == 0,
+					 "combined observation reuses both per-entry verified epochs");
+			MAD_PASS([rootOnly entryForQueryIdentifier:@"13"].rowContentVerified &&
+					 [rootOnly entryForQueryIdentifier:@"0"].rowContentVerified,
+					 "both entries verified after explicit per-entry verification");
+			MAD_PASS([rootOnly closeWithError:NULL], "root-only handle closes");
+		}
+
+		// Cross-handle observation binding is refused.
+		MADVerifiedResult *ownerA = [MADVerifiedResult openVerifiedResultInCacheDirectory:composedDir
+																				evidence:evidence
+																				 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																			cancellation:nil error:&error];
+		MADVerifiedResult *ownerB = [MADVerifiedResult openVerifiedResultInCacheDirectory:composedDir
+																				evidence:evidence
+																				 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																			cancellation:nil error:&error];
+		MAD_PASS(ownerA != nil && ownerB != nil, "two composed handles open for binding control");
+		if (ownerA != nil && ownerB != nil) {
+			MADVerifiedResultObservation *ownerBObs = [ownerB observeOperation:MADVerifiedResultOperationInspectMetadata
+																queryIdentifiers:nil
+																   freshContent:NO
+																		  error:&error];
+			NSError *bindingError = nil;
+			MAD_PASS(![ownerA validateObservation:ownerBObs error:&bindingError] && bindingError != nil &&
+					 [bindingError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"observation_owner_mismatch"],
+					 "observation from another handle is refused");
+			MAD_PASS([ownerA closeWithError:NULL] && [ownerB closeWithError:NULL], "binding control handles close");
+		}
+		MADVRRemoveDirectory(composedDir);
+	}
+
+	// ---- B. Required bad entry in combined selection prevents partial success ----
+	NSURL *badComposedDir = MADVRNewNamespace(@"availability-composed-bad");
+	MAD_PASS(badComposedDir != nil, "bad composed namespace created");
+	if (badComposedDir != nil) {
+		MADVRPublication *badPub = MADVRStandardPublication(@"d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2",
+															 @"e3e3e3e3-e3e3-4e3e-8e3e-e3e3e3e3e3e3", MADVRStandardRowsA());
+		NSMutableDictionary *badNode = [badPub newEntryWithGeneration:@"e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4"
+													  queryIdentifier:@"13"
+															  columns:MADVRStandardColumns()
+																 rows:@[
+																	 @[ @11, @"node-one", @"2424.00", @"n1" ],
+																	 @[ @12, @"node-two", @"-12.34", [NSNull null] ],
+																 ]
+																 tag:5151];
+		badNode[@"rowCount"] = @1;
+		badPub.nodes[@"13"] = badNode;
+		MAD_PASS([badPub writeAllToDirectory:badComposedDir error:&error], "bad composed publication written: %s", MADVRUTF8(error));
+		NSUInteger badNodePhysical = 0;
+		MAD_PASS(MADVRCountSQLiteRows([badComposedDir URLByAppendingPathComponent:badNode[@"rowFile"]], 5151, &badNodePhysical) &&
+				 badNodePhysical == 2, "bad node physical rows 2");
+		MADVerifiedResult *badHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:badComposedDir
+																					 evidence:MADVRLiteralEvidence(@[@"13"])
+																					  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, @[@"0", @"13"])
+																				 cancellation:nil error:&error];
+		MAD_PASS(badHandle != nil, "bad composed metadata-only handle opens (digests match): %s", MADVRUTF8(error));
+		if (badHandle != nil) {
+			MADVerifiedResultObservation *badCombined = [badHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	queryIdentifiers:nil
+																	   freshContent:NO
+																			  error:&error];
+			MAD_PASS(badCombined != nil && error != nil && !badCombined.mayConsumeRows &&
+					 !badCombined.structurallyAvailable && !badCombined.contentVerified,
+					 "combined selection with bad required node refuses");
+			MAD_PASS_EQUAL(badCombined.rowConsumptionRefusalReason, @"structure_invalid", "bad combined refusal token");
+			MAD_PASS_EQUAL(MADVRFailureCategory(badCombined.failureError), @"structural_damage", "bad combined failure category");
+			MAD_PASS_EQUAL(badCombined.failureError.userInfo[MADVerifiedResultReasonErrorKey], @"row_count_mismatch",
+						   "bad combined failure reason");
+			MAD_PASS(badCombined.entries.count == 2, "bad combined observation covers both required entries");
+			MADVerifiedResultEntryObservation *rootPart = [badCombined entryObservationForQueryIdentifier:@"0"];
+			MADVerifiedResultEntryObservation *nodePart = [badCombined entryObservationForQueryIdentifier:@"13"];
+			MAD_PASS(rootPart.structureState == MADVerifiedResultStructureStateValid &&
+					 rootPart.observedRowCount.unsignedLongLongValue == 3 &&
+					 rootPart.contentVerificationState == MADVerifiedResultContentStateVerified &&
+					 rootPart.failureError == nil,
+					 "healthy root facts remain accurate in combined observation");
+			MAD_PASS(nodePart.declaredRowCount.unsignedLongLongValue == 1 &&
+					 nodePart.observedRowCount.unsignedLongLongValue == 2 &&
+					 nodePart.structureState == MADVerifiedResultStructureStateInvalid &&
+					 nodePart.rowContentDigestVerified &&
+					 nodePart.contentVerificationState == MADVerifiedResultContentStateInvalid &&
+					 [MADVRFailureCategory(nodePart.failureError) isEqualToString:@"structural_damage"] &&
+					 [nodePart.failureError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"row_count_mismatch"],
+					 "bad node exact count/state/error in combined observation");
+			MAD_PASS(!rootPart.rowConsumptionPermitted && !nodePart.rowConsumptionPermitted,
+					 "combined refusal exposes no partial success");
+			NSError *badNodeTableError = nil;
+			MAD_PASS([badHandle newVerifiedTableForQueryIdentifier:@"13" freshContentVerification:NO error:&badNodeTableError] == nil &&
+					 [MADVRFailureCategory(badNodeTableError) isEqualToString:@"structural_damage"] &&
+					 [badNodeTableError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"row_count_mismatch"],
+					 "bad node table factory refuses with preserved error");
+			MAD_PASS([badHandle newVerifiedExportSourceForQueryIdentifier:@"13" error:NULL] == nil,
+					 "bad node export factory refuses");
+			MADVerifiedResultObservation *nodeRetry = [badHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																 queryIdentifiers:@[@"13"]
+																		freshContent:NO
+																			   error:&error];
+			MAD_PASS(nodeRetry != nil && !nodeRetry.mayConsumeRows && nodeRetry.entries[0].observedRowCount.unsignedLongLongValue == 2 &&
+					 [MADVRFailureCategory(nodeRetry.failureError) isEqualToString:@"structural_damage"],
+					 "bad node retry preserves observed count and refusal");
+			// Healthy independent selection remains usable where existing policy permits.
+			MADVerifiedResultObservation *rootOnlyReady = [badHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	  queryIdentifiers:@[@"0"]
+																		 freshContent:NO
+																				error:&error];
+			MAD_PASS(rootOnlyReady != nil && error == nil && rootOnlyReady.mayConsumeRows &&
+					 rootOnlyReady.entries.count == 1 &&
+					 rootOnlyReady.entries[0].rowConsumptionPermitted,
+					 "healthy root remains independently selectable and ready: %s", MADVRUTF8(error));
+			MADDataTableFast *rootTable = [badHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			MAD_PASS(rootTable != nil && MADVRRowsAreA(MADVRReadRows(rootTable, &error)),
+					 "healthy root table reads exact A after sibling refusal: %s", MADVRUTF8(error));
+			[rootTable closeConnections];
+			MAD_PASS([badHandle closeWithError:NULL], "bad composed handle closes");
+			MAD_PASS(!badHandle.hasActivePins, "bad composed handle releases pins");
+		}
+		MADVRRemoveDirectory(badComposedDir);
+	}
+
+	// ---- C. Missing, sidecar and substituted inputs after metadata-only open ----
+	NSURL *inputDir = MADVRNewNamespace(@"availability-inputs");
+	MAD_PASS(inputDir != nil, "inputs namespace created");
+	if (inputDir != nil) {
+		MADVRPublication *inputPub = MADVRStandardPublication(@"d3d3d3d3-d3d3-4d3d-8d3d-d3d3d3d3d3d3",
+															  @"e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5", MADVRStandardRowsA());
+		MAD_PASS([inputPub writeAllToDirectory:inputDir error:&error], "inputs publication written");
+		NSURL *rowURL = [inputDir URLByAppendingPathComponent:inputPub.root[@"rowFile"]];
+		NSData *aBytes = MADVRReadFile(rowURL);
+
+		// Missing row file after metadata-only open.
+		MADVerifiedResult *missingHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:inputDir
+																						 evidence:MADVRLiteralEvidence(@[])
+																						  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					 cancellation:nil error:&error];
+		MAD_PASS(missingHandle != nil, "missing-input handle opens metadata-only");
+		if (missingHandle != nil) {
+			MAD_PASS([[NSFileManager defaultManager] removeItemAtURL:rowURL error:NULL], "row file removed after open");
+			MADVerifiedResultObservation *missingObs = [missingHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																		queryIdentifiers:nil
+																		   freshContent:NO
+																				  error:&error];
+			MAD_PASS(missingObs != nil && error != nil && !missingObs.mayConsumeRows &&
+					 [MADVRFailureCategory(missingObs.failureError) isEqualToString:@"structural_damage"],
+					 "missing row refused as structural damage: %s", MADVRUTF8(missingObs.failureError));
+			MADVerifiedResultEntryObservation *missingEntry = missingObs.entries[0];
+			MAD_PASS(missingEntry.structureState == MADVerifiedResultStructureStateInvalid &&
+					 missingEntry.observedRowCount == nil && !missingEntry.rowContentDigestVerified &&
+					 missingEntry.contentVerificationState == MADVerifiedResultContentStateInvalid &&
+					 !missingEntry.rowConsumptionPermitted,
+					 "missing row exposes no rows or verified claim");
+			NSError *missingRetryError = nil;
+			MADVerifiedResultObservation *missingRetry = [missingHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																		  queryIdentifiers:nil
+																			 freshContent:NO
+																					error:&missingRetryError];
+			MAD_PASS(missingRetry != nil && !missingRetry.mayConsumeRows &&
+					 [MADVRFailureCategory(missingRetry.failureError) isEqualToString:@"structural_damage"],
+					 "missing row retry preserves structural failure");
+			MAD_PASS([missingHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:NULL] == nil,
+					 "missing row refuses table factory");
+			MAD_PASS([missingHandle closeWithError:NULL], "missing row handle closes");
+			MAD_PASS(MADVRWritePrivateData(aBytes, rowURL), "row file restored");
+		}
+
+		// Sidecar added after metadata-only open.
+		MADVerifiedResult *sidecarHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:inputDir
+																						 evidence:MADVRLiteralEvidence(@[])
+																						  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					 cancellation:nil error:&error];
+		MAD_PASS(sidecarHandle != nil, "sidecar-input handle opens metadata-only");
+		if (sidecarHandle != nil) {
+			NSString *walPath = [rowURL.path stringByAppendingString:@"-wal"];
+			MAD_PASS(MADVRSidecarWrite(walPath, @"wal"), "row WAL sidecar written");
+			MADVerifiedResultObservation *sidecarObs = [sidecarHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																		  queryIdentifiers:nil
+																			 freshContent:NO
+																					error:&error];
+			MAD_PASS(sidecarObs != nil && error != nil && !sidecarObs.mayConsumeRows &&
+					 [MADVRFailureCategory(sidecarObs.failureError) isEqualToString:@"structural_damage"] &&
+					 [sidecarObs.failureError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"row_file_unexpected_sidecar"],
+					 "sidecar refused with structural damage: %s", MADVRUTF8(sidecarObs.failureError));
+			MAD_PASS(sidecarObs.entries[0].structureState == MADVerifiedResultStructureStateInvalid &&
+					 !sidecarObs.entries[0].rowConsumptionPermitted &&
+					 sidecarObs.entries[0].contentVerificationState == MADVerifiedResultContentStateInvalid,
+					 "sidecar exposes no verified rows");
+			MAD_PASS([sidecarHandle newVerifiedExportSourceForQueryIdentifier:@"0" error:NULL] == nil,
+					 "sidecar refuses export factory");
+			[[NSFileManager defaultManager] removeItemAtPath:walPath error:NULL];
+			MAD_PASS([sidecarHandle closeWithError:NULL], "sidecar handle closes");
+		}
+
+		// Same-size valid substitute row database with matching schema/count but different bytes.
+		MADVerifiedResult *subHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:inputDir
+																					   evidence:MADVRLiteralEvidence(@[])
+																						options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																				   cancellation:nil error:&error];
+		MAD_PASS(subHandle != nil, "substitution handle opens metadata-only");
+		if (subHandle != nil) {
+			NSURL *bSeedDir = MADVRNewNamespace(@"availability-inputs-b");
+			NSURL *bRowURL = [bSeedDir URLByAppendingPathComponent:@"b.maddb"];
+			MAD_PASS(MADVRCreateSQLiteFile(bRowURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error),
+					 "substitute B database created: %s", MADVRUTF8(error));
+			NSData *bBytes = MADVRReadFile(bRowURL);
+			MAD_PASS(bBytes.length == aBytes.length &&
+					 ![MADVRSHA256OfData(bBytes) isEqualToString:MADVRSHA256OfData(aBytes)],
+					 "substitute B is same-size valid database with different digest");
+			MAD_PASS(MADVRWriteBytesInPlace(rowURL, bBytes), "row path substituted with same-size B bytes");
+			NSUInteger rawCount = 0;
+			MAD_PASS(MADVRCountSQLiteRows(rowURL, 4242, &rawCount) && rawCount == 3,
+					 "substituted row path holds well-formed B");
+			MADVerifiedResultObservation *subObs = [subHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	 queryIdentifiers:nil
+																		freshContent:NO
+																			   error:&error];
+			MAD_PASS(subObs != nil && error != nil && !subObs.mayConsumeRows &&
+					 [MADVRFailureCategory(subObs.failureError) isEqualToString:@"content_digest_mismatch"],
+					 "same-size substitution refused as digest mismatch: %s", MADVRUTF8(subObs.failureError));
+			MADVerifiedResultEntryObservation *subEntry = subObs.entries[0];
+			MAD_PASS(subEntry.structureState == MADVerifiedResultStructureStateInvalid &&
+					 subEntry.observedRowCount == nil && !subEntry.rowContentDigestVerified &&
+					 subEntry.contentVerificationState == MADVerifiedResultContentStateInvalid &&
+					 !subEntry.rowConsumptionPermitted,
+					 "substitution exposes zero B rows");
+			MAD_PASS([subHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:NULL] == nil,
+					 "substitution refuses table factory");
+			MAD_PASS([subHandle closeWithError:NULL], "substitution handle closes");
+			MADVRRemoveDirectory(bSeedDir);
+			MAD_PASS(MADVRWritePrivateData(aBytes, rowURL), "original A restored");
+		}
+		// A new handle after restoring A verifies and reads A.
+		MADVerifiedResult *restored = [MADVerifiedResult openVerifiedResultInCacheDirectory:inputDir
+																				 evidence:MADVRLiteralEvidence(@[])
+																				  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																			 cancellation:nil error:&error];
+		MAD_PASS(restored != nil, "restored A handle opens: %s", MADVRUTF8(error));
+		if (restored != nil) {
+			MADVerifiedResultObservation *restoredObs = [restored observeOperation:MADVerifiedResultOperationConsumeRows
+																  queryIdentifiers:nil
+																	 freshContent:NO
+																			error:&error];
+			MAD_PASS(restoredObs != nil && error == nil && restoredObs.mayConsumeRows &&
+					 restoredObs.entries[0].observedRowCount.unsignedLongLongValue == 3,
+					 "restored A verifies and is usable");
+			MADDataTableFast *restoredTable = [restored newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			MAD_PASS(restoredTable != nil && MADVRRowsAreA(MADVRReadRows(restoredTable, &error)),
+					 "restored A reads exact A rows");
+			[restoredTable closeConnections];
+			MAD_PASS([restored closeWithError:NULL], "restored handle closes");
+		}
+		MADVRRemoveDirectory(inputDir);
+	}
+
+	// ---- D. Evidence disagreement, missing evidence and warning propagation ----
+	NSURL *evidenceDir = MADVRNewNamespace(@"availability-evidence");
+	MAD_PASS(evidenceDir != nil, "evidence namespace created");
+	if (evidenceDir != nil) {
+		MADVRPublication *evPub = MADVRStandardPublication(@"d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4",
+														   @"e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6", MADVRStandardRowsA());
+		MAD_PASS([evPub writeAllToDirectory:evidenceDir error:&error], "evidence publication written");
+		NSArray<MADReceiptV3Source *> *sources = @[
+			[[MADReceiptV3Source alloc] initWithDriver:@"sqlite3"
+										identityScheme:@"MAD-SOURCE-IDENTITY-V1"
+									 identityAlgorithm:@"hmac-sha256"
+										  identityKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+									   identityDigest:@"4444444444444444444444444444444444444444444444444444444444444444"],
+		];
+		MADVerifiedResultEvidence *missingEvidence = [[MADVerifiedResultEvidence alloc]
+			initWithExecutionDefinitionDigest:nil
+					   executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+					executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+							  expectedSources:sources
+					 requiredNodeIdentifiers:@[]
+						   parameterDeclared:@NO
+				  parameterDeclarationDigest:nil
+				  parameterValueFingerprint:nil
+				  currentDocumentRevision:@"5555555555555555555555555555555555555555555555555555555555555555"];
+		MADVerifiedResultEvidence *wrongDefinition = [[MADVerifiedResultEvidence alloc]
+			initWithExecutionDefinitionDigest:@"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+					   executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+					executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+							  expectedSources:sources
+					 requiredNodeIdentifiers:@[]
+						   parameterDeclared:@NO
+				  parameterDeclarationDigest:nil
+				  parameterValueFingerprint:nil
+				  currentDocumentRevision:@"5555555555555555555555555555555555555555555555555555555555555555"];
+		MADVerifiedResultEvidence *wrongContext = [[MADVerifiedResultEvidence alloc]
+			initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+					   executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+					executionContextBinding:@"9999999999999999999999999999999999999999999999999999999999999999"
+							  expectedSources:sources
+					 requiredNodeIdentifiers:@[]
+						   parameterDeclared:@NO
+				  parameterDeclarationDigest:nil
+				  parameterValueFingerprint:nil
+				  currentDocumentRevision:@"5555555555555555555555555555555555555555555555555555555555555555"];
+		NSError *evidenceError = nil;
+		MADVerifiedResult *missingHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																						 evidence:missingEvidence
+																						  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					 cancellation:nil error:&evidenceError];
+		MAD_PASS(missingHandle == nil && evidenceError != nil &&
+				 evidenceError.code == MADVerifiedResultErrorVerificationEvidenceUnavailable,
+				 "missing required evidence refuses as verification_evidence_unavailable: %s", MADVRUTF8(evidenceError));
+		MADVerifiedResult *missingNull = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																					   evidence:missingEvidence
+																						options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																				   cancellation:nil error:NULL];
+		MAD_PASS(missingNull == nil, "missing evidence refusal independent of error slot");
+		MAD_PASS(!MADVRDirectoryContainsPrefix(evidenceDir, @".mad-serve-pin-"), "missing evidence leaks no pins");
+		evidenceError = nil;
+		MADVerifiedResult *definitionHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																							 evidence:wrongDefinition
+																							  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																						 cancellation:nil error:&evidenceError];
+		MAD_PASS(definitionHandle == nil && evidenceError != nil &&
+				 evidenceError.code == MADVerifiedResultErrorDefinitionIncompatible &&
+				 [MADVRFailureCategory(evidenceError) isEqualToString:@"definition_incompatible"],
+				 "definition disagreement refuses definition_incompatible: %s", MADVRUTF8(evidenceError));
+		MADVerifiedResult *definitionNull = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																						   evidence:wrongDefinition
+																							options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					   cancellation:nil error:NULL];
+		MAD_PASS(definitionNull == nil, "definition disagreement independent of error slot");
+		evidenceError = nil;
+		MADVerifiedResult *contextHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																						  evidence:wrongContext
+																						   options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					  cancellation:nil error:&evidenceError];
+		MAD_PASS(contextHandle == nil && evidenceError != nil &&
+				 evidenceError.code == MADVerifiedResultErrorContextIncompatible &&
+				 [MADVRFailureCategory(evidenceError) isEqualToString:@"context_incompatible"],
+				 "context disagreement refuses context_incompatible: %s", MADVRUTF8(evidenceError));
+		MADVerifiedResult *contextNull = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																						evidence:wrongContext
+																						 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																					cancellation:nil error:NULL];
+		MAD_PASS(contextNull == nil, "context disagreement independent of error slot");
+		// Presentation-only revision difference is an honest warning on handle and observation.
+		MADVerifiedResultEvidence *revisionEvidence = [[MADVerifiedResultEvidence alloc]
+			initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+					   executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+					executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+							  expectedSources:sources
+					 requiredNodeIdentifiers:@[]
+						   parameterDeclared:@NO
+				  parameterDeclarationDigest:nil
+				  parameterValueFingerprint:nil
+				  currentDocumentRevision:@"6666666666666666666666666666666666666666666666666666666666666666"];
+		MADVerifiedResult *warnHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:evidenceDir
+																					  evidence:revisionEvidence
+																					   options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																				  cancellation:nil error:&error];
+		MAD_PASS(warnHandle != nil, "presentation-only revision difference opens with warning: %s", MADVRUTF8(error));
+		if (warnHandle != nil) {
+			MAD_PASS([warnHandle.warnings containsObject:@"presentation_only_revision_difference"] &&
+					 [warnHandle.warnings containsObject:@"stale_auxiliary_stable_map"] == NO,
+					 "presentation-only warning recorded");
+			MADVerifiedResultObservation *warnObs = [warnHandle observeOperation:MADVerifiedResultOperationInspectMetadata
+																queryIdentifiers:nil
+																   freshContent:NO
+																		  error:&error];
+			MAD_PASS(warnObs != nil && error == nil &&
+					 [warnObs.warnings isEqualToArray:warnHandle.warnings] &&
+					 warnObs.checkedFacts == warnHandle.checkedFacts &&
+					 (warnObs.checkedFacts & MADReceiptV3CheckedFactsDocumentRevision) != 0,
+					 "observation propagates warnings and checked facts");
+			MAD_PASS([warnHandle closeWithError:NULL], "warning handle closes");
+		}
+		MADVRRemoveDirectory(evidenceDir);
+	}
+
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineFDs,
+			 "availability selection/evidence tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineFDs);
+#endif
+	MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count,
+			 "availability selection/evidence tests leak no snapshot directories");
+}
+
+static void testVerifiedAvailabilityCancellationContentionAndResourceBoundaries(void) {
+	NSError *error = nil;
+	NSArray<NSURL *> *snapshotsBefore = MADVRSnapshotDirectories();
+#if !defined(_WIN32)
+	int baselineFDs = MADVROpenDescriptorCount();
+#endif
+
+	// ---- A. Fresh versus reuse work accounting across adapters ----
+	NSURL *workDir = MADVRNewNamespace(@"availability-work");
+	MAD_PASS(workDir != nil, "availability work namespace created");
+	if (workDir != nil) {
+		MADVRPublication *workPub = MADVRStandardPublication(@"f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2",
+															 @"f3f3f3f3-f3f3-4f3f-8f3f-f3f3f3f3f3f3", MADVRStandardRowsA());
+		MAD_PASS([workPub writeAllToDirectory:workDir error:&error], "availability work publication written");
+		uint64_t rowBytes = [workPub.root[@"rowFileBytes"] unsignedLongLongValue];
+		uint64_t mapBytes = [workPub.root[@"columnMapBytes"] unsignedLongLongValue];
+
+		MADVerifiedResult *autoHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:workDir
+																					  evidence:MADVRLiteralEvidence(@[])
+																					   options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																				  cancellation:nil error:&error];
+		MAD_PASS(autoHandle != nil, "automatic work handle opens metadata-only: %s", MADVRUTF8(error));
+		if (autoHandle != nil) {
+			MAD_PASS(autoHandle.totalMapBytesVerified == mapBytes &&
+					 autoHandle.totalRowBytesVerified == 0 && autoHandle.totalSnapshotBytesCopied == 0,
+					 "metadata-only open counts maps only");
+			uint64_t row0 = autoHandle.totalRowBytesVerified;
+			uint64_t copy0 = autoHandle.totalSnapshotBytesCopied;
+			uint64_t map0 = autoHandle.totalMapBytesVerified;
+			MADVerifiedResultObservation *meta = [autoHandle observeOperation:MADVerifiedResultOperationInspectMetadata
+															 queryIdentifiers:nil
+																freshContent:NO
+																	   error:&error];
+			MAD_PASS(meta != nil && error == nil &&
+					 autoHandle.totalRowBytesVerified == row0 &&
+					 autoHandle.totalSnapshotBytesCopied == copy0 &&
+					 autoHandle.totalMapBytesVerified == map0,
+					 "metadata observation work counters unchanged");
+			error = nil;
+			MADVerifiedResultObservation *structFirst = [autoHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																	queryIdentifiers:nil
+																	   freshContent:NO
+																			  error:&error];
+			MAD_PASS(structFirst != nil && error == nil && structFirst.structurallyAvailable,
+					 "automatic first structural observation succeeds: %s", MADVRUTF8(error));
+			BOOL autoSnapshot = (autoHandle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot);
+			MAD_PASS(autoHandle.totalRowBytesVerified == row0 + (autoSnapshot ? rowBytes * 2ULL : rowBytes) &&
+					 autoHandle.totalSnapshotBytesCopied == copy0 + (autoSnapshot ? rowBytes : 0ULL) &&
+					 autoHandle.totalMapBytesVerified == map0,
+					 "automatic first structure reports exact adapter work (hash=%llu copy=%llu snapshot=%d)",
+					 (unsigned long long)(autoHandle.totalRowBytesVerified - row0),
+					 (unsigned long long)(autoHandle.totalSnapshotBytesCopied - copy0), (int)autoSnapshot);
+			MAD_PASS(structFirst.rowBytesHashedDuringObservation ==
+					 (autoSnapshot ? rowBytes * 2ULL : rowBytes) &&
+					 structFirst.snapshotBytesCopiedDuringObservation == (autoSnapshot ? rowBytes : 0ULL),
+					 "automatic first structure observation deltas exact");
+			uint64_t rowBeforeReuse = autoHandle.totalRowBytesVerified;
+			uint64_t copyBeforeReuse = autoHandle.totalSnapshotBytesCopied;
+			error = nil;
+			MADVerifiedResultObservation *reuse = [autoHandle observeOperation:MADVerifiedResultOperationInspectStructure
+															   queryIdentifiers:nil
+																  freshContent:NO
+																		 error:&error];
+			MAD_PASS(reuse != nil && error == nil && reuse.structurallyAvailable &&
+					 reuse.rowBytesHashedDuringObservation == 0 && reuse.snapshotBytesCopiedDuringObservation == 0 &&
+					 autoHandle.totalRowBytesVerified == rowBeforeReuse &&
+					 autoHandle.totalSnapshotBytesCopied == copyBeforeReuse,
+					 "reuse observation hashes/copies zero bytes");
+			error = nil;
+			MADVerifiedResultObservation *fresh = [autoHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																queryIdentifiers:nil
+																   freshContent:YES
+																		  error:&error];
+			MAD_PASS(fresh != nil && error == nil && fresh.structurallyAvailable &&
+					 fresh.rowBytesHashedDuringObservation == rowBytes &&
+					 fresh.snapshotBytesCopiedDuringObservation == 0 &&
+					 autoHandle.totalRowBytesVerified == rowBeforeReuse + rowBytes &&
+					 autoHandle.totalSnapshotBytesCopied == copyBeforeReuse,
+					 "fresh structure observation hashes exactly one row file and copies zero");
+			error = nil;
+			MADVerifiedResultObservation *consumeReuse = [autoHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	  queryIdentifiers:nil
+																		 freshContent:NO
+																				error:&error];
+			MAD_PASS(consumeReuse != nil && error == nil && consumeReuse.mayConsumeRows &&
+					 consumeReuse.rowBytesHashedDuringObservation == 0 &&
+					 consumeReuse.snapshotBytesCopiedDuringObservation == 0,
+					 "consumption reuse hashes/copies zero bytes");
+			error = nil;
+			MADVerifiedResultObservation *consumeFresh = [autoHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	  queryIdentifiers:nil
+																		 freshContent:YES
+																				error:&error];
+			MAD_PASS(consumeFresh != nil && error == nil && consumeFresh.mayConsumeRows &&
+					 consumeFresh.rowBytesHashedDuringObservation == rowBytes &&
+					 consumeFresh.snapshotBytesCopiedDuringObservation == 0 &&
+					 consumeFresh.entries[0].observedRowCount.unsignedLongLongValue == 3,
+					 "fresh consumption rehashes one row file without copying");
+			MAD_PASS([autoHandle closeWithError:NULL], "automatic work handle closes");
+			MAD_PASS(!autoHandle.hasActivePins && autoHandle.retainedMapBytes == 0, "automatic work handle releases resources");
+		}
+		MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count, "automatic work leaks no snapshot directory");
+
+		// Explicit private snapshot adapter on every platform.
+		MADVerifiedResult *snapHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:workDir
+																					  evidence:MADVRLiteralEvidence(@[])
+																					   options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																				  cancellation:nil error:&error];
+		MAD_PASS(snapHandle != nil, "explicit snapshot work handle opens: %s", MADVRUTF8(error));
+		if (snapHandle != nil) {
+			MAD_PASS(snapHandle.totalRowBytesVerified == 0 && snapHandle.totalSnapshotBytesCopied == 0 &&
+					 snapHandle.snapshotDirectoryURL == nil, "metadata-only snapshot handle does no row work");
+			error = nil;
+			MADVerifiedResultObservation *snapStruct = [snapHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																	queryIdentifiers:nil
+																	   freshContent:NO
+																			  error:&error];
+			MAD_PASS(snapStruct != nil && error == nil && snapStruct.structurallyAvailable &&
+					 snapHandle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot &&
+					 snapStruct.rowBytesHashedDuringObservation == rowBytes * 2ULL &&
+					 snapStruct.snapshotBytesCopiedDuringObservation == rowBytes &&
+					 snapHandle.totalRowBytesVerified == rowBytes * 2ULL &&
+					 snapHandle.totalSnapshotBytesCopied == rowBytes,
+					 "snapshot first structure reports source+snapshot hashes and copy exactly");
+			error = nil;
+			MADVerifiedResultObservation *snapFresh = [snapHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																   queryIdentifiers:nil
+																	  freshContent:YES
+																		 error:&error];
+			MAD_PASS(snapFresh != nil && error == nil && snapFresh.structurallyAvailable &&
+					 snapFresh.rowBytesHashedDuringObservation == rowBytes &&
+					 snapFresh.snapshotBytesCopiedDuringObservation == 0 &&
+					 snapHandle.totalRowBytesVerified == rowBytes * 3ULL &&
+					 snapHandle.totalSnapshotBytesCopied == rowBytes,
+					 "snapshot fresh structure hashes snapshot bytes once without copy");
+			error = nil;
+			MADVerifiedResultObservation *snapReuse = [snapHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																   queryIdentifiers:nil
+																	  freshContent:NO
+																		 error:&error];
+			MAD_PASS(snapReuse != nil && error == nil && snapReuse.mayConsumeRows &&
+					 snapReuse.rowBytesHashedDuringObservation == 0 &&
+					 snapReuse.snapshotBytesCopiedDuringObservation == 0,
+					 "snapshot consumption reuse does no hash/copy");
+			NSURL *snapshotDir = snapHandle.snapshotDirectoryURL;
+			MAD_PASS(snapshotDir != nil, "snapshot directory recorded");
+			MAD_PASS([snapHandle closeWithError:NULL], "snapshot work handle closes");
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDir.path],
+					 "snapshot work directory removed on close");
+		}
+#if defined(__APPLE__)
+		MADVerifiedResult *descriptorHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:workDir
+																							evidence:MADVRLiteralEvidence(@[])
+																							 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterDescriptorPath, nil)
+																						cancellation:nil error:&error];
+		MAD_PASS(descriptorHandle != nil, "Apple descriptor work handle opens: %s", MADVRUTF8(error));
+		if (descriptorHandle != nil) {
+			error = nil;
+			MADVerifiedResultObservation *descriptorStruct = [descriptorHandle observeOperation:MADVerifiedResultOperationInspectStructure
+																		 queryIdentifiers:nil
+																			freshContent:NO
+																				   error:&error];
+			MAD_PASS(descriptorStruct != nil && error == nil && descriptorStruct.structurallyAvailable &&
+					 descriptorHandle.adapterUsed == MADVerifiedResultAdapterDescriptorPath &&
+					 descriptorStruct.rowBytesHashedDuringObservation == rowBytes &&
+					 descriptorStruct.snapshotBytesCopiedDuringObservation == 0,
+					 "Apple descriptor structure hashes row bytes once and copies zero");
+			MAD_PASS([descriptorHandle closeWithError:NULL], "descriptor work handle closes");
+		}
+#endif
+		MADVRRemoveDirectory(workDir);
+	}
+
+	// ---- B. Transient contention is not corruption and retry succeeds ----
+	NSURL *contentionDir = MADVRNewNamespace(@"availability-contention");
+	MAD_PASS(contentionDir != nil, "contention namespace created");
+	if (contentionDir != nil) {
+		MADVRPublication *contentionPub = MADVRStandardPublication(@"f4f4f4f4-f4f4-4f4f-8f4f-f4f4f4f4f4f4",
+																   @"f5f5f5f5-f5f5-4f5f-8f5f-f5f5f5f5f5f5", MADVRStandardRowsA());
+		MAD_PASS([contentionPub writeAllToDirectory:contentionDir error:&error], "contention publication written");
+		NSURL *contentionRowURL = [contentionDir URLByAppendingPathComponent:contentionPub.root[@"rowFile"]];
+		MADVerifiedResult *contentionHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:contentionDir
+																							 evidence:MADVRLiteralEvidence(@[])
+																							  options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																						 cancellation:nil error:&error];
+		MAD_PASS(contentionHandle != nil, "contention metadata-only handle opens: %s", MADVRUTF8(error));
+		if (contentionHandle != nil) {
+			MADDatabaseConnectionSqlite3 *plainConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:contentionRowURL];
+			MADDatabaseSqlite3 *plainDatabase = [[MADDatabaseSqlite3 alloc] init];
+			plainDatabase.databaseConnection = plainConnection;
+			NSError *plainError = nil;
+			MAD_PASS([plainDatabase openDatabaseWithFlags:SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX error:&plainError],
+					 "plain read-only connection opens and holds active registration: %s", MADVRUTF8(plainError));
+			NSError *contentionError = nil;
+			MADVerifiedResultObservation *contentionObs = [contentionHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																			   queryIdentifiers:nil
+																				  freshContent:NO
+																						 error:&contentionError];
+			MAD_PASS(contentionObs != nil && contentionError != nil && !contentionObs.mayConsumeRows,
+					 "active comparison connection refuses verified observation");
+			MAD_PASS(contentionObs.selectionCurrent, "contention leaves selection current");
+			MAD_PASS(contentionObs.failureError != nil &&
+					 contentionObs.failureError.code == MADVerifiedResultErrorDatabaseInUse &&
+					 MADVRFailureCategory(contentionObs.failureError) == nil,
+					 "contention is database_in_use, not a corruption category: %s", MADVRUTF8(contentionObs.failureError));
+			MAD_PASS(![MADVRFailureCategory(contentionObs.failureError) isEqualToString:@"structural_damage"] &&
+					 ![MADVRFailureCategory(contentionObs.failureError) isEqualToString:@"content_digest_mismatch"],
+					 "contention never claims damage or digest mismatch");
+			MAD_PASS_EQUAL(contentionObs.rowConsumptionRefusalReason, @"structure_unavailable", "contention refusal token");
+			MADVerifiedResultEntryObservation *contentionEntry = contentionObs.entries[0];
+			MAD_PASS(contentionEntry.structureState == MADVerifiedResultStructureStateUnavailable &&
+					 !contentionEntry.structurallyAvailable && contentionEntry.observedRowCount == nil &&
+					 !contentionEntry.rowContentDigestVerified &&
+					 contentionEntry.contentVerificationState == MADVerifiedResultContentStateUnchecked &&
+					 !contentionEntry.rowConsumptionPermitted,
+					 "contention marks structure unavailable without damage or rows");
+			MADVerifiedResultEntry *contentionHandleEntry = [contentionHandle entryForQueryIdentifier:@"0"];
+			MAD_PASS(contentionHandleEntry.structureState == MADVerifiedResultStructureStateUnavailable &&
+					 contentionHandleEntry.contentVerificationState == MADVerifiedResultContentStateUnchecked,
+					 "contention entry stays unavailable and unchecked");
+			MAD_PASS(contentionHandle.verificationState != MADReceiptV3VerificationStateContentInvalid &&
+					 !contentionHandle.isInvalidated,
+					 "contention not misclassified as content invalid");
+			MAD_PASS(MADVRDatabaseReadsCanonicalAmount(plainDatabase, @"1250"),
+					 "plain connection remains readable during contention refusal");
+			[plainDatabase closeDatabaseConnectionIfOpen];
+			NSError *retryError = nil;
+			MADVerifiedResultObservation *retryObs = [contentionHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	   queryIdentifiers:nil
+																		  freshContent:NO
+																			 error:&retryError];
+			MAD_PASS(retryObs != nil && retryError == nil && retryObs.mayConsumeRows &&
+					 retryObs.entries[0].structureState == MADVerifiedResultStructureStateValid &&
+					 retryObs.entries[0].observedRowCount.unsignedLongLongValue == 3 &&
+					 retryObs.entries[0].contentVerificationState == MADVerifiedResultContentStateVerified,
+					 "retry after contention clears succeeds with exact A state: %s", MADVRUTF8(retryError));
+			MADDataTableFast *retryTable = [contentionHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&retryError];
+			MAD_PASS(retryTable != nil && MADVRRowsAreA(MADVRReadRows(retryTable, &retryError)),
+					 "retry after contention reads exact A rows: %s", MADVRUTF8(retryError));
+			[retryTable closeConnections];
+			MAD_PASS([contentionHandle closeWithError:NULL], "contention handle closes");
+			MAD_PASS(!contentionHandle.hasActivePins, "contention handle releases pins");
+		}
+		MADVRRemoveDirectory(contentionDir);
+	}
+
+	// ---- C. Resource/finalization failure is not corruption and retry succeeds ----
+	NSURL *resourceDir = MADVRNewNamespace(@"availability-resource");
+	MAD_PASS(resourceDir != nil, "resource namespace created");
+	if (resourceDir != nil) {
+		MADVRPublication *resourcePub = MADVRStandardPublication(@"f6f6f6f6-f6f6-4f6f-8f6f-f6f6f6f6f6f6",
+																  @"f7f7f7f7-f7f7-4f7f-8f7f-f7f7f7f7f7f7", MADVRStandardRowsA());
+		MAD_PASS([resourcePub writeAllToDirectory:resourceDir error:&error], "resource publication written");
+		uint64_t rowBytes = [resourcePub.root[@"rowFileBytes"] unsignedLongLongValue];
+		MADVerifiedResult *resourceHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:resourceDir
+																							evidence:MADVRLiteralEvidence(@[])
+																							 options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																						cancellation:nil error:&error];
+		MAD_PASS(resourceHandle != nil, "resource metadata-only snapshot handle opens: %s", MADVRUTF8(error));
+		if (resourceHandle != nil) {
+			MADVerifiedResultSetTestSnapshotCloseFailure(YES);
+			NSError *resourceError = nil;
+			MADVerifiedResultObservation *resourceObs = [resourceHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																			queryIdentifiers:nil
+																			   freshContent:NO
+																					  error:&resourceError];
+			MADVerifiedResultSetTestSnapshotCloseFailure(NO);
+			MAD_PASS(resourceObs != nil && resourceError != nil && !resourceObs.mayConsumeRows,
+					 "snapshot finalization failure refuses observation");
+			MAD_PASS(resourceObs.failureError != nil &&
+					 resourceObs.failureError.code == MADVerifiedResultErrorIO &&
+					 [resourceObs.failureError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"snapshot_close_failed"] &&
+					 MADVRFailureCategory(resourceObs.failureError) == nil,
+					 "resource failure preserves IO code without corruption category: %s", MADVRUTF8(resourceObs.failureError));
+			MAD_PASS(![MADVRFailureCategory(resourceObs.failureError) isEqualToString:@"structural_damage"] &&
+					 ![MADVRFailureCategory(resourceObs.failureError) isEqualToString:@"content_digest_mismatch"],
+					 "resource failure never infers corruption");
+			MAD_PASS_EQUAL(resourceObs.rowConsumptionRefusalReason, @"structure_unavailable", "resource refusal token");
+			MADVerifiedResultEntryObservation *resourceEntry = resourceObs.entries[0];
+			MAD_PASS(resourceEntry.structureState == MADVerifiedResultStructureStateUnavailable &&
+					 resourceEntry.observedRowCount == nil && !resourceEntry.rowContentDigestVerified &&
+					 resourceEntry.contentVerificationState == MADVerifiedResultContentStateUnchecked &&
+					 !resourceEntry.rowConsumptionPermitted,
+					 "resource failure marks unavailable without damage or rows");
+			MAD_PASS(resourceHandle.verificationState != MADReceiptV3VerificationStateContentInvalid &&
+					 !resourceHandle.isInvalidated,
+					 "resource failure leaves handle retryable");
+			NSError *resourceRetryError = nil;
+			MADVerifiedResultObservation *resourceRetry = [resourceHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																		   queryIdentifiers:nil
+																			  freshContent:NO
+																					 error:&resourceRetryError];
+			MAD_PASS(resourceRetry != nil && resourceRetryError == nil && resourceRetry.mayConsumeRows &&
+					 resourceRetry.entries[0].structureState == MADVerifiedResultStructureStateValid &&
+					 resourceRetry.entries[0].observedRowCount.unsignedLongLongValue == 3 &&
+					 resourceRetry.rowBytesHashedDuringObservation == rowBytes * 2ULL &&
+					 resourceRetry.snapshotBytesCopiedDuringObservation == rowBytes,
+					 "retry after resource failure succeeds with exact work/count: %s", MADVRUTF8(resourceRetryError));
+			MADDataTableFast *resourceTable = [resourceHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&resourceRetryError];
+			MAD_PASS(resourceTable != nil && MADVRRowsAreA(MADVRReadRows(resourceTable, &resourceRetryError)),
+					 "retry after resource failure reads exact A rows");
+			[resourceTable closeConnections];
+			NSURL *snapshotDir = resourceHandle.snapshotDirectoryURL;
+			MAD_PASS([resourceHandle closeWithError:NULL], "resource handle closes");
+			MAD_PASS(snapshotDir != nil && ![[NSFileManager defaultManager] fileExistsAtPath:snapshotDir.path],
+					 "resource retry snapshot removed on close");
+		}
+		MADVRRemoveDirectory(resourceDir);
+	}
+
+	// ---- D. Cancellation during structure observation: paired error slots ----
+	NSURL *cancelDir = MADVRNewNamespace(@"availability-cancel");
+	MAD_PASS(cancelDir != nil, "cancel namespace created");
+	if (cancelDir != nil) {
+		MADVRPublication *cancelPub = MADVRStandardPublication(@"f8f8f8f8-f8f8-4f8f-8f8f-f8f8f8f8f8f8",
+															   @"f9f9f9f9-f9f9-4f9f-8f9f-f9f9f9f9f9f9", MADVRStandardRowsA());
+		MAD_PASS([cancelPub writeAllToDirectory:cancelDir error:&error], "cancel publication written");
+		NSError *nullErrorObj = nil;
+		NSError *slotErrorObj = nil;
+		MADVerifiedResultObservation *nullObs = nil;
+		MADVerifiedResultObservation *slotObs = nil;
+		MADVerifiedResult *nullHandle = nil;
+		MADVerifiedResult *slotHandle = nil;
+		BOOL pairedStatesMatch = YES;
+		for (NSUInteger mode = 0; mode < 2; mode++) {
+			__block BOOL cancelRequested = NO;
+			__block BOOL hookFired = NO;
+			MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+				if ([stage isEqualToString:@"row_open_before_hash"] && !hookFired) {
+					hookFired = YES;
+					cancelRequested = YES;
+				}
+			});
+			NSError *openError = nil;
+			MADVerifiedResult *cancelledHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:cancelDir
+																							   evidence:MADVRLiteralEvidence(@[])
+																								options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																						   cancellation:^BOOL{ return cancelRequested; }
+																								  error:&openError];
+			MAD_PASS(cancelledHandle != nil, "cancel handle opens metadata-only (mode=%lu): %s", (unsigned long)mode, MADVRUTF8(openError));
+			if (cancelledHandle == nil) {
+				MADVerifiedResultSetTestInterlock(nil);
+				continue;
+			}
+			NSError *obsError = nil;
+			MADVerifiedResultObservation *obs = [cancelledHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																 queryIdentifiers:nil
+																	freshContent:NO
+																		   error:(mode == 0 ? NULL : &obsError)];
+			MADVerifiedResultSetTestInterlock(nil);
+			MAD_PASS(hookFired, "cancellation interlock fired during structure observation (mode=%lu)", (unsigned long)mode);
+			MAD_PASS(obs != nil && !obs.mayConsumeRows && !obs.structurallyAvailable && !obs.contentVerified,
+					 "cancelled observation refuses row consumption (mode=%lu)", (unsigned long)mode);
+			MAD_PASS(obs.failureError != nil && obs.failureError.code == MADVerifiedResultErrorCancelled &&
+					 [MADVRFailureCategory(obs.failureError) isEqualToString:@"cancelled"],
+					 "cancelled observation preserves cancelled category (mode=%lu): %s",
+					 (unsigned long)mode, MADVRUTF8(obs.failureError));
+			MAD_PASS(obs.cancelled && !obs.selectionCurrent &&
+					 [obs.rowConsumptionRefusalReason isEqualToString:@"cancelled"],
+					 "cancelled observation marks selection not current (mode=%lu)", (unsigned long)mode);
+			MADVerifiedResultEntryObservation *ce = obs.entries[0];
+			MAD_PASS(ce.structureState == MADVerifiedResultStructureStateUnavailable &&
+					 ce.structureState != MADVerifiedResultStructureStateInvalid &&
+					 ce.contentVerificationState == MADVerifiedResultContentStateUnchecked &&
+					 !ce.rowContentDigestVerified && ce.observedRowCount == nil &&
+					 !ce.rowConsumptionPermitted &&
+					 ce.failureError != nil &&
+					 [MADVRFailureCategory(ce.failureError) isEqualToString:@"cancelled"],
+					 "cancelled structure is unavailable/unchecked, never damaged (mode=%lu)", (unsigned long)mode);
+			MAD_PASS(cancelledHandle.isInvalidated &&
+					 cancelledHandle.verificationState == MADReceiptV3VerificationStateCancelled &&
+					 cancelledHandle.verificationState != MADReceiptV3VerificationStateContentInvalid,
+					 "cancellation state distinguished from content invalid (mode=%lu)", (unsigned long)mode);
+			MAD_PASS(!cancelledHandle.hasActivePins && cancelledHandle.activeLeaseCount == 0,
+					 "cancellation balances pins/leases (mode=%lu)", (unsigned long)mode);
+			NSError *retryError = nil;
+			MADVerifiedResultObservation *retryObs = [cancelledHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																	   queryIdentifiers:nil
+																		  freshContent:NO
+																			 error:(mode == 0 ? NULL : &retryError)];
+			MAD_PASS(retryObs != nil && !retryObs.mayConsumeRows &&
+					 retryObs.failureError != nil &&
+					 retryObs.failureError.code == MADVerifiedResultErrorCancelled &&
+					 [retryObs.rowConsumptionRefusalReason isEqualToString:@"cancelled"] &&
+					 (mode == 0 || retryError != nil),
+					 "cancelled handle retry remains refused (mode=%lu)", (unsigned long)mode);
+			if (mode == 0) {
+				nullHandle = cancelledHandle;
+				nullObs = obs;
+				nullErrorObj = obsError;
+			} else {
+				slotHandle = cancelledHandle;
+				slotObs = obs;
+				slotErrorObj = obsError;
+				pairedStatesMatch = nullObs.failureError.code == slotObs.failureError.code &&
+					[MADVRFailureCategory(nullObs.failureError) isEqualToString:MADVRFailureCategory(slotObs.failureError)] &&
+					nullObs.entries[0].structureState == slotObs.entries[0].structureState &&
+					nullObs.entries[0].contentVerificationState == slotObs.entries[0].contentVerificationState &&
+					nullHandle.isInvalidated == slotHandle.isInvalidated &&
+					nullHandle.verificationState == slotHandle.verificationState &&
+					nullHandle.hasActivePins == slotHandle.hasActivePins;
+			}
+		}
+		MAD_PASS(pairedStatesMatch, "error:NULL and error destination cancellation behavior identical");
+		MAD_PASS(nullErrorObj == nil, "error:NULL observation leaves no error object");
+		MAD_PASS(slotErrorObj != nil && slotErrorObj.code == MADVerifiedResultErrorCancelled,
+				 "error destination reports cancellation");
+		MAD_PASS([nullHandle closeWithError:NULL] && [slotHandle closeWithError:NULL], "cancelled handles close");
+		MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count, "cancellation leaks no snapshot directory");
+		MADVRRemoveDirectory(cancelDir);
+	}
+
+	// ---- E. Concurrent close during structure observation (deterministic bounded waits) ----
+	NSURL *closeDir = MADVRNewNamespace(@"availability-concurrent-close");
+	MAD_PASS(closeDir != nil, "concurrent-close namespace created");
+	if (closeDir != nil) {
+		MADVRPublication *closePub = MADVRStandardPublication(@"f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0",
+																		@"f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1", MADVRStandardRowsA());
+		MAD_PASS([closePub writeAllToDirectory:closeDir error:&error], "concurrent-close publication written");
+		MADVerifiedResult *closeHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:closeDir
+																		   evidence:MADVRLiteralEvidence(@[])
+																			options:MADVRMetadataOnlyOptions(MADVerifiedResultAdapterAutomatic, nil)
+																	   cancellation:nil error:&error];
+		MAD_PASS(closeHandle != nil, "concurrent-close handle opens: %s", MADVRUTF8(error));
+		if (closeHandle != nil) {
+			dispatch_semaphore_t paused = dispatch_semaphore_create(0);
+			dispatch_semaphore_t release = dispatch_semaphore_create(0);
+			__block BOOL interlockFired = NO;
+			NSLock *resultLock = [[NSLock alloc] init];
+			NSMutableArray *resultBox = [NSMutableArray arrayWithObject:[NSNull null]];
+			NSMutableArray *errorBox = [NSMutableArray arrayWithObject:[NSNull null]];
+			MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+				if ([stage isEqualToString:@"row_open_before_hash"] && !interlockFired) {
+					interlockFired = YES;
+					dispatch_semaphore_signal(paused);
+					dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+				}
+			});
+			dispatch_group_t group = dispatch_group_create();
+			dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+				@autoreleasepool {
+					NSError *obsError = nil;
+					MADVerifiedResultObservation *obs = [closeHandle observeOperation:MADVerifiedResultOperationConsumeRows
+																				 queryIdentifiers:nil
+																					freshContent:NO
+																						   error:&obsError];
+					[resultLock lock];
+					resultBox[0] = obs != nil ? (id)obs : (id)[NSNull null];
+					errorBox[0] = obsError != nil ? (id)obsError : (id)[NSNull null];
+					[resultLock unlock];
+				}
+			});
+			long pausedWait = dispatch_semaphore_wait(paused, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			MAD_PASS(pausedWait == 0 && interlockFired, "observation paused at deterministic interlock");
+			NSError *closeTimeoutError = nil;
+			MAD_PASS(![closeHandle closeWithTimeout:0.05 cancellation:nil error:&closeTimeoutError] &&
+					 closeTimeoutError.code == MADVerifiedResultErrorCloseTimedOut &&
+					 closeHandle.hasActivePins && !closeHandle.isClosed,
+					 "close during active observation times out without releasing pins/closing: %s", MADVRUTF8(closeTimeoutError));
+			dispatch_semaphore_signal(release);
+			long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			MAD_PASS(groupWait == 0, "concurrent observation completes within bounded wait");
+			MADVerifiedResultObservation *closeObs = resultBox[0] != [NSNull null] ? (MADVerifiedResultObservation *)resultBox[0] : nil;
+			NSError *closeObsError = errorBox[0] != [NSNull null] ? (NSError *)errorBox[0] : nil;
+			MAD_PASS(closeObs != nil && closeObsError != nil && !closeObs.mayConsumeRows &&
+					 !closeObs.selectionCurrent && closeObs.failureError != nil,
+					 "observation refused by concurrent close: %s", MADVRUTF8(closeObsError));
+			MAD_PASS(closeObs.failureError.code == MADVerifiedResultErrorInvalidated &&
+					 !closeObs.cancelled &&
+					 [closeObs.rowConsumptionRefusalReason isEqualToString:@"selection_invalidated"],
+					 "concurrent close is invalidated, not cancelled or damaged");
+			MAD_PASS(closeObs.entries.count == 1 &&
+					 closeObs.entries[0].structureState != MADVerifiedResultStructureStateInvalid &&
+					 closeObs.entries[0].contentVerificationState == MADVerifiedResultContentStateUnchecked &&
+					 !closeObs.entries[0].rowConsumptionPermitted,
+					 "concurrent close never infers structural/content damage");
+			MADVerifiedResultSetTestInterlock(nil);
+			NSError *secondCloseError = nil;
+			MAD_PASS([closeHandle closeWithTimeout:3.0 cancellation:nil error:&secondCloseError] &&
+					 !closeHandle.hasActivePins && closeHandle.activeLeaseCount == 0,
+					 "close completes after observation releases dependencies: %s", MADVRUTF8(secondCloseError));
+		}
+		MADVRRemoveDirectory(closeDir);
+	}
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineFDs,
+			 "availability cancellation/contention/resource tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineFDs);
+#endif
+	MAD_PASS(MADVRSnapshotDirectories().count == snapshotsBefore.count,
+			 "availability cancellation/contention/resource tests leak no snapshot directories");
+}
+
 #pragma mark - Shared test list and runner
 
 #define MAD_VR_FOR_EACH_TEST(X) \
@@ -5639,6 +7709,9 @@ static void testVerifiedSQLiteOpenBindingAndSnapshotAdmission(void) {
 	X(testVerifiedSnapshotFinalizationAndBinding) \
 	X(testVerifiedMapBudgetBoundsAndRelease) \
 	X(testVerifiedSQLiteOpenBindingAndSnapshotAdmission) \
+	X(testVerifiedAvailabilityObservationAndCountProvenance) \
+	X(testVerifiedAvailabilitySelectionEvidenceAndBoundaries) \
+	X(testVerifiedAvailabilityCancellationContentionAndResourceBoundaries) \
 	X(testOptInVerifiedResultBenchmark)
 
 #define MAD_VR_DECLARE_TEST(name) static void name(void);
