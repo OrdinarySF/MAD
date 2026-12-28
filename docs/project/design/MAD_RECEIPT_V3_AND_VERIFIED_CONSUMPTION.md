@@ -2,17 +2,22 @@
 
 **Status:** proposed architecture and specification, **independent-review
 reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**;
-**R1.0D2A receipt v3 metadata infrastructure implemented (in review).** The
-Engineering Director's R1.0D2A assignment (2026-12-27) authorized production
-implementation of this revision-3 metadata read contract, canonical
-serialization, identity model and semantic validation only. That metadata
+**R1.0D2A receipt v3 metadata infrastructure implemented (merged in PR #146 at
+`8a3ae9103`). R1.0D2B internal verified-result ownership implemented (in
+review).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
+production implementation of this revision-3 metadata read contract, canonical
+serialization, identity model and semantic validation only; that metadata
 infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`
-(implementation commit `20d42fafe` plus independent-review correction `0e2c8a7bd` on branch
-`feat/r10d2a-receipt-v3-metadata`, in review); verified-result ownership
-(D2B), consumer and delivery integration (D3), writer activation (D4),
-derived layout identity (D5), native presentation/recovery (D6), a
-compatibility baseline and historical snapshots remain unimplemented and
-unapproved. Nothing in this document authorizes other production source,
+(implementation commit `20d42fafe` plus independent-review correction `0e2c8a7bd`,
+merged in PR #146 at `8a3ae9103`). The R1.0D2B assignment (2026-12-28)
+authorized the internal engine verified-result handle, connection factory,
+verified map/row byte consumption, adapter fallback and SQLite lifetime
+integration only, implemented in commit `8cbe0f9f1` on branch
+`feat/r10d2b-verified-result-ownership` (in review) with permanent
+Apple/Linux/Windows tests; it does not activate consumer/delivery integration
+(D3), writer activation (D4), derived layout identity (D5), native
+presentation/recovery (D6), a compatibility baseline or historical snapshots,
+which remain unimplemented and unapproved. Nothing in this document authorizes other production source,
 test, persistent-format, UI, CI or dependency changes, other
 R1.0D/R1.0E implementation, or merge. The owner-approved directions are only
 those recorded in [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) §1–§4
@@ -24,8 +29,9 @@ identities (§2.3, §5.3, schema and examples), commit-attempt `publishedAt`
 finalization and maintenance revalidation (§4.2–§4.5), verified-result adapter
 proof/fallback requirements (§3.3–§3.6), and activation prerequisites (§10.1).
 The R1.0D1 streaming SHA-256 component is implemented separately as shared
-infrastructure; no SQLite row handling, content verification, writer or
-consumer behavior is implemented by R1.0D2A.
+infrastructure; R1.0D2A implements metadata infrastructure only, and R1.0D2B
+implements the internal verified-result ownership/content-verification path
+without enabling writer, CLI, `serve` or native consumer behavior.
 
 **Base revision:** `f5aebeb0b` (merge of PR #142, R1.0C revision 2; R1.0B
 originated at `bef96a590`). Revision 3 applies the Engineering Director

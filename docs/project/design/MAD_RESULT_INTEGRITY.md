@@ -1252,6 +1252,164 @@ independent-review correction commit: `0e2c8a7bd07ef0334112107d2e687c63bcd4b599`
   infrastructure; no user-facing capability, workflow, save/reopen contract or
   platform parity claim changed (reviewed unchanged).
 
+### R1.0D2B verified-result ownership, content verification and SQLite lifetime integration (2026-12-28, branch `feat/r10d2b-verified-result-ownership`, implementation commit `8cbe0f9f1`, in review)
+
+The Engineering Director-approved R1.0D2B assignment implements the internal
+engine portion of receipt v3 verified-result ownership and content verification.
+Base revision: `8a3ae910373ceb7d4bb0864bc1581a12db323881` (PR #146 merged
+R1.0D2A; PR #147 merged BUG-086 at `154235ac0`). Scope is intentionally
+internal: existing writers still emit v1/v2, existing ordinary readers still
+refuse v3 generation receipts, and no CLI, `serve`, layout, native UI or
+delivery contract is activated (that remains D3 onward).
+
+- **Components and ownership.** `MAD/Source/MADVerifiedResult.{h,m}` owns the
+  engine-internal `MADVerifiedResult` handle, immutable supplied evidence and
+  options, per-entry state and the `MADVerifiedRowSource`/`MADVerifiedRowLease`
+  contract implemented in `MADSqlite3/Source/MADVerifiedRowAccess.h`.
+  `MADDataTableFast` loads only verified retained-map bytes, retains the
+  per-entry verified state, and routes verified connections and every
+  enumerator (`objectEnumeratorFromRow:limit:`, keyed/row-id sorted
+  enumerators, row-id enumeration) plus slices and reads through the handle's
+  lease factory; `MADDataTableObjectEnumerator` and
+  `MADDataTableSingleColumnEnumerator` hold/revalidate/cancel leases and close
+  dependent resources before release. `MADReportExportSource` exposes an
+  internal verified export source so row readers use the same lease path.
+  `MADPrivateStorage` adds checked active-database registration and
+  verified-reader claims (multiple verified readers allowed; a path-based
+  SQLite open is refused while a claim is held, and verified acquisition is
+  refused while an active SQLite connection or deferred-close handle remains),
+  preserving BUG-083 POSIX/Windows lock lifetime. `MADDatabaseSqlite3` opens
+  verified connections only through the bound descriptor/snapshot filename with
+  `SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX|SQLITE_OPEN_URI` and does not
+  register pathname-based active SQLite state for those connections; deferred
+  close keeps the lease alive until SQLite actually destroys the connection.
+- **Verification contract implemented.** Opening a handle validates the private
+  cache directory, acquires the shared publication lock with cancellation/
+  timeout, reads `generation.json` through a private descriptor (bounded size),
+  parses the strict D2A receipt, validates expected publication/generation and
+  selected identifiers, pins every entry under the lock, releases the lock
+  before expensive I/O, verifies the exact retained-map bytes through a
+  non-symlink descriptor (streaming `MADStreamingSHA256`, checked length,
+  identity before/after and test interlocks) and parses the map only from that
+  verified byte buffer. Map validation checks marker schema/publication/
+  generation/query identifier/version, physical column keys and order counts,
+  column identifiers/type tokens/encodings/scales and effective column/schema
+  agreement against receipt metadata, row counter and `urlFastCache` shape, and
+  rejects missing/extra/sidecar files, links, non-private files, truncation,
+  digest/length mismatch, malformed/unsupported maps and malformed markers.
+  D2A contextual validation receives observations built from these actual
+  bytes (marker state, observed digest/length) rather than receipt
+  self-claims; unavailable evidence is reported as
+  `verification_evidence_unavailable`, never as metadata-validated success.
+  Row content is verified with the same streaming SHA-256 and exact length
+  over the chosen verified descriptor/snapshot (never by trusting a pathname
+  check); a handle exposes per-entry verification state and never substitutes
+  a later generation. Real map and row bytes are exercised for both adapters
+  by permanent tests through the internal path; no public v3 bypass exists.
+- **Adapters and fallback.** Automatic mode uses a verified POSIX descriptor
+  path when `/dev/fd` or `/proc/self/fd` is verified usable on the running
+  system (macOS and Linux), retaining the verified fd and opening SQLite
+  through `file:/dev/fd/N?...` or `file:/proc/self/fd/N?...` with read-only/
+  immutable/no-sidecar rules; explicit `MADVerifiedResultAdapterDescriptorPath`
+  refuses with `adapter_unavailable` where unsupported. When descriptor binding
+  is unavailable (native Windows) or explicit `MADVerifiedResultAdapterPrivateSnapshot`
+  is requested, verification copies and hashes the row database in one
+  bounded streaming pass into an owner-private `NSTemporaryDirectory()` directory
+  created through `MADPrivateStorage`, validates its identity/length, and opens
+  SQLite read-only against that snapshot; snapshots are deleted on close/
+  invalidation failure paths. On Linux, SQLite cannot resolve an unlinked
+  `/proc/self/fd/N` URI after a pathname replacement, so the descriptor adapter
+  returns a controlled refusal rather than reading replacement bytes; on macOS
+  the descriptor connection continues to read verified A; the snapshot adapter
+  reads verified A because its bytes were copied/verified independently. This
+  is an implementation choice under the assigned D2B scope, recorded for owner
+  review against `DESIGN-014`/design §11; no default-policy or budget preference
+  is declared approved here.
+- **Operation boundaries and lifetime.** Descriptor identity (`dev`/inode/size/
+  mtime POSIX; volume/file index/size/write/change Windows) is checked before
+  each lease/exposure and on every read/enumerator revalidation; pathname sidecar
+  and private-snapshot privacy/path-name checks run at opening, fresh
+  verification and new-connection acquisition rather than per row. Full
+  enumeration, row-id enumeration and fresh operations rehash row bytes;
+  limited/slice operations and reuse within the verified epoch perform identity
+  checks without rehashing (measured zero bytes hashed on reuse). Any mismatch,
+  cancellation, invalidation or close cancels dependent enumerators/connections,
+  removes snapshot/staging files, refuses new acquisitions and releases pins
+  only after dependent resources close; a close timeout fails without
+  releasing pins. Test-only interlocks are inert in production and cannot grant
+  verification. Residual limit disclosed: same-inode in-place modification after
+  the last verification boundary that preserves size/mtime (or during an
+  already-open descriptor read before the next operation boundary) is not
+  precluded by pathname identity checks and is detected at the next fresh
+  verification boundary; the snapshot isolates subsequent reads from original
+  cache modifications. Pins remain protective against prune, not mutation.
+- **Compatibility and non-claims.** Existing v1/v2 writers and readers are
+  unchanged; accidental-rewrite detection is not authenticity, adversarial
+  tamper resistance or power-loss durability. A v3/unversioned/v1/v2 receipt
+  cannot fall back to legacy or latest generation through the verified path;
+  v1/v2/unversioned receipts classify as unverified historical evidence rather
+  than verified v3. `BUG-073`, `BUG-079` and `BUG-080` remain open because
+  delivered CLI/serve/native surfaces do not yet consume this internal handle
+  and derived-layout identity is still pending; `BUG-084`, `DESIGN-008`/`014`/
+  `015`/`016`/`017` and D3–D6 remain pending/deferred. Metadata-only receipts
+  and existing metadata-only surfaces retain their existing semantics; this
+  component adds no public CLI/document format or user-facing capability.
+- **Permanent tests and verification.** `MAD/MADTests/MADVerifiedResultTestBody.h`
+  is shared by Apple XCTest and Linux/Windows headless wrappers (11 tests:
+  327 checks on Linux, 311 on Windows because descriptor-specific checks are
+  unavailable there; Apple 11 tests). Coverage includes SHA-256 vector, exact
+  decimal/NULL/zero-row/composed fixtures, paired adapters, deterministic
+  replacement after digest before first SQLite open, replacement between open
+  and second enumerator and between map hash and parse, same-file in-place
+  mutation and fresh-operation refusal, same-size/count corruption, missing/
+  truncated/malformed maps, sidecars, links, permissions, wrong marker/
+  schema/version, unavailable evidence and warning/checked-facts honesty,
+  per-entry composed ownership, concurrent readers, competing publication and
+  prune, unverified opener refusal, explicit invalidation, early termination,
+  cancellation during hashing/acquisition/enumeration, export-staging/sentinel
+  preservation, descriptor leaks (POSIX fd count), live stepped-statement
+  BUG-083 lock holding, competing-process lock with fork/POSIX helper and final
+  release. Existing required BUG-086 tests
+  (`testPrivateStorageConcurrentWritesAndCopiesKeepOpenDescriptors`,
+  `testConcurrentOfflineExportsAndPageReadsShareOneCoherentPublication`) and
+  existing regression suites pass on Linux/Apple/Windows as recorded in the
+  PR and private R1.0D2B review. Linux ASan+UBSan targeted run passes 11 tests/
+  327 checks with no findings (leak detection disabled for GNUstep). macOS
+  iOS Simulator focused run passes 11 tests and regression suites; native
+  Windows build succeeds (138 executables, 0 failures) and all selected suites
+  pass (including 65 exporter tests, 1368 checks); the full Linux source-build
+  gate and final exact-revision results are recorded in the PR evidence and
+  private engineering review. The opt-in benchmark remains disabled in normal
+  test runs.
+- **Representative paired performance (Linux Release, GNUstep arm64 container on
+  Apple M4 host; warm cache; three iterations except metadata parse 50
+  iterations; `MAD_VR_BENCHMARK=1`, 331,603-row ledger fixture and 500,000-row
+  synthetic fixture, composed 20,000-row/two-entry fixture).** Values are
+  medians from the retained opt-in benchmark log:
+  ledger331k (20,430,848 B row; 20,431,931 B hashed first access including
+  1,083 B map): descriptor first verified access 1.97 ms / 0 copied, snapshot
+  2.04 ms / 20,430,848 B copied; reuse 0.07 ms / 0.19 ms (0 B hashed); fresh
+  operation 6.70 ms / 6.88 ms (20,430,848 B hashed); full 331,603-row
+  enumeration 2,320 ms / 2,343 ms (20,430,848 B hashed once, no per-row hash).
+  synthetic_large 500,000 rows (20,267,008 B row): descriptor first access
+  1.83 ms / snapshot 2.31 ms (+20,267,008 B copied); reuse 0.07 / 0.18 ms;
+  fresh 6.7-10.6 ms (20,267,008 B hashed); full 500,000-row enumeration
+  1,874 ms / 1,858 ms (20,267,008 B hashed once); metadata parse 0.28-0.39 ms
+  and zero hashed/copied for all fixtures. composed20k (two entries, 1,589,248 B
+  row bytes total): composed open+first access 5.05 ms descriptor / 6.28 ms
+  snapshot (1,590,977 B hashed including maps; snapshot copied 1,589,248 B);
+  reuse 0.10 / 0.34 ms; fresh both entries 0.84 / 1.00 ms (1,589,248 B hashed).
+  Peak RSS rose from about 49 MB baseline to 70-79 MB during fixture/adapters;
+  snapshot temporary disk cost equals one verified row file per handle (about
+  20.4 MB for the 20.4 MB fixture), removed on close. An intermediate
+  implementation validated snapshot privacy/path and descriptor sidecars on
+  every row revalidation, making a 500,000-row snapshot enumeration take about
+  60.6 s; moving those checks to connection/open/fresh boundaries and keeping
+  the per-table lock conditional for verified tables restored parity at about
+  2 s. These are representative measurements, not production budgets; no
+  universal threshold is set. Full private evidence is retained under
+  `/Users/michael/Projects/Reports-Evidence/mad-r1.0d2b/`.
+
 ## 7. Non-authorization
 
 Recording D1–D4 and the R1.0 findings does not authorize:

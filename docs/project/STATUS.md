@@ -5,8 +5,8 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-28. **Integrated master at this date:** `154235ac0`
-(PR #147 merged the BUG-086 private-storage descriptor double-close correction; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-28. **Integrated master at this date:** `8a3ae9103`
+(PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -183,24 +183,40 @@ cooperative cancellation/test synchronization).
   publication-lock/pin diagnostics; `BUG-086` fixed and moved to
   `BUGS_FIXED.md`).
 
+- **R1.0D2A receipt v3 metadata infrastructure (merged in PR #146 at
+  `8a3ae9103`).** `MAD/Source/MADReceiptV3*.{h,m}` implements strict UTF-8/JSON
+  parsing with duplicate-key/Unicode/exact-integer rules, canonical JSON/
+  `metadataSha256`/single-LF framing, immutable receipt/entry/column/
+  integrity/source/parameter/context/map-marker models, internal and
+  expectation-based contextual validation, indistinguishable failure outcomes,
+  checked-facts honesty, sentinel-safe diagnostics and permanent
+  Apple/Linux/Windows tests consuming the committed D1.5 conformance corpus.
+  Existing writers still emit v1/v2 and existing readers still refuse v3
+  generation receipts as unsupported; no content verification, verified-result
+  ownership or public v3 consumer is enabled by D2A.
+
 ## Candidates for upcoming work
 
-- **R1.0D2A receipt v3 metadata infrastructure (in review on branch
-  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`; integrated with merged master `154235ac07392a8debc919795fb6e3a9e65c85d5` for revalidation, not merged).** Implements the Engineering Director-approved R1.0D2A metadata
-  portion of the receipt v3 revision-3 design in `MAD/Source/MADReceiptV3*.{h,m}`:
-  strict UTF-8/JSON parsing with duplicate-key/Unicode/exact-integer rules,
-  canonical JSON/`metadataSha256`/single-LF receipt framing, immutable receipt
-  and entry/column/integrity/source/parameter/context/map-marker models,
-  internal semantic validation and expectation-based contextual validation
-  with distinct malformed/inconsistent/unsupported/incomplete/context/definition
-  and evidence-unavailable outcomes, checked-facts completion honesty (failed/incomplete comparisons never establish a fact; warning-bearing bits do not imply exact equality), sentinel-safe dynamic diagnostic placeholders and permanent
-  Apple/Linux/Windows tests consuming the committed D1.5 conformance corpus.
-  Existing writers still emit v1/v2 and existing readers refuse a v3
-  generation receipt as unsupported (never legacy). Verified-result ownership,
-  content verification, retained-map parsing from verified bytes, consumer
-  and delivery integration, writer/commit activation, derived layout
-  identity, native presentation/recovery and historical snapshots remain
-  pending D2B–D6/`DESIGN-016`; `BUG-073`, `BUG-079` and `BUG-080` remain open.
+- **R1.0D2B verified-result ownership, content verification and SQLite lifetime
+  integration (in review on branch `feat/r10d2b-verified-result-ownership`,
+  implementation commit `8cbe0f9f1`; base `8a3ae9103`).** Implements the
+  internal engine verified-result handle and lease/connection factory in
+  `MAD/Source/MADVerifiedResult.{h,m}`, `MADVerifiedRowAccess.h` and the
+  `MADSqlite3` table/enumerator/export-source paths: select and pin a coherent
+  receipt v3 publication, validate D2A metadata against independently supplied
+  evidence and actual map observations, verify retained map and row bytes with
+  `MADStreamingSHA256` over descriptors or owner-private snapshots, parse maps
+  only from verified bytes, and serve new connections/enumerators through
+  descriptor-bound POSIX adapters or verified snapshot fallback with
+  cancellation/invalidation/ordered release. Extends BUG-083 active SQLite
+  locking with checked active registration and verified-reader claims, and
+  adds permanent shared Apple/Linux/Windows tests plus opt-in paired
+  benchmarks. Existing writers emit v1/v2 and ordinary readers refuse v3;
+  no CLI/`serve`/native consumption (D3), writer activation (D4), derived layout
+  identity (D5), native presentation/recovery (D6) or historical snapshots is
+  enabled; `BUG-073`, `BUG-079` and `BUG-080` remain open. Verification and
+  performance evidence are recorded in the PR and private review; the full
+  Linux gate result is in the PR evidence.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -247,10 +263,11 @@ cooperative cancellation/test synchronization).
   independent receipt conformance fixtures/checker merged in PR #144 at
   `3f1349302` (documentation/fixture-only, no capability change); BUG-083
   owner-private managed result storage merged in PR #145 at `282a9b55e`;
-  R1.0D2A receipt v3 metadata infrastructure is in review on branch
-  `feat/r10d2a-receipt-v3-metadata` integrated with master `154235ac0` (metadata only; no writer/consumption/
-  content verification); R1.0D2B verified-result ownership, content
-  verification and SQLite lifetime integration; R1.0D3 consumer/delivery
+  R1.0D2A receipt v3 metadata infrastructure merged in PR #146 at `8a3ae9103`
+  (metadata only); R1.0D2B verified-result ownership, content verification and
+  SQLite lifetime integration is in review on branch
+  `feat/r10d2b-verified-result-ownership` at `8cbe0f9f1` (internal engine path
+  only, no public v3 consumption); R1.0D3 consumer/delivery
   integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`); R1.0E

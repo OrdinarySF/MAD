@@ -69,27 +69,31 @@ raced.
 
 ### Implemented today
 
-- No engine-owned verified-result contract, connection factory or map-from-
-  verified-bytes path is implemented. R1.0A/R1.0B validate structure/count/schema
-  at load time, and R1.0D1 (PR #143, `34c35e383`) provides the shared streaming
-  SHA-256 primitive, but existing enumerator/export paths still open read-only
-  connections through pathnames. R1.0D2A (2026-12-27, implementation commit
-  `20d42fafe`, in review) adds receipt v3 metadata and map-marker observation
-  validation only; it opens no row/map files and provides no verified-result
-  handle, descriptor ownership, SQLite connection factory or pathname-
-  replacement protection. Those remain D2B/D3 work.
-- Identity/pathname replacement experiments are private R1.0C evidence, not
-  permanent production tests.
+- R1.0D2A (merged in PR #146 at `8a3ae9103`) implements receipt v3 metadata
+  validation only. R1.0D2B (2026-12-28, implementation commit `8cbe0f9f1`, in
+  review) implements the internal engine-owned `MADVerifiedResult` handle,
+  lease/connection factory, verified map-from-verified-bytes parsing, paired
+  descriptor-bound POSIX/owner-private snapshot adapters, verified
+  enumerator/export-source routing, cancellation/invalidation and
+  BUG-083-preserving active-SQLite coordination. Permanent shared
+  Apple/Linux/Windows tests cover deterministic identity/pathname replacement,
+  corruption, concurrency, cancellation and release; existing writers/ordinary
+  readers and all public CLI/`serve`/native consumer paths remain unchanged
+  (D3/D4 not activated), and residual same-inode post-boundary limits remain
+  disclosed.
 
 ### Deferred or unresolved
 
-- Whether Windows uses a descriptor-bound adapter (if available), identity +
-  handle checks plus a verified private snapshot, or controlled refusal by
-  policy; acceptable copy costs and default POSIX adapter behavior — owner
-  decisions in `DESIGN-014`/`MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11
-  row 3.
+- Owner acceptance of the D2B implementation choice (automatic POSIX descriptor
+  path where `/dev/fd` or `/proc/self/fd` is verified usable; owner-private
+  verified snapshot fallback on Windows and where descriptor binding is
+  unavailable; explicit adapter selection/refusal), acceptable snapshot-copy
+  costs and default policy remain open under `DESIGN-014` /
+  `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §11 row 3; no universal budget
+  is set.
 - Residual same-inode in-place modification after the last verification boundary
-  when no snapshot/OS control applies; disclosure and per-adapter tests remain.
+  when no snapshot/OS control applies remains disclosed and is tested at fresh
+  operation boundaries; per-row hashing is intentionally not performed.
 
 ## Alternatives and rationale
 

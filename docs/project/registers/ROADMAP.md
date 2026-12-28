@@ -144,17 +144,23 @@ and `TODO.md` is never edited by agents.
 
 ### Candidates
 
-- **R1.0D2A receipt v3 metadata infrastructure (in review on
-  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`; integrated with merged master `154235ac07392a8debc919795fb6e3a9e65c85d5` for revalidation, not
-  merged).**
-  Implements the approved R1.0D2A metadata read contract, canonical
-  serialization, identity model and semantic validation in
+- **R1.0D2A receipt v3 metadata infrastructure (merged in PR #146 at
+  `8a3ae9103`).** Implements the approved R1.0D2A metadata read contract,
+  canonical serialization, identity model and semantic validation in
   `MAD/Source/MADReceiptV3*.{h,m}`, with permanent Apple/Linux/Windows tests
   consuming the committed D1.5 conformance corpus. Existing writers emit
   v1/v2 and existing readers refuse v3 generation receipts as unsupported;
   no verified-result ownership, file content verification, consumer/delivery
   integration, writer activation, layout identity or native UI is enabled.
-  Pending D2B–D6 and `BUG-073`/`BUG-079`/`BUG-080` remain open.
+- **R1.0D2B verified-result ownership, content verification and SQLite
+  lifetime integration (in review on `feat/r10d2b-verified-result-ownership`,
+  implementation commit `8cbe0f9f1`, base `8a3ae9103`).** Adds the
+  engine-internal `MADVerifiedResult` handle/lease connection factory,
+  verified map parsing from verified bytes, paired POSIX descriptor/private
+  snapshot adapters, BUG-083-preserving active SQLite coordination and shared
+  Apple/Linux/Windows permanent tests/benchmarks. No public v3 consumer,
+  writer activation, layout identity or UI is enabled; D3–D6 and
+  `BUG-073`/`BUG-079`/`BUG-080` remain pending/open.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -167,9 +173,10 @@ and `TODO.md` is never edited by agents.
   (documentation/fixture-only); `BUG-083` owner-private managed result storage
   merged in PR #145 at `282a9b55e`; PR #147 merged BUG-086 private-storage
   descriptor fix at `154235ac0`; R1.0D2A receipt v3 metadata infrastructure
-  in review on `feat/r10d2a-receipt-v3-metadata` integrated with master
-  `154235ac0` (metadata only); R1.0D2B
-  verified-result ownership/content verification; R1.0D3 consumer/delivery
+  merged in PR #146 at `8a3ae9103` (metadata only); R1.0D2B verified-result
+  ownership/content verification in review on
+  `feat/r10d2b-verified-result-ownership` at `8cbe0f9f1` (internal engine path
+  only); R1.0D3 consumer/delivery
   integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and
