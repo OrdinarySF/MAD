@@ -614,14 +614,18 @@ static inline NSUInteger MADCachedKeyMix(NSUInteger hash, NSUInteger value) {
 		self.result = result;
 		return;
 	}
+	NSError *pinError = nil;
 	MADPublicationPin *pin = [MADPublicationPin pinGeneration: identifier
 											 inCacheDirectory: cacheDirectory
 												alreadyLocked: NO
-														error: NULL];
+														error: &pinError];
 	if (pin == nil) {
 		// Fail closed: never render from an unpinned generation when the pin
 		// marker cannot be created.  Marking the pin explicit prevents the
 		// data source from falling back to the live document table.
+		os_log_error(GetMadLog(), "%s: render result pin failed domain=%@ code=%ld diagnostic=%@ reason=%@",
+			__PRETTY_FUNCTION__, pinError.domain ?: @"", (long)pinError.code,
+			pinError.userInfo[@"MADQLDiagnosticCode"] ?: @"", pinError.userInfo[@"MADQLReason"] ?: @"");
 		self.resultPinnedExplicitly = YES;
 		return;
 	}

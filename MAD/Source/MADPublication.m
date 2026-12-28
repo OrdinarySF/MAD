@@ -533,11 +533,12 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow: effectiveTimeout];
 	BOOL acquired = NO;
 	BOOL cancelled = NO;
+	int lockFailureCode = 0;
 	for (;;) {
 		if (cancellation != NULL && cancellation()) { cancelled = YES; break; }
 #if defined(_WIN32)
 		HANDLE handle = (HANDLE)_get_osfhandle(descriptor);
-		if (handle == INVALID_HANDLE_VALUE) break;
+		if (handle == INVALID_HANDLE_VALUE) { lockFailureCode = -1; break; }
 		SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
 		OVERLAPPED overlapped;
 		memset(&overlapped, 0, sizeof(overlapped));
@@ -546,13 +547,20 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 			break;
 		}
 		DWORD lockError = GetLastError();
-		if (lockError != ERROR_LOCK_VIOLATION && lockError != ERROR_SHARING_VIOLATION) break;
+		if (lockError != ERROR_LOCK_VIOLATION && lockError != ERROR_SHARING_VIOLATION) {
+			lockFailureCode = (int)lockError;
+			break;
+		}
 #else
 		if (flock(descriptor, LOCK_EX | LOCK_NB) == 0) {
 			acquired = YES;
 			break;
 		}
-		if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) break;
+		int lockError = errno;
+		if (lockError != EWOULDBLOCK && lockError != EAGAIN && lockError != EINTR) {
+			lockFailureCode = lockError;
+			break;
+		}
 #endif
 		if (effectiveTimeout <= 0 || [deadline timeIntervalSinceNow] <= 0) break;
 		MADPublicationSleepMilliseconds(10);
@@ -567,6 +575,11 @@ static void MADPublicationSleepMilliseconds(int milliseconds) {
 			if (cancelled) {
 				*error = MADPublicationMakeError(MADPublicationErrorLockCancelled, @"E_CANCELLED",
 					@"publication_lock_cancelled", @"The document publication lock wait was cancelled.", nil);
+			} else if (lockFailureCode != 0) {
+				*error = MADPublicationMakeError(MADPublicationErrorLockUnavailable, @"E_GENERATION",
+					@"publication_lock_unavailable",
+					[NSString stringWithFormat: @"The document publication lock could not be acquired (system error %d).", lockFailureCode],
+					nil);
 			} else {
 				*error = MADPublicationMakeError(MADPublicationErrorLockTimeout, @"E_TIMEOUT",
 					@"publication_lock_timeout", @"The document publication lock could not be acquired in time.", nil);
@@ -795,13 +808,19 @@ static BOOL MADPublicationAcquirePinLocked(NSString *generation,
 	} else {
 		__block NSString *lockedMarker = nil;
 		__block NSError *lockedError = nil;
-		ok = MADPublicationWithLock(cacheDirectory, -1, NULL, ^BOOL(NSError **blockError) {
+		NSError *waitError = nil;
+		ok = MADPublicationWithLock(cacheDirectory, -1, &waitError, ^BOOL(NSError **blockError) {
 			BOOL acquired = MADPublicationAcquirePinLocked(generation, cacheDirectory, owner, &lockedMarker, &lockedError);
 			if (!acquired && blockError != NULL) *blockError = lockedError;
 			return acquired;
 		});
 		if (ok) markerPath = lockedMarker;
-		localError = lockedError;
+		if (lockedError != nil) localError = lockedError;
+		else if (!ok && waitError != nil) {
+			localError = MADPublicationMakeError(MADPublicationErrorStagingFailed,
+				@"E_GENERATION", @"pin_write_failed",
+				@"The generation pin marker could not be written.", waitError);
+		}
 	}
 	if (!ok) {
 		if (error) *error = localError ?: MADPublicationMakeError(MADPublicationErrorStagingFailed,
