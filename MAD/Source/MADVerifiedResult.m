@@ -983,28 +983,37 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				@"The verified row database digest disagrees with the receipt.", nil, nil);
 			return NO;
 		}
+		// Finalize while still in the normal flow so a close failure reliably
+		// controls this function's return value on every runtime (Windows
+		// outlined @finally bodies do not propagate assignments to captured
+		// locals back to the caller's return value).
+		int closeResult = -1;
+#if defined(_WIN32)
+		closeResult = _close(writeFD);
+#else
+		closeResult = close(writeFD);
+#endif
+		writeFD = -1;
+		if (MADVerifiedConsumeTestSnapshotCloseFailure() && closeResult == 0) {
+			closeResult = EIO;
+		}
+		if (closeResult != 0) {
+			if (error != NULL && *error == NULL) {
+				*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_close_failed",
+					@"The verified snapshot could not be closed.", nil, nil);
+			}
+			return NO;
+		}
 		if (outCopied != NULL) *outCopied = total;
 		ok = YES;
 	} @finally {
 		free(buffer);
 		if (writeFD >= 0) {
-			int closeResult = -1;
 #if defined(_WIN32)
-			closeResult = _close(writeFD);
+			_close(writeFD);
 #else
-			closeResult = close(writeFD);
+			close(writeFD);
 #endif
-			writeFD = -1;
-			if (MADVerifiedConsumeTestSnapshotCloseFailure() && closeResult == 0) {
-				closeResult = EIO;
-			}
-			if (closeResult != 0 && ok) {
-				ok = NO;
-				if (error != NULL && *error == NULL) {
-					*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_close_failed",
-						@"The verified snapshot could not be closed.", nil, nil);
-				}
-			}
 		}
 	}
 	return ok;
@@ -1308,7 +1317,18 @@ static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
 - (BOOL)reserveMapBytes:(uint64_t)bytes error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (void)releaseMapBytes:(uint64_t)bytes;
 - (NSArray<MADVerifiedResultLease *> *)snapshotLeasesForEntry:(nullable MADVerifiedEntryState *)state;
+- (void)finishVerifyEntryStateCleanupCounted:(BOOL)countedVerification
+									 actions:(MADVerifiedPendingActions *)actions;
 @end
+
+// The Windows GNUstep Objective-C toolchain in this baseline outlines @finally
+// bodies without a usable self capture.  Call through captured locals with a C
+// helper instead of referencing self or instance variables inside @finally.
+static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
+											   BOOL countedVerification,
+											   MADVerifiedPendingActions *actions) {
+	[handle finishVerifyEntryStateCleanupCounted:countedVerification actions:actions];
+}
 
 @implementation MADVerifiedResultLease {
 	NSRecursiveLock *_leaseLock;
@@ -2662,6 +2682,7 @@ static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
 		return NO;
 	}
 	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+	MADVerifiedResult *cleanupHandle = self;
 	BOOL result = NO;
 	BOOL countedVerification = NO;
 	[state.verificationLock lock];
@@ -3043,19 +3064,26 @@ static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
 		return result;
 	} @finally {
 		[state.verificationLock unlock];
-		if (countedVerification) {
-			[_lock lock];
-			if (_activeVerifications > 0) _activeVerifications -= 1;
-			[_lock unlock];
-		}
-		MADVerifiedActionScopeEnd(actions);
-		if (countedVerification) {
-			[_lock lock];
-			BOOL shouldCleanup = (_invalidated || _closing) && _activeLeases.count == 0 &&
-				_activeVerifications == 0 && _pendingConnectionCount == 0;
-			[_lock unlock];
-			if (shouldCleanup) [self cleanupResources];
-		}
+		MADVerifiedFinishEntryVerification(cleanupHandle, countedVerification, actions);
+	}
+}
+
+// Runs outside the @finally outline; Windows GNUstep Clang does not capture
+// method self correctly in outlined @finally bodies.
+- (void)finishVerifyEntryStateCleanupCounted:(BOOL)countedVerification
+									 actions:(MADVerifiedPendingActions *)actions {
+	if (countedVerification) {
+		[_lock lock];
+		if (_activeVerifications > 0) _activeVerifications -= 1;
+		[_lock unlock];
+	}
+	MADVerifiedActionScopeEnd(actions);
+	if (countedVerification) {
+		[_lock lock];
+		BOOL shouldCleanup = (_invalidated || _closing) && _activeLeases.count == 0 &&
+			_activeVerifications == 0 && _pendingConnectionCount == 0;
+		[_lock unlock];
+		if (shouldCleanup) [self cleanupResources];
 	}
 }
 

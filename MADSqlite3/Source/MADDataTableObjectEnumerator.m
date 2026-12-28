@@ -64,6 +64,12 @@ static NSError *MADObjectEnumeratorValueError(NSString *columnIdentifier) {
 	}];
 }
 
+// Windows GNUstep Clang does not capture method self in outlined @finally
+// bodies; unlock through a captured lock local and a C helper.
+static void MADVerifiedUnlockReaderLock(NSRecursiveLock *lock) {
+	if (lock != nil) [lock unlock];
+}
+
 @interface MADDataTableObjectEnumerator ()
 
 	@property (nonatomic, strong) NSDictionary <NSString *, MADDataColumn *> *columns;
@@ -382,6 +388,7 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 
 - (id)nextObject {
 	id<MADVerifiedRowLease> lease = nil;
+	NSRecursiveLock *readerLock = _verifiedLock;
 	[_verifiedLock lock];
 	if (_empty || _exhausted || _statement == NULL) {
 		[_verifiedLock unlock];
@@ -428,13 +435,14 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 		}
 		return nil;
 	} @finally {
-		[_verifiedLock unlock];
+		MADVerifiedUnlockReaderLock(readerLock);
 	}
 }
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
 								  objects:(id __unsafe_unretained *)stackbuf
 									count:(NSUInteger)len {
+	NSRecursiveLock *readerLock = _verifiedLock;
 	[_verifiedLock lock];
 	id<MADVerifiedRowLease> lease = _verifiedLease;
 	[_verifiedLock unlock];
@@ -456,7 +464,7 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 		}
 		return [self countByEnumeratingUnlockedWithState:state objects:stackbuf count:len];
 	} @finally {
-		[_verifiedLock unlock];
+		MADVerifiedUnlockReaderLock(readerLock);
 	}
 }
 

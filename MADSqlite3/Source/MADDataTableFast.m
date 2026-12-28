@@ -88,6 +88,12 @@ static NSError *MADTableVerifiedFailure(NSInteger code, NSString *message) {
 static const char * MADQueueBulkAdd = "com.everydayapps.mad.cache.fast";
 static os_log_t mlog;
 
+// Windows GNUstep Clang does not capture method self in outlined @finally
+// bodies; unlock through a captured lock local and a C helper.
+static void MADVerifiedUnlockOperationLock(NSRecursiveLock *lock) {
+	if (lock != nil) [lock unlock];
+}
+
 @interface MADDataTableFast () <MADQueryParametersStandardProtocol, MADQueryParametersColumnKeysProtocol, MADQueryParametersColumnMetaProtocol, MADQueryParametersColumnDataProtocol>
 
 #if __APPLE__
@@ -651,6 +657,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 
 - (void)detachConnections {
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		[self invalidateSelectStatementCache];
 		if (_statementInsert != NULL) {
@@ -669,7 +676,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 			[lease releaseLease];
 		}
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -687,6 +694,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 // detach the selects connection; never call lease validation under this lock.
 - (void)handleVerifiedLeaseInvalidation {
 	if (![self lockForVerifiedOperation]) return;
+	NSRecursiveLock *verifiedOperationLock = self.verifiedOperationLock;
 	@try {
 		id<MADVerifiedRowLease> lease = self.verifiedTableLease;
 		NSError *failure = lease.failureError;
@@ -700,7 +708,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 			self.databaseForSelects = nil;
 		}
 	} @finally {
-		[self unlockVerifiedOperation:YES];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -2125,6 +2133,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if ([self reportStorageError:error]) return nil;
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if ([self reportStorageError:error]) return nil;
 		if (![self canReadVerifiedLockedWithError:error]) return nil;
@@ -2198,7 +2207,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 		return result;
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -2264,6 +2273,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (void)beginReadTransaction {
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if (![self canReadVerifiedLockedWithError:NULL]) return;
 		// A table with no cache directory or delegate has no selects connection at all;
@@ -2281,13 +2291,14 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			os_log_debug(mlog, "[MADDataTableFast %p beginReadTransaction] BEGIN failed: %s", self, sqlite3_errstr(resultCode));
 		}
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
 - (void)commitReadTransaction {
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if (![self canReadVerifiedLockedWithError:NULL]) return;
 		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
@@ -2303,7 +2314,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			os_log_debug(mlog, "[MADDataTableFast %p commitReadTransaction] COMMIT failed: %s", self, sqlite3_errstr(resultCode));
 		}
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -2319,6 +2330,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if ([self reportStorageError:outError]) return nil;
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:outError]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if ([self reportStorageError:outError]) return nil;
 		if (![self canReadVerifiedLockedWithError:outError]) return nil;
@@ -2420,7 +2432,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 		return result;
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -2520,6 +2532,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if ([self reportStorageError:error]) return nil;
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if ([self reportStorageError:error]) return nil;
 		if (![self canReadVerifiedLockedWithError:error]) return nil;
@@ -2669,7 +2682,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		}
 		return results;
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -2677,6 +2690,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (NSArray *)objectAtRow:(NSUInteger)row limit:(NSUInteger)limit {
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return @[];
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if (![self canReadVerifiedLockedWithError:NULL]) return @[];
 		MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys: self.columnKeys
@@ -2744,7 +2758,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		}
 		return results;
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -2969,6 +2983,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	if ([self reportStorageError:error]) return nil;
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if ([self reportStorageError:error]) return nil;
 		if (![self canReadVerifiedLockedWithError:error]) return nil;
@@ -3144,7 +3159,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		}
 		return result;
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -3386,6 +3401,7 @@ static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int le
 										handled:(BOOL * _Nullable)handled {
 	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return NO;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
 	@try {
 		if (incomplete != NULL) *incomplete = NO;
 		if (handled != NULL) *handled = NO;
@@ -3476,7 +3492,7 @@ static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int le
 		}
 		return found;
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
