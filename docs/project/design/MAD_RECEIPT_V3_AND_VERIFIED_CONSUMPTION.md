@@ -4,7 +4,8 @@
 reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**;
 **R1.0D2A receipt v3 metadata infrastructure implemented (merged in PR #146 at
 `8a3ae9103`). R1.0D2B internal verified-result ownership implemented (in
-review).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
+review; independent-review correction `8b425f033` addresses PR #148
+HOLD findings).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
 production implementation of this revision-3 metadata read contract, canonical
 serialization, identity model and semantic validation only; that metadata
 infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`
@@ -13,8 +14,10 @@ merged in PR #146 at `8a3ae9103`). The R1.0D2B assignment (2026-12-28)
 authorized the internal engine verified-result handle, connection factory,
 verified map/row byte consumption, adapter fallback and SQLite lifetime
 integration only, implemented in commit `8cbe0f9f1` on branch
-`feat/r10d2b-verified-result-ownership` (in review) with permanent
-Apple/Linux/Windows tests; it does not activate consumer/delivery integration
+`feat/r10d2b-verified-result-ownership` (in review; correction commit
+`8b425f033` strengthens live-owner admission, lock ordering, optional-
+error classification, finalized snapshot proof and map-budget bounds) with
+permanent Apple/Linux/Windows tests; it does not activate consumer/delivery integration
 (D3), writer activation (D4), derived layout identity (D5), native
 presentation/recovery (D6), a compatibility baseline or historical snapshots,
 which remain unimplemented and unapproved. Nothing in this document authorizes other production source,

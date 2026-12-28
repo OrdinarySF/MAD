@@ -160,7 +160,9 @@ and `TODO.md` is never edited by agents.
   snapshot adapters, BUG-083-preserving active SQLite coordination and shared
   Apple/Linux/Windows permanent tests/benchmarks. No public v3 consumer,
   writer activation, layout identity or UI is enabled; D3–D6 and
-  `BUG-073`/`BUG-079`/`BUG-080` remain pending/open.
+  `BUG-073`/`BUG-079`/`BUG-080` remain pending/open. Independent-review
+  correction `8b425f033` addresses PR #148 HOLD findings with expanded
+  permanent tests and remains in review; no scope beyond internal D2B.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -176,7 +178,7 @@ and `TODO.md` is never edited by agents.
   merged in PR #146 at `8a3ae9103` (metadata only); R1.0D2B verified-result
   ownership/content verification in review on
   `feat/r10d2b-verified-result-ownership` at `8cbe0f9f1` (internal engine path
-  only); R1.0D3 consumer/delivery
+  only; PR #148 correction `8b425f033`); R1.0D3 consumer/delivery
   integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and

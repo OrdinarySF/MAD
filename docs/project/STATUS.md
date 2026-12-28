@@ -216,7 +216,12 @@ cooperative cancellation/test synchronization).
   identity (D5), native presentation/recovery (D6) or historical snapshots is
   enabled; `BUG-073`, `BUG-079` and `BUG-080` remain open. Verification and
   performance evidence are recorded in the PR and private review; the full
-  Linux gate result is in the PR evidence.
+  Linux gate result is in the PR evidence. Independent-review correction
+  `8b425f033` addresses PR #148 HOLD findings (live-owner SQLite
+  admission, lock-order callback deferral, error-slot-independent
+  classification, finalized snapshot verification/binding and pre-retention
+  map budgets) with expanded permanent tests; verification/evidence are
+  recorded in the updated PR artifacts/private correction review.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
