@@ -172,8 +172,10 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 
 // Validates outside the reader lock.  Lock order is:
 //   lease validation/core locks (state.verificationLock -> handle._lock -> lease._leaseLock)
-//   reader lock (_verifiedLock) -> SQLite statement/database only.
-// A reader never holds _verifiedLock while acquiring a core lock, and callbacks
+//   reader lock (_verifiedLock) -> SQLite statement/database and leaf lease state checks.
+// A reader never holds _verifiedLock while acquiring state.verificationLock or
+// handle._lock or while performing full lease revalidation; short state checks
+// (lease.isValid/failureError) take only the leaf lease._leaseLock.  Callbacks
 // run after core locks are released, so invalidation can always make progress.
 - (BOOL)revalidateVerifiedLeaseOutsideReaderLock:(id<MADVerifiedRowLease>)lease error:(NSError **)failureOut {
 	if (lease == nil) return YES;

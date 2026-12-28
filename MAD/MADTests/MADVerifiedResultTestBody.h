@@ -29,6 +29,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #if !defined(_WIN32)
+#include <dlfcn.h>
 #include <sys/resource.h>
 #endif
 
@@ -69,6 +71,19 @@ static NSString *MADVRFailureCategory(NSError *error) {
 	id category = error.userInfo[MADVerifiedResultFailureCategoryErrorKey];
 	return [category isKindOfClass:[NSString class]] ? category : nil;
 }
+
+#if !defined(_WIN32)
+static NSError *MADVRVerifiedErrorCause(NSError *error) {
+	NSError *current = error;
+	for (NSUInteger depth = 0; depth < 5 && [current isKindOfClass:[NSError class]]; depth++) {
+		if ([current.domain isEqualToString:MADVerifiedResultErrorDomain]) return current;
+		id underlying = current.userInfo[NSUnderlyingErrorKey];
+		if (![underlying isKindOfClass:[NSError class]]) break;
+		current = (NSError *)underlying;
+	}
+	return error;
+}
+#endif
 
 static const char *MADVRUTF8(id value) {
 	if (value == nil) return "(null)";
@@ -726,12 +741,8 @@ static BOOL MADVRRowsAreA(NSArray<NSDictionary *> *rows) {
 
 /// Independent SQLite read of the replacement fixture's physical columns.  This
 /// never consults a verified handle, descriptor table, or receipt state.
-static BOOL MADVRRowFileHasCanonicalAmount(NSURL *rowURL, NSString *canonicalAmount, NSUInteger expectedRows) {
-	sqlite3 *database = NULL;
-	if (sqlite3_open_v2(rowURL.path.UTF8String, &database, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || database == NULL) {
-		if (database != NULL) sqlite3_close(database);
-		return NO;
-	}
+static BOOL MADVRRawSQLiteReadsCanonicalAmount(sqlite3 *database, NSString *canonicalAmount, NSUInteger expectedRows) {
+	if (database == NULL) return NO;
 	sqlite3_busy_timeout(database, 1000);
 	BOOL ok = NO;
 	NSString *amountKey = MADVRPhysicalColumnKey(@"amount");
@@ -757,8 +768,29 @@ static BOOL MADVRRowFileHasCanonicalAmount(NSURL *rowURL, NSString *canonicalAmo
 		}
 		if (countStatement != NULL) sqlite3_finalize(countStatement);
 	}
+	return ok;
+}
+
+static BOOL MADVRRowFileHasCanonicalAmount(NSURL *rowURL, NSString *canonicalAmount, NSUInteger expectedRows) {
+	sqlite3 *database = NULL;
+	if (sqlite3_open_v2(rowURL.path.UTF8String, &database, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || database == NULL) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	BOOL ok = MADVRRawSQLiteReadsCanonicalAmount(database, canonicalAmount, expectedRows);
 	sqlite3_close(database);
 	return ok;
+}
+
+/// Only the specific OS sharing/access denials Windows uses for an open
+/// share-protected verified snapshot are acceptable proof of expected denial.
+static BOOL MADVRIsExpectedSharingDenial(int nativeError) {
+#if defined(_WIN32)
+	return nativeError == ERROR_SHARING_VIOLATION || nativeError == ERROR_ACCESS_DENIED;
+#else
+	(void)nativeError;
+	return NO;
+#endif
 }
 
 /// Replacement attempt with a captured native OS failure (errno / GetLastError).
@@ -865,6 +897,270 @@ static BOOL MADVRDatabaseReadsCanonicalAmount(MADDatabaseSqlite3 *database, NSSt
 	if (statement != NULL) sqlite3_finalize(statement);
 	return ok;
 }
+
+/// Records the linked SQLite engine and its default VFS for deterministic
+/// binding controls.  No production code uses this test-only helper.
+static void MADVRLogSQLiteMetadata(void) {
+	const char *version = sqlite3_libversion();
+	const char *sourceID = sqlite3_sourceid();
+	sqlite3_vfs *vfs = sqlite3_vfs_find(NULL);
+	const char *vfsName = vfs != NULL && vfs->zName != NULL ? vfs->zName : "(none)";
+	const char *library = "(unavailable)";
+#if !defined(_WIN32)
+#if defined(__linux__) && !defined(__USE_GNU)
+	typedef struct {
+		const char *dli_fname;
+		void *dli_fbase;
+		const char *dli_sname;
+		void *dli_saddr;
+	} MADVRDlInfo;
+	extern int dladdr(const void *, MADVRDlInfo *);
+	MADVRDlInfo info;
+	memset(&info, 0, sizeof(info));
+	if (dladdr((const void *)(uintptr_t)&sqlite3_libversion, &info) != 0 && info.dli_fname != NULL) {
+		library = info.dli_fname;
+	}
+#else
+	Dl_info info;
+	memset(&info, 0, sizeof(info));
+	if (dladdr((const void *)(uintptr_t)&sqlite3_libversion, &info) != 0 && info.dli_fname != NULL) {
+		library = info.dli_fname;
+	}
+#endif
+#endif
+	MAD_PASS(version != NULL && sourceID != NULL && vfs != NULL && vfs->zName != NULL,
+			 "SQLite metadata: version=%s version_number=%d source_id=%s active_vfs=%s linked_library=%s",
+			 version ?: "(null)", sqlite3_libversion_number(), sourceID ?: "(null)", vfsName, library);
+	NSMutableString *options = [NSMutableString string];
+	for (int i = 0; ; i++) {
+		const char *option = sqlite3_compileoption_get(i);
+		if (option == NULL) break;
+		if (i > 0) [options appendString:@","];
+		[options appendFormat:@"%s", option];
+	}
+	MAD_PASS(options.length > 0, "SQLite compile options: %s", options.UTF8String);
+	fprintf(stderr, "MADVR-SQLITE version=%s version_number=%d source_id=%s active_vfs=%s linked_library=%s\n",
+			version ?: "(null)", sqlite3_libversion_number(), sourceID ?: "(null)", vfsName, library);
+	fprintf(stderr, "MADVR-SQLITE compile_options=%s\n", options.UTF8String);
+	fflush(stderr);
+}
+
+#if !defined(_WIN32)
+/// Test-only forwarding VFS: preserves the real original VFS methods and
+/// xFullPathname/URI flags/open implementation while observing main-database
+/// xOpen after path resolution and optionally swapping known fixture files.
+static sqlite3_vfs *gMADVRVFOriginal = NULL;
+static sqlite3_vfs gMADVRVFS;
+static int gMADVRVFSRegistered = 0;
+static volatile int gMADVRVFSHookActive = 0;
+static int gMADVRVFSMainOpenCount = 0;
+static char gMADVRVFSObservedName[PATH_MAX];
+static char gMADVRVFSFullPathIn[PATH_MAX];
+static char gMADVRVFSFullPathOut[PATH_MAX];
+static int gMADVRVFSFullPathCalls = 0;
+static int gMADVRVFSFullPathLastRC = 0;
+static char gMADVRVFSSwapOriginal[PATH_MAX];
+static char gMADVRVFSSwapSubstitute[PATH_MAX];
+static char gMADVRVFSSwapAside[PATH_MAX];
+static int gMADVRVFSSwapMode = 0;
+static int gMADVRVFSSwapApplied = 0;
+static int gMADVRVFSRestoredInsideOpen = 0;
+static int gMADVRVFSRenameOps = 0;
+static int gMADVRVFSRenameFailures = 0;
+static char gMADVRVFSLastRenameError[512];
+static int gMADVRVFSForwardOpenRC = -1;
+static int gMADVRVFSForwardOpenOutFlags = -1;
+
+static void MADVRVFSRecordRenameFailure(const char *label, const char *from, const char *to, int err) {
+	gMADVRVFSRenameFailures += 1;
+	if (gMADVRVFSLastRenameError[0] == '\0') {
+		snprintf(gMADVRVFSLastRenameError, sizeof(gMADVRVFSLastRenameError),
+				 "%s from=%s to=%s errno=%d", label, from, to, err);
+	}
+}
+
+static BOOL MADVRVFSRename(const char *from, const char *to, const char *label) {
+	gMADVRVFSRenameOps += 1;
+	if (rename(from, to) != 0) {
+		MADVRVFSRecordRenameFailure(label, from, to, errno);
+		return NO;
+	}
+	return YES;
+}
+
+static int MADVRVFSForwardOpen(sqlite3_vfs *vfs, sqlite3_filename zName, sqlite3_file *file,
+							   int flags, int *pOutFlags) {
+	(void)vfs;
+	BOOL isMain = (flags & SQLITE_OPEN_MAIN_DB) != 0;
+	BOOL hooked = gMADVRVFSHookActive && isMain;
+	if (hooked) {
+		gMADVRVFSMainOpenCount += 1;
+		if (gMADVRVFSMainOpenCount == 1) {
+			snprintf(gMADVRVFSObservedName, sizeof(gMADVRVFSObservedName), "%s", zName ? zName : "(null)");
+		}
+		if (gMADVRVFSSwapMode != 0 && !gMADVRVFSSwapApplied) {
+			if (MADVRVFSRename(gMADVRVFSSwapOriginal, gMADVRVFSSwapAside, "xOpen A aside") &&
+				MADVRVFSRename(gMADVRVFSSwapSubstitute, gMADVRVFSSwapOriginal, "xOpen B to A path")) {
+				gMADVRVFSSwapApplied = 1;
+			}
+		}
+	}
+	int rc = gMADVRVFOriginal->xOpen(gMADVRVFOriginal, zName, file, flags, pOutFlags);
+	if (hooked) {
+		gMADVRVFSForwardOpenRC = rc;
+		gMADVRVFSForwardOpenOutFlags = pOutFlags ? *pOutFlags : -1;
+		if (gMADVRVFSSwapMode == 1 && gMADVRVFSSwapApplied && !gMADVRVFSRestoredInsideOpen) {
+			if (MADVRVFSRename(gMADVRVFSSwapOriginal, gMADVRVFSSwapSubstitute, "xOpen B back") &&
+				MADVRVFSRename(gMADVRVFSSwapAside, gMADVRVFSSwapOriginal, "xOpen A restored")) {
+				gMADVRVFSRestoredInsideOpen = 1;
+			}
+		}
+	}
+	return rc;
+}
+
+static int MADVRVFSForwardDelete(sqlite3_vfs *vfs, const char *zName, int syncDir) {
+	(void)vfs; return gMADVRVFOriginal->xDelete(gMADVRVFOriginal, zName, syncDir);
+}
+static int MADVRVFSForwardAccess(sqlite3_vfs *vfs, const char *zName, int flags, int *pResOut) {
+	(void)vfs; return gMADVRVFOriginal->xAccess(gMADVRVFOriginal, zName, flags, pResOut);
+}
+static int MADVRVFSForwardFullPathname(sqlite3_vfs *vfs, const char *zName, int nOut, char *zOut) {
+	(void)vfs;
+	int rc = gMADVRVFOriginal->xFullPathname(gMADVRVFOriginal, zName, nOut, zOut);
+	if (gMADVRVFSHookActive) {
+		gMADVRVFSFullPathCalls += 1;
+		gMADVRVFSFullPathLastRC = rc;
+		snprintf(gMADVRVFSFullPathIn, sizeof(gMADVRVFSFullPathIn), "%s", zName ? zName : "(null)");
+		snprintf(gMADVRVFSFullPathOut, sizeof(gMADVRVFSFullPathOut), "%s", zOut ? zOut : "(null)");
+	}
+	return rc;
+}
+static void *MADVRVFSForwardDlOpen(sqlite3_vfs *vfs, const char *zFilename) {
+	(void)vfs; return gMADVRVFOriginal->xDlOpen(gMADVRVFOriginal, zFilename);
+}
+static void MADVRVFSForwardDlError(sqlite3_vfs *vfs, int nByte, char *zErrMsg) {
+	(void)vfs; gMADVRVFOriginal->xDlError(gMADVRVFOriginal, nByte, zErrMsg);
+}
+static sqlite3_syscall_ptr MADVRVFSForwardDlSym(sqlite3_vfs *vfs, void *handle, const char *symbol) {
+	(void)vfs; return gMADVRVFOriginal->xDlSym(gMADVRVFOriginal, handle, symbol);
+}
+static void MADVRVFSForwardDlClose(sqlite3_vfs *vfs, void *handle) {
+	(void)vfs; gMADVRVFOriginal->xDlClose(gMADVRVFOriginal, handle);
+}
+static int MADVRVFSForwardRandomness(sqlite3_vfs *vfs, int nByte, char *zOut) {
+	(void)vfs; return gMADVRVFOriginal->xRandomness(gMADVRVFOriginal, nByte, zOut);
+}
+static int MADVRVFSForwardSleep(sqlite3_vfs *vfs, int microseconds) {
+	(void)vfs; return gMADVRVFOriginal->xSleep(gMADVRVFOriginal, microseconds);
+}
+static int MADVRVFSForwardCurrentTime(sqlite3_vfs *vfs, double *prNow) {
+	(void)vfs; return gMADVRVFOriginal->xCurrentTime(gMADVRVFOriginal, prNow);
+}
+static int MADVRVFSForwardGetLastError(sqlite3_vfs *vfs, int n, char *z) {
+	(void)vfs; return gMADVRVFOriginal->xGetLastError(gMADVRVFOriginal, n, z);
+}
+static int MADVRVFSForwardCurrentTimeInt64(sqlite3_vfs *vfs, sqlite3_int64 *prNow) {
+	(void)vfs; return gMADVRVFOriginal->xCurrentTimeInt64(gMADVRVFOriginal, prNow);
+}
+static int MADVRVFSForwardSetSystemCall(sqlite3_vfs *vfs, const char *zName, sqlite3_syscall_ptr p) {
+	(void)vfs; return gMADVRVFOriginal->xSetSystemCall(gMADVRVFOriginal, zName, p);
+}
+static sqlite3_syscall_ptr MADVRVFSForwardGetSystemCall(sqlite3_vfs *vfs, const char *zName) {
+	(void)vfs; return gMADVRVFOriginal->xGetSystemCall(gMADVRVFOriginal, zName);
+}
+static const char *MADVRVFSForwardNextSystemCall(sqlite3_vfs *vfs, const char *zName) {
+	(void)vfs; return gMADVRVFOriginal->xNextSystemCall(gMADVRVFOriginal, zName);
+}
+
+static BOOL MADVRVFSRegister(void) {
+	if (gMADVRVFSRegistered) return NO;
+	gMADVRVFOriginal = sqlite3_vfs_find(NULL);
+	if (gMADVRVFOriginal == NULL) return NO;
+	gMADVRVFS = *gMADVRVFOriginal;
+	gMADVRVFS.zName = "mad-vr-test-forward-vfs";
+	gMADVRVFS.xOpen = MADVRVFSForwardOpen;
+	gMADVRVFS.xDelete = MADVRVFSForwardDelete;
+	gMADVRVFS.xAccess = MADVRVFSForwardAccess;
+	gMADVRVFS.xFullPathname = MADVRVFSForwardFullPathname;
+	gMADVRVFS.xDlOpen = MADVRVFSForwardDlOpen;
+	gMADVRVFS.xDlError = MADVRVFSForwardDlError;
+	gMADVRVFS.xDlSym = MADVRVFSForwardDlSym;
+	gMADVRVFS.xDlClose = MADVRVFSForwardDlClose;
+	gMADVRVFS.xRandomness = MADVRVFSForwardRandomness;
+	gMADVRVFS.xSleep = MADVRVFSForwardSleep;
+	gMADVRVFS.xCurrentTime = MADVRVFSForwardCurrentTime;
+	gMADVRVFS.xGetLastError = MADVRVFSForwardGetLastError;
+	if (gMADVRVFOriginal->iVersion >= 2) gMADVRVFS.xCurrentTimeInt64 = MADVRVFSForwardCurrentTimeInt64;
+	if (gMADVRVFOriginal->iVersion >= 3) {
+		gMADVRVFS.xSetSystemCall = MADVRVFSForwardSetSystemCall;
+		gMADVRVFS.xGetSystemCall = MADVRVFSForwardGetSystemCall;
+		gMADVRVFS.xNextSystemCall = MADVRVFSForwardNextSystemCall;
+	}
+	int rc = sqlite3_vfs_register(&gMADVRVFS, 1);
+	if (rc != SQLITE_OK) return NO;
+	if (sqlite3_vfs_find(NULL) != &gMADVRVFS) {
+		(void)sqlite3_vfs_unregister(&gMADVRVFS);
+		return NO;
+	}
+	gMADVRVFSRegistered = 1;
+	return YES;
+}
+
+static BOOL MADVRVFSUnregister(void) {
+	if (!gMADVRVFSRegistered) return NO;
+	gMADVRVFSHookActive = 0;
+	int rc = sqlite3_vfs_unregister(&gMADVRVFS);
+	sqlite3_vfs *restored = sqlite3_vfs_find(NULL);
+	if (rc == SQLITE_OK && restored == gMADVRVFOriginal) {
+		gMADVRVFSRegistered = 0;
+		return YES;
+	}
+	return NO;
+}
+
+static BOOL MADVRVFSBeginScenario(NSURL *original, NSURL *substitute, NSURL *aside, int swapMode) {
+	if (!gMADVRVFSRegistered) return NO;
+	const char *origPath = original.path.fileSystemRepresentation;
+	const char *subPath = substitute.path.fileSystemRepresentation;
+	const char *asidePath = aside.path.fileSystemRepresentation;
+	if (origPath == NULL || subPath == NULL || asidePath == NULL) return NO;
+	if (strlen(origPath) >= sizeof(gMADVRVFSSwapOriginal) ||
+		strlen(subPath) >= sizeof(gMADVRVFSSwapSubstitute) ||
+		strlen(asidePath) >= sizeof(gMADVRVFSSwapAside)) return NO;
+	snprintf(gMADVRVFSSwapOriginal, sizeof(gMADVRVFSSwapOriginal), "%s", origPath);
+	snprintf(gMADVRVFSSwapSubstitute, sizeof(gMADVRVFSSwapSubstitute), "%s", subPath);
+	snprintf(gMADVRVFSSwapAside, sizeof(gMADVRVFSSwapAside), "%s", asidePath);
+	gMADVRVFSMainOpenCount = 0;
+	gMADVRVFSObservedName[0] = '\0';
+	gMADVRVFSFullPathIn[0] = '\0';
+	gMADVRVFSFullPathOut[0] = '\0';
+	gMADVRVFSFullPathCalls = 0;
+	gMADVRVFSFullPathLastRC = 0;
+	gMADVRVFSSwapMode = swapMode;
+	gMADVRVFSSwapApplied = 0;
+	gMADVRVFSRestoredInsideOpen = 0;
+	gMADVRVFSRenameOps = 0;
+	gMADVRVFSRenameFailures = 0;
+	gMADVRVFSLastRenameError[0] = '\0';
+	gMADVRVFSForwardOpenRC = -1;
+	gMADVRVFSForwardOpenOutFlags = -1;
+	gMADVRVFSHookActive = 1;
+	return YES;
+}
+
+static void MADVRVFSEndScenario(void) {
+	gMADVRVFSHookActive = 0;
+}
+
+/// Restores a fixture left swapped by swapMode==2 (known fixture paths only).
+static BOOL MADVRVFSRestoreLeftSwap(NSURL *original, NSURL *substitute, NSURL *aside) {
+	BOOL ok = YES;
+	if (!MADVRVFSRename(original.path.fileSystemRepresentation, substitute.path.fileSystemRepresentation, "restore left B")) ok = NO;
+	if (!MADVRVFSRename(aside.path.fileSystemRepresentation, original.path.fileSystemRepresentation, "restore left A")) ok = NO;
+	return ok;
+}
+#endif
 
 /// Rewrites bytes in place through the pathname without replacing the inode.
 static BOOL MADVRWriteBytesInPlaceCapturingDenial(NSURL *url, NSData *bytes, int *outNativeError) {
@@ -1028,10 +1324,10 @@ static void testVerifiedBasicVerifiedReadZeroRowAndAdapters(void) {
 		MAD_PASS_EQUAL(entry.observedRowFileSha256, pub.root[@"rowFileSHA"], "observed row digest matches");
 		MAD_PASS_EQUAL(entry.observedColumnMapSha256, pub.root[@"columnMapSHA"], "observed map digest matches");
 		MAD_PASS(entry.verifiedColumnMapData.length > 0, "verified map bytes retained");
-#if defined(_WIN32)
-		MAD_PASS(handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot, "Windows automatic adapter is verified snapshot");
+#if defined(__APPLE__)
+		MAD_PASS(handle.adapterUsed == MADVerifiedResultAdapterDescriptorPath, "Apple automatic adapter is descriptor-bound");
 #else
-		MAD_PASS(handle.adapterUsed == MADVerifiedResultAdapterDescriptorPath, "POSIX automatic adapter is descriptor-bound");
+		MAD_PASS(handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot, "automatic adapter falls back to verified private snapshot");
 #endif
 		MAD_PASS_EQUAL(@(handle.warnings.count), @0, "no warnings for exact evidence");
 		MADReceiptV3CheckedFacts facts = handle.checkedFacts;
@@ -1215,7 +1511,7 @@ static void testVerifiedReplacementAfterDigestBeforeFirstOpen(void) {
 					MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1350", 3),
 							 "post-swap pathname independently reads B bytes/rows");
 				} else {
-					MAD_PASS(moveError != 0, "OS refused replacement with captured denial (adapter=%ld error=%d)",
+					MAD_PASS(MADVRIsExpectedSharingDenial(moveError), "OS refused replacement with expected sharing/access denial (adapter=%ld error=%d)",
 							 (long)requested, moveError);
 					MAD_PASS(pathIsA && !pathIsB, "path remains unchanged A after expected OS denial");
 				}
@@ -1254,17 +1550,9 @@ static void testVerifiedReplacementAfterDigestBeforeFirstOpen(void) {
 			}
 		}
 	}
-	// Descriptor adapter is explicitly selectable on POSIX and unavailable on Windows.
-#if defined(_WIN32)
-	NSError *winError = nil;
-	MADVerifiedResult *refused = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
-																			  evidence:[pub evidenceWithNodeIdentifiers:@[]]
-																			   options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
-																		  cancellation:nil
-																				 error:&winError];
-	MAD_PASS(refused == nil && winError.code == MADVerifiedResultErrorAdapterUnavailable,
-			 "Windows descriptor adapter refused as unavailable");
-#else
+	// Descriptor adapter is explicitly selectable only where its path binding is
+	// verified (Apple /dev/fd); Linux and Windows fail closed as unavailable.
+#if defined(__APPLE__)
 	MAD_PASS(MADVRWritePrivateData(aData, rowURL), "A restored for explicit descriptor availability check");
 	error = nil;
 	MADVerifiedResult *descriptorHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
@@ -1272,8 +1560,20 @@ static void testVerifiedReplacementAfterDigestBeforeFirstOpen(void) {
 																						options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
 																				   cancellation:nil
 																						  error:&error];
-	MAD_PASS(descriptorHandle != nil, "POSIX descriptor adapter explicitly available: %s", [[error description] UTF8String]);
+	MAD_PASS(descriptorHandle != nil, "Apple descriptor adapter explicitly available: %s", [[error description] UTF8String]);
 	if (descriptorHandle != nil) [descriptorHandle closeWithError:NULL];
+#else
+	NSError *unavailableError = nil;
+	MADVerifiedResult *refused = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			  evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			   options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
+																		  cancellation:nil
+																				 error:&unavailableError];
+	MAD_PASS(refused == nil &&
+			 unavailableError.domain == MADVerifiedResultErrorDomain &&
+			 unavailableError.code == MADVerifiedResultErrorAdapterUnavailable &&
+			 [unavailableError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"descriptor_path_unavailable"],
+			 "descriptor adapter refused as unavailable with expected reason: %s", MADVRUTF8(unavailableError));
 #endif
 	MADVRRemoveDirectory(directory);
 }
@@ -1336,7 +1636,7 @@ static void testVerifiedReplacementBetweenOpenAndEnumeratorAndMapParse(void) {
 					MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1350", 3),
 							 "between-open replacement independently reads B by raw SQLite");
 				} else {
-					MAD_PASS(moveError != 0, "between-open OS refused replacement with captured denial (error=%d)", moveError);
+					MAD_PASS(MADVRIsExpectedSharingDenial(moveError), "between-open OS refused replacement with expected sharing/access denial (error=%d)", moveError);
 					MAD_PASS(pathIsA && !pathIsB, "between-open path remains unchanged A after expected denial");
 				}
 			} else {
@@ -1422,7 +1722,7 @@ static void testVerifiedReplacementBetweenOpenAndEnumeratorAndMapParse(void) {
 				MAD_PASS(MADVRReadMapPlistRowCounter(mapURL, &rawCounter) && rawCounter == 99,
 						 "replacement map independently read as alt rowCounter 99");
 			} else {
-				MAD_PASS(mapMoveError != 0, "map replacement OS-denied with captured error=%d", mapMoveError);
+				MAD_PASS(MADVRIsExpectedSharingDenial(mapMoveError), "map replacement OS-denied with expected sharing/access error=%d", mapMoveError);
 				MAD_PASS(diskIsOriginal && !diskIsAlt, "map pathname remains original after expected OS denial");
 			}
 		} else {
@@ -1524,7 +1824,7 @@ static void testVerifiedInPlaceMutationAndFreshBoundary(void) {
 						 [MADVRFailureCategory(enumerator.error) isEqualToString:@"content_digest_mismatch"],
 						 "snapshot mutation refused at next read boundary: %s", [[enumerator.error description] UTF8String]);
 			} else {
-				MAD_PASS(denyError != 0, "snapshot mutation OS-denied by share protection (error=%d)", denyError);
+				MAD_PASS(MADVRIsExpectedSharingDenial(denyError), "snapshot mutation OS-denied by share protection with expected error=%d", denyError);
 				NSArray *rows = [enumerator allObjects];
 				MAD_PASS(enumerator.error == nil && MADVRRowsAreA(rows),
 						 "share-protected snapshot still reads exact A: %s", [[enumerator.error description] UTF8String]);
@@ -1571,7 +1871,7 @@ static void testVerifiedInPlaceMutationAndFreshBoundary(void) {
 				MADDataTableFast *freshTable = [freshHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&tableError];
 				MAD_PASS(freshTable == nil, "mutated entry cannot produce a new verified table");
 			} else {
-				MAD_PASS(denyError != 0, "fresh snapshot mutation OS-denied by share protection (error=%d)", denyError);
+				MAD_PASS(MADVRIsExpectedSharingDenial(denyError), "fresh snapshot mutation OS-denied by share protection with expected error=%d", denyError);
 				NSError *freshError = nil;
 				MAD_PASS([freshHandle verifyFreshForQueryIdentifiers:@[@"0"] error:&freshError],
 						 "unchanged share-protected snapshot verifies freshly: %s", [[freshError description] UTF8String]);
@@ -3593,7 +3893,7 @@ static void testVerifiedSnapshotFinalizationAndBinding(void) {
 		int moveError = 0;
 		BOOL sourceReplaced = MADVRReplaceAttemptCapturingDenial(bURL, rowURL, &moveError);
 		if (!sourceReplaced) {
-			MAD_PASS(moveError != 0, "original source replacement denied with captured error=%d", moveError);
+			MAD_PASS(MADVRIsExpectedSharingDenial(moveError), "original source replacement denied with expected sharing/access error=%d", moveError);
 			MAD_PASS(MADVRWriteBytesInPlace(rowURL, bData), "source path bytes changed via direct write fallback");
 		}
 		NSData *sourceNow = MADVRReadFile(rowURL);
@@ -3751,7 +4051,7 @@ static void testVerifiedSnapshotFinalizationAndBinding(void) {
 		} else {
 			// Windows share protection expected denial; unlocked control proves
 			// harness replacement works elsewhere.
-			MAD_PASS(denyError != 0, "config-race snapshot damage/substitution denied with captured error=%d (mode=%lu)",
+			MAD_PASS(MADVRIsExpectedSharingDenial(denyError), "config-race snapshot damage/substitution denied with expected sharing/access error=%d (mode=%lu)",
 					 denyError, (unsigned long)mode);
 			NSData *pathNow = MADVRReadFile(snapshotFile);
 			MAD_PASS(pathNow != nil && [MADVRSHA256OfData(pathNow) isEqualToString:MADVRSHA256OfData(aData)],
@@ -4598,6 +4898,728 @@ static void testOptInVerifiedResultBenchmark(void) {
 	}
 }
 
+#pragma mark - SQLite open-binding forwarding VFS test controls (test-only)
+
+#if !defined(_WIN32)
+typedef struct {
+	BOOL valid;
+	dev_t dev;
+	ino_t ino;
+	off_t size;
+	long mtimeSec;
+	long mtimeNsec;
+} MADVRTestFileIdentity;
+
+#if defined(__APPLE__)
+#define MADVR_STAT_MTIME_SEC(st) ((long)(st).st_mtimespec.tv_sec)
+#define MADVR_STAT_MTIME_NSEC(st) ((long)(st).st_mtimespec.tv_nsec)
+#else
+#define MADVR_STAT_MTIME_SEC(st) ((long)(st).st_mtim.tv_sec)
+#define MADVR_STAT_MTIME_NSEC(st) ((long)(st).st_mtim.tv_nsec)
+#endif
+
+static MADVRTestFileIdentity MADVRTestIdentityFromFD(int fd) {
+	struct stat st;
+	memset(&st, 0, sizeof(st));
+	MADVRTestFileIdentity identity;
+	memset(&identity, 0, sizeof(identity));
+	if (fd < 0 || fstat(fd, &st) != 0) return identity;
+	identity.valid = YES;
+	identity.dev = st.st_dev;
+	identity.ino = st.st_ino;
+	identity.size = st.st_size;
+	identity.mtimeSec = MADVR_STAT_MTIME_SEC(st);
+	identity.mtimeNsec = MADVR_STAT_MTIME_NSEC(st);
+	return identity;
+}
+
+static MADVRTestFileIdentity MADVRTestIdentityFromPath(const char *path) {
+	struct stat st;
+	memset(&st, 0, sizeof(st));
+	MADVRTestFileIdentity identity;
+	memset(&identity, 0, sizeof(identity));
+	if (path == NULL || stat(path, &st) != 0) return identity;
+	identity.valid = YES;
+	identity.dev = st.st_dev;
+	identity.ino = st.st_ino;
+	identity.size = st.st_size;
+	identity.mtimeSec = MADVR_STAT_MTIME_SEC(st);
+	identity.mtimeNsec = MADVR_STAT_MTIME_NSEC(st);
+	return identity;
+}
+
+static BOOL MADVRTestIdentityEqual(MADVRTestFileIdentity a, MADVRTestFileIdentity b) {
+	return a.valid && b.valid && a.dev == b.dev && a.ino == b.ino && a.size == b.size &&
+		a.mtimeSec == b.mtimeSec && a.mtimeNsec == b.mtimeNsec;
+}
+
+/// Uninstrumented baseline before the forwarding VFS is registered: direct
+/// raw descriptor open plus an actual MAD automatic verified connection and
+/// enumerator read exact A against the original default VFS.
+static void MADVRTestUninstrumentedAControl(NSURL *directory, NSURL *rowURL, NSURL *bURL,
+											MADVRPublication *pub, NSData *aData, NSData *bData) {
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+			 "uninstrumented A control fixtures restored");
+	const char *prefixes[2] = {"/dev/fd/", "/proc/self/fd/"};
+	for (NSUInteger p = 0; p < 2; p++) {
+		char probePath[64];
+		snprintf(probePath, sizeof(probePath), "%s0", prefixes[p]);
+		struct stat probeStat;
+		if (stat(probePath, &probeStat) != 0) {
+			MAD_PASS(YES, "uninstrumented raw prefix unavailable on this platform (prefix=%s)", prefixes[p]);
+			continue;
+		}
+		int ownerFD = open(rowURL.path.fileSystemRepresentation, O_RDONLY);
+		int dupFD = ownerFD >= 0 ? dup(ownerFD) : -1;
+		MADVRTestFileIdentity owner = MADVRTestIdentityFromFD(ownerFD);
+		MADVRTestFileIdentity duplicate = MADVRTestIdentityFromFD(dupFD);
+		MADVRTestFileIdentity pathIdentity = MADVRTestIdentityFromPath(rowURL.path.fileSystemRepresentation);
+		MAD_PASS(ownerFD >= 0 && dupFD >= 0 && MADVRTestIdentityEqual(owner, duplicate) &&
+				 MADVRTestIdentityEqual(owner, pathIdentity),
+				 "uninstrumented raw descriptors/path match A (prefix=%s)", prefixes[p]);
+		sqlite3 *database = NULL;
+		int openRC = -1;
+		BOOL readA = NO, readB = NO;
+		if (ownerFD >= 0 && dupFD >= 0) {
+			char uri[PATH_MAX + 128];
+			snprintf(uri, sizeof(uri), "file:%s%d?mode=ro&immutable=1", prefixes[p], dupFD);
+			openRC = sqlite3_open_v2(uri, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI, NULL);
+			readA = database != NULL && openRC == SQLITE_OK &&
+				MADVRRawSQLiteReadsCanonicalAmount(database, @"1250", 3);
+			readB = database != NULL && openRC == SQLITE_OK &&
+				MADVRRawSQLiteReadsCanonicalAmount(database, @"1350", 3);
+			if (database != NULL) {
+				MAD_PASS(sqlite3_close(database) == SQLITE_OK, "uninstrumented raw database closes (prefix=%s)", prefixes[p]);
+			}
+		}
+		MADVRTestFileIdentity ownerAfter = MADVRTestIdentityFromFD(ownerFD);
+		MADVRTestFileIdentity pathAfter = MADVRTestIdentityFromPath(rowURL.path.fileSystemRepresentation);
+		MAD_PASS(openRC == SQLITE_OK && readA && !readB &&
+				 MADVRTestIdentityEqual(owner, ownerAfter) && MADVRTestIdentityEqual(owner, pathAfter),
+				 "uninstrumented raw descriptor control reads exact A (prefix=%s open_rc=%d readA=%d readB=%d)",
+				 prefixes[p], openRC, (int)readA, (int)readB);
+		fprintf(stderr, "MADVR-SQLITE-OPEN uninstrumented-raw prefix=%s openRC=%d readA=%d readB=%d ownerUnchanged=%d\n",
+				prefixes[p], openRC, (int)readA, (int)readB,
+				MADVRTestIdentityEqual(owner, ownerAfter));
+		fflush(stderr);
+		if (dupFD >= 0) close(dupFD);
+		if (ownerFD >= 0) close(ownerFD);
+	}
+	sqlite3_vfs *activeVFS = sqlite3_vfs_find(NULL);
+	MAD_PASS(activeVFS != NULL && activeVFS->zName != NULL &&
+			 strcmp(activeVFS->zName, "mad-vr-test-forward-vfs") != 0,
+			 "uninstrumented MAD control uses original default VFS: %s",
+			 activeVFS != NULL && activeVFS->zName != NULL ? activeVFS->zName : "(null)");
+	NSError *error = nil;
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			 options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																		cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "uninstrumented automatic handle opens: %s", MADVRUTF8(error));
+	BOOL connectionReadA = NO, connectionReadB = NO, enumeratorReadA = NO, enumeratorReadB = NO;
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation
+												freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MADDatabaseSqlite3 *database = connection != nil ? MADVROpenReadOnlyDatabase(connection, &error) : nil;
+		if (database != nil) {
+			sqlite3 *raw = (sqlite3 *)database.databaseHandle;
+			connectionReadA = MADVRRawSQLiteReadsCanonicalAmount(raw, @"1250", 3);
+			connectionReadB = MADVRRawSQLiteReadsCanonicalAmount(raw, @"1350", 3);
+			[database closeDatabaseConnectionIfOpen];
+		}
+		if (lease != nil) [lease releaseLease];
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		NSError *enumError = nil;
+		NSArray *rows = table != nil ? MADVRReadRows(table, &enumError) : nil;
+		enumeratorReadA = rows != nil && MADVRRowsAreA(rows);
+		for (NSDictionary *row in rows) {
+			if ([row isKindOfClass:[NSDictionary class]] && MADVRAmountEquals(row[@"amount"], @"1350")) {
+				enumeratorReadB = YES;
+			}
+		}
+		if (table != nil) [table closeConnections];
+	}
+	MAD_PASS(handle != nil && connectionReadA && !connectionReadB && enumeratorReadA && !enumeratorReadB,
+			 "uninstrumented MAD automatic control reads exact A (adapter=%ld connectionA=%d connectionB=%d enumeratorA=%d enumeratorB=%d): %s",
+			 (long)(handle != nil ? handle.adapterUsed : -1), (int)connectionReadA, (int)connectionReadB,
+			 (int)enumeratorReadA, (int)enumeratorReadB, MADVRUTF8(error));
+	fprintf(stderr, "MADVR-SQLITE-OPEN uninstrumented-mad adapter=%ld connectionA=%d connectionB=%d enumeratorA=%d enumeratorB=%d\n",
+			(long)(handle != nil ? handle.adapterUsed : -1), (int)connectionReadA, (int)connectionReadB,
+			(int)enumeratorReadA, (int)enumeratorReadB);
+	fflush(stderr);
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		MAD_PASS([handle closeWithError:NULL], "uninstrumented automatic handle closes");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "uninstrumented automatic snapshot directory removed");
+		}
+	}
+}
+
+static void MADVRTestRawOpenProbe(NSURL *directory, NSURL *rowURL, NSURL *bURL, NSData *aData, NSData *bData,
+								  const char *prefix, const char *modeLabel, int swapMode) {
+	NSURL *asideURL = [directory URLByAppendingPathComponent:@"vfs-raw-aside.maddb"];
+	[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+			 "raw VFS probe fixtures restored (prefix=%s mode=%s)", prefix, modeLabel);
+	char probePath[64];
+	snprintf(probePath, sizeof(probePath), "%s0", prefix);
+	struct stat probeStat;
+	if (stat(probePath, &probeStat) != 0) {
+		MAD_PASS(YES, "raw VFS prefix unavailable on this platform (prefix=%s)", prefix);
+		return;
+	}
+	int ownerFD = open(rowURL.path.fileSystemRepresentation, O_RDONLY);
+	int dupFD = ownerFD >= 0 ? dup(ownerFD) : -1;
+	MAD_PASS(ownerFD >= 0 && dupFD >= 0, "raw VFS owner/duplicate descriptors opened (prefix=%s mode=%s)",
+			 prefix, modeLabel);
+	if (ownerFD < 0 || dupFD < 0) {
+		if (ownerFD >= 0) close(ownerFD);
+		if (dupFD >= 0) close(dupFD);
+		return;
+	}
+	MADVRTestFileIdentity ownerBefore = MADVRTestIdentityFromFD(ownerFD);
+	MADVRTestFileIdentity dupBefore = MADVRTestIdentityFromFD(dupFD);
+	MADVRTestFileIdentity pathBefore = MADVRTestIdentityFromPath(rowURL.path.fileSystemRepresentation);
+	MAD_PASS(MADVRTestIdentityEqual(ownerBefore, dupBefore) && MADVRTestIdentityEqual(ownerBefore, pathBefore),
+			 "raw VFS owner/duplicate/pathname start at the same A object (prefix=%s mode=%s)", prefix, modeLabel);
+	char uri[PATH_MAX + 128];
+	snprintf(uri, sizeof(uri), "file:%s%d?mode=ro&immutable=1", prefix, dupFD);
+	BOOL began = MADVRVFSBeginScenario(rowURL, bURL, asideURL, swapMode);
+	MAD_PASS(began, "raw VFS forwarding scenario started (prefix=%s mode=%s)", prefix, modeLabel);
+	sqlite3 *database = NULL;
+	int openRC = sqlite3_open_v2(uri, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI, NULL);
+	char openError[256] = {0};
+	if (database != NULL && openRC != SQLITE_OK) {
+		snprintf(openError, sizeof(openError), "%s", sqlite3_errmsg(database));
+	}
+	BOOL readA = database != NULL && openRC == SQLITE_OK &&
+		MADVRRawSQLiteReadsCanonicalAmount(database, @"1250", 3);
+	BOOL readB = database != NULL && openRC == SQLITE_OK &&
+		MADVRRawSQLiteReadsCanonicalAmount(database, @"1350", 3);
+	MADVRTestFileIdentity ownerDuring = MADVRTestIdentityFromFD(ownerFD);
+	MADVRTestFileIdentity dupDuring = MADVRTestIdentityFromFD(dupFD);
+	MADVRTestFileIdentity pathDuring = MADVRTestIdentityFromPath(rowURL.path.fileSystemRepresentation);
+	if (database != NULL) sqlite3_close(database);
+	MADVRVFSEndScenario();
+	int hookMainOpens = gMADVRVFSMainOpenCount;
+	int hookFullPathCalls = gMADVRVFSFullPathCalls;
+	int hookRenameOps = gMADVRVFSRenameOps;
+	int hookRenameFailures = gMADVRVFSRenameFailures;
+	int hookSwapApplied = gMADVRVFSSwapApplied;
+	int hookRestoredInside = gMADVRVFSRestoredInsideOpen;
+	char hookObserved[PATH_MAX];
+	char hookFullPathIn[PATH_MAX];
+	char hookFullPathOut[PATH_MAX];
+	char hookRenameError[512];
+	snprintf(hookObserved, sizeof(hookObserved), "%s", gMADVRVFSObservedName);
+	snprintf(hookFullPathIn, sizeof(hookFullPathIn), "%s", gMADVRVFSFullPathIn);
+	snprintf(hookFullPathOut, sizeof(hookFullPathOut), "%s", gMADVRVFSFullPathOut);
+	snprintf(hookRenameError, sizeof(hookRenameError), "%s", gMADVRVFSLastRenameError);
+	BOOL restoreOK = YES;
+	if (swapMode == 2 && hookSwapApplied) {
+		restoreOK = MADVRVFSRestoreLeftSwap(rowURL, bURL, asideURL);
+	}
+	MADVRTestFileIdentity ownerAfter = MADVRTestIdentityFromFD(ownerFD);
+	MADVRTestFileIdentity pathAfter = MADVRTestIdentityFromPath(rowURL.path.fileSystemRepresentation);
+	MAD_PASS(restoreOK && hookRenameFailures == 0,
+			 "raw VFS renames succeed (prefix=%s mode=%s ops=%d errors=%d restore=%d %s)",
+			 prefix, modeLabel, hookRenameOps, hookRenameFailures, (int)restoreOK, hookRenameError);
+	MAD_PASS(hookMainOpens == 1 && hookFullPathCalls >= 1 && hookObserved[0] != '\0' &&
+			 strcmp(hookObserved, hookFullPathOut) == 0,
+			 "raw VFS xOpen observes main DB after fullpath resolution (prefix=%s mode=%s xOpen=%d fullpath=%d in=%s out=%s observed=%s rc=%d flags=0x%x)",
+			 prefix, modeLabel, hookMainOpens, hookFullPathCalls, hookFullPathIn, hookFullPathOut,
+			 hookObserved, gMADVRVFSForwardOpenRC, gMADVRVFSForwardOpenOutFlags);
+	MAD_PASS(MADVRTestIdentityEqual(ownerBefore, ownerDuring) && MADVRTestIdentityEqual(ownerBefore, ownerAfter) &&
+			 MADVRTestIdentityEqual(dupBefore, dupDuring) && MADVRTestIdentityEqual(ownerBefore, pathAfter),
+			 "raw VFS owner fd/duplicate and restored pathname remain A (prefix=%s mode=%s)", prefix, modeLabel);
+	MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1250", 3) &&
+			 MADVRRowFileHasCanonicalAmount(bURL, @"1350", 3),
+			 "raw VFS fixtures restored to A and B (prefix=%s mode=%s)", prefix, modeLabel);
+	MAD_PASS(hookSwapApplied == (swapMode != 0) && hookRestoredInside == (swapMode == 1) &&
+			 hookRenameOps == (swapMode == 0 ? 0 : (swapMode == 1 ? 4 : 2)),
+			 "raw VFS swap/restore state matched mode (prefix=%s mode=%s swapped=%d restored=%d renames=%d path_during_is_A=%d)",
+			 prefix, modeLabel, hookSwapApplied, hookRestoredInside, hookRenameOps,
+			 MADVRTestIdentityEqual(pathDuring, ownerBefore));
+	if (swapMode == 0) {
+		MAD_PASS(openRC == SQLITE_OK && readA && !readB,
+				 "raw VFS disabled replacement reads exact A (prefix=%s open_rc=%d err=%s)",
+				 prefix, openRC, openError[0] ? openError : "-");
+	} else {
+#if defined(__APPLE__)
+		MAD_PASS(openRC == SQLITE_OK && readA && !readB,
+				 "Apple raw VFS descriptor open preserves verified A under temporary/left replacement (prefix=%s mode=%s open_rc=%d err=%s path_during_is_A=%d)",
+				 prefix, modeLabel, openRC, openError[0] ? openError : "-",
+				 MADVRTestIdentityEqual(pathDuring, ownerBefore));
+#else
+		MAD_PASS(openRC == SQLITE_OK && readB && !readA,
+				 "Linux linked SQLite resolves descriptor URI to pathname and reads swapped B in raw control (prefix=%s mode=%s open_rc=%d err=%s observed=%s)",
+				 prefix, modeLabel, openRC, openError[0] ? openError : "-", hookObserved);
+#endif
+	}
+	fprintf(stderr, "MADVR-SQLITE-OPEN raw prefix=%s mode=%s xOpenName=%s fullPathIn=%s fullPathOut=%s fullPathRC=%d openRC=%d openFlags=0x%x readA=%d readB=%d hookRenames=%d hookRenameErrors=%d pathDuringIsA=%d pathRestoredA=%d\n",
+			prefix, modeLabel, hookObserved, hookFullPathIn, hookFullPathOut, gMADVRVFSFullPathLastRC, openRC,
+			gMADVRVFSForwardOpenOutFlags, (int)readA, (int)readB,
+			hookRenameOps, hookRenameFailures, MADVRTestIdentityEqual(pathDuring, ownerBefore),
+			MADVRTestIdentityEqual(ownerBefore, pathAfter));
+	fflush(stderr);
+	close(dupFD);
+	close(ownerFD);
+	[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+}
+
+static void MADVRTestMADBindingCase(NSURL *directory, NSURL *rowURL, NSURL *bURL, NSURL *asideURL,
+									MADVRPublication *pub, NSData *aData, NSData *bData,
+									const char *modeLabel, int swapMode, BOOL useEnumerator) {
+	[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+			 "MAD binding fixtures restored (%s %s)", modeLabel, useEnumerator ? "enumerator" : "connection");
+	int ownerFD = open(rowURL.path.fileSystemRepresentation, O_RDONLY);
+	int dupFD = ownerFD >= 0 ? dup(ownerFD) : -1;
+	MAD_PASS(ownerFD >= 0 && dupFD >= 0, "MAD binding owner/duplicate descriptors opened (%s %s)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection");
+	if (ownerFD < 0 || dupFD < 0) {
+		if (ownerFD >= 0) close(ownerFD);
+		if (dupFD >= 0) close(dupFD);
+		return;
+	}
+	MADVRTestFileIdentity ownerBefore = MADVRTestIdentityFromFD(ownerFD);
+	MADVRTestFileIdentity dupBefore = MADVRTestIdentityFromFD(dupFD);
+	NSError *error = nil;
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			 options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																		cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "MAD binding automatic handle opens (%s %s): %s",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", MADVRUTF8(error));
+	if (handle == nil) {
+		close(dupFD);
+		close(ownerFD);
+		return;
+	}
+	MADVerifiedResultAdapter adapter = handle.adapterUsed;
+#if defined(__APPLE__)
+	MAD_PASS(adapter == MADVerifiedResultAdapterDescriptorPath,
+			 "Apple automatic verified adapter is descriptor-bound (%s %s adapter=%ld)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", (long)adapter);
+#else
+	MAD_PASS(adapter == MADVerifiedResultAdapterPrivateSnapshot,
+			 "Linux automatic verified adapter fails closed to verified private snapshot (%s %s adapter=%ld)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", (long)adapter);
+#endif
+	NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+	BOOL began = NO;
+	BOOL readA = NO;
+	BOOL readB = NO;
+	BOOL openSucceeded = NO;
+	BOOL refused = NO;
+	NSString *refusalReason = nil;
+	NSString *refusalCategory = nil;
+	NSInteger refusalCode = 0;
+	if (!useEnumerator) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation
+											   freshContentVerification:NO error:&error];
+		MAD_PASS(lease != nil, "MAD binding lease acquired (%s)", modeLabel);
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MAD_PASS(connection != nil, "MAD binding connection configuration created (%s): %s",
+				 modeLabel, MADVRUTF8(error));
+		began = connection != nil &&
+			MADVRVFSBeginScenario(rowURL, bURL, asideURL, swapMode);
+		MAD_PASS(began, "MAD binding forwarding VFS armed before new SQLite connection (%s)", modeLabel);
+		NSError *openError = nil;
+		MADDatabaseSqlite3 *database = connection != nil
+			? MADVROpenReadOnlyDatabase(connection, &openError) : nil;
+		MADVRVFSEndScenario();
+		if (database != nil) {
+			openSucceeded = YES;
+			sqlite3 *raw = (sqlite3 *)database.databaseHandle;
+			readA = MADVRRawSQLiteReadsCanonicalAmount(raw, @"1250", 3);
+			readB = MADVRRawSQLiteReadsCanonicalAmount(raw, @"1350", 3);
+		} else if (openError != nil) {
+			refused = YES;
+			NSError *cause = MADVRVerifiedErrorCause(openError);
+			refusalCode = cause.code;
+			refusalReason = [cause.userInfo[MADVerifiedResultReasonErrorKey] copy]
+				?: [openError.localizedDescription copy];
+			refusalCategory = [MADVRFailureCategory(cause) copy];
+		}
+		MAD_PASS(openSucceeded ? (readA && !readB) : (refused && refusalReason.length > 0),
+				 "MAD binding new connection reads exact A or refuses with reason, zero B (%s mode=%s open=%d readA=%d readB=%d code=%ld reason=%s)",
+				 modeLabel, useEnumerator ? "enumerator" : "connection", (int)openSucceeded,
+				 (int)readA, (int)readB, (long)refusalCode, MADVRUTF8(refusalReason ?: refusalCategory));
+		if (database != nil) [database closeDatabaseConnectionIfOpen];
+		if (lease != nil) [lease releaseLease];
+	} else {
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MAD_PASS(table != nil, "MAD binding table opens before enumerator arm (%s): %s",
+				 modeLabel, MADVRUTF8(error));
+		began = table != nil && MADVRVFSBeginScenario(rowURL, bURL, asideURL, swapMode);
+		MAD_PASS(began, "MAD binding forwarding VFS armed before new enumerator connection (%s)", modeLabel);
+		NSError *enumError = nil;
+		MADDataTableObjectEnumerator *enumerator = table != nil
+			? [table objectEnumeratorFromRow:0 limit:NSNotFound error:&enumError] : nil;
+		MADVRVFSEndScenario();
+		if (enumerator != nil && enumerator.error == nil) {
+			NSArray *rows = [enumerator allObjects];
+			openSucceeded = YES;
+			readA = MADVRRowsAreA(rows);
+			BOOL sawB = NO;
+			for (NSDictionary *row in rows) {
+				if ([row isKindOfClass:[NSDictionary class]] && MADVRAmountEquals(row[@"amount"], @"1350")) sawB = YES;
+			}
+			readB = sawB;
+		} else {
+			NSError *failure = enumError ?: enumerator.error;
+			if (failure != nil) {
+				refused = YES;
+				NSError *cause = MADVRVerifiedErrorCause(failure);
+				refusalCode = cause.code;
+				refusalReason = [cause.userInfo[MADVerifiedResultReasonErrorKey] copy]
+					?: [failure.localizedDescription copy];
+				refusalCategory = [MADVRFailureCategory(cause) copy];
+			}
+		}
+		MAD_PASS(openSucceeded ? (readA && !readB) : (refused && refusalReason.length > 0),
+				 "MAD binding new enumerator reads exact A or refuses with reason, zero B (%s mode=%s open=%d readA=%d readB=%d code=%ld reason=%s)",
+				 modeLabel, useEnumerator ? "enumerator" : "connection", (int)openSucceeded,
+				 (int)readA, (int)readB, (long)refusalCode, MADVRUTF8(refusalReason ?: refusalCategory));
+		if (enumerator != nil) {
+			if ([enumerator respondsToSelector:@selector(close)]) [(id)enumerator close];
+		}
+		if (table != nil) [table closeConnections];
+	}
+	int hookMainOpens = gMADVRVFSMainOpenCount;
+	int hookFullPathCalls = gMADVRVFSFullPathCalls;
+	int hookRenameOps = gMADVRVFSRenameOps;
+	int hookRenameFailures = gMADVRVFSRenameFailures;
+	int hookSwapApplied = gMADVRVFSSwapApplied;
+	int hookRestoredInside = gMADVRVFSRestoredInsideOpen;
+	char hookObserved[PATH_MAX];
+	char hookFullPathIn[PATH_MAX];
+	char hookFullPathOut[PATH_MAX];
+	char hookRenameError[512];
+	snprintf(hookObserved, sizeof(hookObserved), "%s", gMADVRVFSObservedName);
+	snprintf(hookFullPathIn, sizeof(hookFullPathIn), "%s", gMADVRVFSFullPathIn);
+	snprintf(hookFullPathOut, sizeof(hookFullPathOut), "%s", gMADVRVFSFullPathOut);
+	snprintf(hookRenameError, sizeof(hookRenameError), "%s", gMADVRVFSLastRenameError);
+	BOOL restoreOK = YES;
+	if (swapMode == 2 && hookSwapApplied) {
+		restoreOK = MADVRVFSRestoreLeftSwap(rowURL, bURL, asideURL);
+	}
+	MADVRTestFileIdentity ownerAfter = MADVRTestIdentityFromFD(ownerFD);
+	MADVRTestFileIdentity dupAfter = MADVRTestIdentityFromFD(dupFD);
+	MADVRTestFileIdentity pathAfter = MADVRTestIdentityFromPath(rowURL.path.fileSystemRepresentation);
+	MAD_PASS(restoreOK && hookRenameFailures == 0,
+			 "MAD binding forwarding renames succeed (%s %s ops=%d errors=%d restore=%d %s)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", hookRenameOps, hookRenameFailures,
+			 (int)restoreOK, hookRenameError);
+	MAD_PASS(began && hookMainOpens == 1 && hookFullPathCalls >= 1 && hookObserved[0] != '\0' &&
+			 strcmp(hookObserved, hookFullPathOut) == 0,
+			 "MAD binding xOpen observes main DB after fullpath resolution (%s %s xOpen=%d fullpath=%d in=%s out=%s observed=%s rc=%d flags=0x%x)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", hookMainOpens, hookFullPathCalls,
+			 hookFullPathIn, hookFullPathOut, hookObserved, gMADVRVFSForwardOpenRC,
+			 gMADVRVFSForwardOpenOutFlags);
+	MAD_PASS(MADVRTestIdentityEqual(ownerBefore, ownerAfter) && MADVRTestIdentityEqual(dupBefore, dupAfter) &&
+			 MADVRTestIdentityEqual(ownerBefore, pathAfter),
+			 "MAD binding owner fd/duplicate and restored pathname remain A (%s %s)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection");
+	MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1250", 3) &&
+			 MADVRRowFileHasCanonicalAmount(bURL, @"1350", 3),
+			 "MAD binding fixtures restored to A and B (%s %s)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection");
+	MAD_PASS(hookSwapApplied == (swapMode != 0) && hookRestoredInside == (swapMode == 1) &&
+			 hookRenameOps == (swapMode == 0 ? 0 : (swapMode == 1 ? 4 : 2)),
+			 "MAD binding swap/restore state matched mode (%s %s swapped=%d restored=%d renames=%d)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", hookSwapApplied, hookRestoredInside, hookRenameOps);
+	fprintf(stderr, "MADVR-SQLITE-OPEN mad kind=%s adapter=%ld mode=%s xOpenName=%s fullPathIn=%s fullPathOut=%s fullPathRC=%d openRC=%d openFlags=0x%x open=%d readA=%d readB=%d refusalCode=%ld refusalReason=%s hookRenames=%d hookRenameErrors=%d\n",
+			useEnumerator ? "enumerator" : "connection", (long)adapter, modeLabel, hookObserved,
+			hookFullPathIn, hookFullPathOut, gMADVRVFSFullPathLastRC, gMADVRVFSForwardOpenRC,
+			gMADVRVFSForwardOpenOutFlags, (int)openSucceeded, (int)readA, (int)readB,
+			(long)refusalCode, MADVRUTF8(refusalReason ?: refusalCategory), hookRenameOps, hookRenameFailures);
+	fflush(stderr);
+	NSError *closeError = nil;
+	MAD_PASS([handle closeWithError:&closeError], "MAD binding handle closes cleanly (%s %s): %s",
+			 modeLabel, useEnumerator ? "enumerator" : "connection", MADVRUTF8(closeError));
+	MAD_PASS(handle.activeLeaseCount == 0 && handle.leasedConnectionCount == 0 &&
+			 handle.pendingConnectionCount == 0 && !handle.hasActivePins,
+			 "MAD binding lifetime cleanup balances leases/connections/pins (%s %s)",
+			 modeLabel, useEnumerator ? "enumerator" : "connection");
+	if (snapshotDirectory != nil) {
+		MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+				 "MAD binding snapshot directory removed (%s %s)",
+				 modeLabel, useEnumerator ? "enumerator" : "connection");
+	}
+	close(dupFD);
+	close(ownerFD);
+	[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+}
+#endif
+
+static void MADVRTestSnapshotAdmission(NSURL *directory, NSURL *rowURL, NSURL *bURL, NSURL *asideURL,
+									   MADVRPublication *pub, NSData *aData, NSData *bData) {
+#if defined(_WIN32)
+	(void)directory; (void)rowURL; (void)bURL; (void)asideURL; (void)pub; (void)aData; (void)bData;
+#else
+	// A. Swapping the original source after a good snapshot still yields A.
+	{
+		[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+				 "snapshot source-swap fixtures restored");
+		NSError *error = nil;
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																				 options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																			cancellation:nil error:&error];
+		MAD_PASS(handle != nil && handle.snapshotDirectoryURL != nil,
+				 "snapshot source-swap handle opens: %s", MADVRUTF8(error));
+		if (handle != nil) {
+			NSURL *snapDir = handle.snapshotDirectoryURL;
+			NSURL *snapFile = MADVRFirstMaddbInDirectory(snapDir);
+			MAD_PASS(snapFile != nil && MADVRRowFileHasCanonicalAmount(snapFile, @"1250", 3),
+					 "snapshot accepted finalized A copy exists");
+			NSURL *pathURL = rowURL;
+			BOOL swapped = MADVRVFSRename(pathURL.path.fileSystemRepresentation,
+										  asideURL.path.fileSystemRepresentation, "source A aside") &&
+						   MADVRVFSRename(bURL.path.fileSystemRepresentation,
+										  pathURL.path.fileSystemRepresentation, "source B to A path");
+			MAD_PASS(swapped && MADVRRowFileHasCanonicalAmount(pathURL, @"1350", 3),
+					 "original source pathname replaced with independently proven B");
+			id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+			NSError *leaseError = nil;
+			id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation
+														freshContentVerification:NO error:&leaseError];
+			MADDatabaseConnection *connection = lease != nil
+				? [lease newReadOnlyConnectionWithError:&leaseError] : nil;
+			MADDatabaseSqlite3 *database = connection != nil
+				? MADVROpenReadOnlyDatabase(connection, &leaseError) : nil;
+			BOOL readA = database != nil && MADVRRawSQLiteReadsCanonicalAmount((sqlite3 *)database.databaseHandle, @"1250", 3);
+			BOOL readB = database != nil && MADVRRawSQLiteReadsCanonicalAmount((sqlite3 *)database.databaseHandle, @"1350", 3);
+			MAD_PASS(database != nil && readA && !readB,
+					 "snapshot-backed new connection reads exact A while source path is B: %s",
+					 MADVRUTF8(leaseError));
+			if (database != nil) [database closeDatabaseConnectionIfOpen];
+			if (lease != nil) [lease releaseLease];
+			MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			NSError *enumError = nil;
+			NSArray *rows = table != nil ? MADVRReadRows(table, &enumError) : nil;
+			MAD_PASS(table != nil && enumError == nil && MADVRRowsAreA(rows),
+					 "snapshot-backed new enumerator reads exact A while source path is B: %s",
+					 MADVRUTF8(enumError ?: error));
+			if (table != nil) [table closeConnections];
+			NSError *closeError = nil;
+			MAD_PASS([handle closeWithError:&closeError], "snapshot source-swap handle closes: %s",
+					 MADVRUTF8(closeError));
+			MAD_PASS(handle.activeLeaseCount == 0 && handle.leasedConnectionCount == 0 &&
+					 handle.pendingConnectionCount == 0 && !handle.hasActivePins &&
+					 (!snapDir || ![[NSFileManager defaultManager] fileExistsAtPath:snapDir.path]),
+					 "snapshot source-swap cleanup removes snapshot directory and pins");
+			// Restore original source fixtures.
+			if (swapped) {
+				MAD_PASS(MADVRVFSRestoreLeftSwap(rowURL, bURL, asideURL),
+						 "snapshot source-swap fixtures restored A/B");
+			}
+		} else {
+			[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+		}
+	}
+	// B. Substitution of the snapshot object itself before admission is refused
+	// within the accidental/boundary threat model; same-user malicious writer
+	// access to the owner-private snapshot directory is outside that model.
+	{
+		[[NSFileManager defaultManager] removeItemAtURL:asideURL error:NULL];
+		NSURL *substituteURL = [directory URLByAppendingPathComponent:@"snapshot-substitute.maddb"];
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+				 "snapshot substitution fixtures restored");
+		NSError *error = nil;
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																				 options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																			cancellation:nil error:&error];
+		NSURL *snapDir = handle.snapshotDirectoryURL;
+		NSURL *snapFile = handle != nil ? MADVRFirstMaddbInDirectory(snapDir) : nil;
+		MAD_PASS(handle != nil && snapFile != nil && MADVRRowFileHasCanonicalAmount(snapFile, @"1250", 3),
+				 "snapshot object handle and accepted snapshot ready: %s", MADVRUTF8(error));
+		if (handle != nil && snapFile != nil) {
+			BOOL wroteSub = MADVRWritePrivateData(bData, substituteURL) &&
+				MADVRVFSRename(substituteURL.path.fileSystemRepresentation,
+							   snapFile.path.fileSystemRepresentation, "snapshot object substituted");
+			MAD_PASS(wroteSub && MADVRRowFileHasCanonicalAmount(snapFile, @"1350", 3),
+					 "snapshot object path independently proves substituted B");
+			BOOL began = MADVRVFSBeginScenario(rowURL, bURL, asideURL, 0);
+			MAD_PASS(began, "snapshot substitution observation VFS armed");
+			id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+			NSError *subError = nil;
+			id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation
+														freshContentVerification:NO error:&subError];
+			MADDatabaseConnection *connection = lease != nil
+				? [lease newReadOnlyConnectionWithError:&subError] : nil;
+			MADDatabaseSqlite3 *database = connection != nil
+				? MADVROpenReadOnlyDatabase(connection, &subError) : nil;
+			MADVRVFSEndScenario();
+			int hookOpens = gMADVRVFSMainOpenCount;
+			int hookFullPaths = gMADVRVFSFullPathCalls;
+			BOOL readB = database != nil &&
+				MADVRRawSQLiteReadsCanonicalAmount((sqlite3 *)database.databaseHandle, @"1350", 3);
+			NSError *subCause = MADVRVerifiedErrorCause(subError);
+			NSString *subCategory = MADVRFailureCategory(subCause);
+			NSString *subReason = subCause.userInfo[MADVerifiedResultReasonErrorKey];
+			MAD_PASS(database == nil && hookOpens == 0 && hookFullPaths == 0 && !readB &&
+					 subError != nil &&
+					 [subCategory isEqualToString:@"content_digest_mismatch"] &&
+					 ([subReason isEqualToString:@"snapshot_path_changed"] ||
+					  [subReason isEqualToString:@"snapshot_changed_after_verification"]),
+					 "snapshot object substitution refused before SQLite with expected reason, zero B (hook=%d fullpath=%d category=%s reason=%s): %s",
+					 hookOpens, hookFullPaths, MADVRUTF8(subCategory), MADVRUTF8(subReason), MADVRUTF8(subError));
+			MAD_PASS(handle.isInvalidated || handle.verificationState == MADReceiptV3VerificationStateContentInvalid,
+					 "snapshot object substitution marks handle/entry invalid");
+			if (database != nil) [database closeDatabaseConnectionIfOpen];
+			if (lease != nil) [lease releaseLease];
+			NSError *closeError = nil;
+			MAD_PASS([handle closeWithError:&closeError],
+					 "snapshot substitution handle closes: %s", MADVRUTF8(closeError));
+			MAD_PASS(handle.activeLeaseCount == 0 && handle.leasedConnectionCount == 0 &&
+					 handle.pendingConnectionCount == 0 && !handle.hasActivePins &&
+					 (snapDir == nil || ![[NSFileManager defaultManager] fileExistsAtPath:snapDir.path]),
+					 "snapshot substitution cleanup removes snapshot directory and pins");
+		}
+		[[NSFileManager defaultManager] removeItemAtURL:substituteURL error:NULL];
+	}
+#endif
+}
+
+static void testVerifiedSQLiteOpenBindingAndSnapshotAdmission(void) {
+	MADVRLogSQLiteMetadata();
+#if !defined(_WIN32)
+	int baselineSnapshotDirs = (int)MADVRSnapshotDirectories().count;
+	int baselineFDs = MADVROpenDescriptorCount();
+#endif
+	NSURL *directory = MADVRNewNamespace(@"sqlite-open-binding");
+	MAD_PASS(directory != nil, "SQLite binding namespace created");
+	if (directory == nil) return;
+	MADVRPublication *pub = MADVRStandardPublication(@"b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1",
+													@"c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+													MADVRStandardRowsA());
+	NSError *error = nil;
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "SQLite binding publication written: %s",
+			 MADVRUTF8(error));
+	NSURL *rowURL = [directory URLByAppendingPathComponent:pub.root[@"rowFile"]];
+	NSURL *bURL = [directory URLByAppendingPathComponent:@"sqlite-binding-b.maddb"];
+	NSURL *asideURL = [directory URLByAppendingPathComponent:@"sqlite-binding-aside.maddb"];
+	MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error),
+			 "SQLite binding same-schema B created: %s", MADVRUTF8(error));
+	NSData *aData = MADVRReadFile(rowURL);
+	NSData *bData = MADVRReadFile(bURL);
+	MAD_PASS(aData != nil && bData != nil && aData.length == bData.length && aData.length > 0,
+			 "SQLite binding A and B fixtures same length (%lu/%lu)",
+			 (unsigned long)aData.length, (unsigned long)bData.length);
+	MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1250", 3) &&
+			 MADVRRowFileHasCanonicalAmount(bURL, @"1350", 3),
+			 "SQLite binding amount oracle independently proves A=1250 and B=1350");
+	int controlError = 0;
+	MAD_PASS(MADVRReplacementUnlockedControl(directory, aData, &controlError),
+			 "SQLite binding unlocked replacement control succeeds (error=%d)", controlError);
+#if defined(_WIN32)
+	{
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+				 "Windows binding fixtures restored");
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																				 options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																			cancellation:nil error:&error];
+		MAD_PASS(handle != nil && handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot,
+				 "Windows automatic verified adapter uses private snapshot: %s", MADVRUTF8(error));
+		if (handle != nil) {
+			MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			MAD_PASS(table != nil && MADVRRowsAreA(MADVRReadRows(table, &error)),
+					 "Windows automatic verified snapshot reads exact A: %s", MADVRUTF8(error));
+			if (table != nil) [table closeConnections];
+			MAD_PASS([handle closeWithError:NULL], "Windows binding handle closes");
+		}
+		NSError *descriptorError = nil;
+		MADVerifiedResult *refused = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				  evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																				   options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
+																			  cancellation:nil error:&descriptorError];
+		MAD_PASS(refused == nil && descriptorError.code == MADVerifiedResultErrorAdapterUnavailable &&
+				 [descriptorError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"descriptor_path_unavailable"],
+				 "Windows explicit descriptor adapter fails closed as unavailable");
+	}
+#else
+	(void)baselineSnapshotDirs;
+	(void)baselineFDs;
+	MADVRTestUninstrumentedAControl(directory, rowURL, bURL, pub, aData, bData);
+	BOOL registered = MADVRVFSRegister();
+	MAD_PASS(registered, "test-only forwarding VFS registered as isolated default");
+	if (registered) {
+		const char *prefixes[2] = {"/dev/fd/", "/proc/self/fd/"};
+		for (NSUInteger p = 0; p < 2; p++) {
+			MADVRTestRawOpenProbe(directory, rowURL, bURL, aData, bData, prefixes[p], "disabled", 0);
+			MADVRTestRawOpenProbe(directory, rowURL, bURL, aData, bData, prefixes[p], "restored-swap", 1);
+			MADVRTestRawOpenProbe(directory, rowURL, bURL, aData, bData, prefixes[p], "left-B", 2);
+		}
+		/* Restore A/B after raw probes (their left-B mode restores, but be defensive). */
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+				 "SQLite binding fixtures restored before MAD cases");
+		const char *modeNames[3] = {"disabled", "restored-swap", "left-B"};
+		for (int mode = 0; mode < 3; mode++) {
+			MADVRTestMADBindingCase(directory, rowURL, bURL, asideURL, pub, aData, bData,
+									modeNames[mode], mode, NO);
+			MADVRTestMADBindingCase(directory, rowURL, bURL, asideURL, pub, aData, bData,
+									modeNames[mode], mode, YES);
+		}
+		MADVRTestSnapshotAdmission(directory, rowURL, bURL, asideURL, pub, aData, bData);
+		/* Explicit descriptor adapter must fail closed on Linux (Apple keeps it). */
+#if defined(__APPLE__)
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+				 "Apple explicit descriptor fixture restored");
+		NSError *explicitError = nil;
+		MADVerifiedResult *explicitHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																						  evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																						   options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
+																					  cancellation:nil error:&explicitError];
+		MAD_PASS(explicitHandle != nil && explicitHandle.adapterUsed == MADVerifiedResultAdapterDescriptorPath,
+				 "Apple explicit descriptor adapter available: %s", MADVRUTF8(explicitError));
+		if (explicitHandle != nil) [explicitHandle closeWithError:NULL];
+#else
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL) && MADVRWritePrivateData(bData, bURL),
+				 "Linux explicit descriptor fixture restored");
+		NSError *explicitError = nil;
+		MADVerifiedResult *explicitHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																						  evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																						   options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
+																					  cancellation:nil error:&explicitError];
+		MAD_PASS(explicitHandle == nil && explicitError != nil &&
+				 explicitError.domain == MADVerifiedResultErrorDomain &&
+				 explicitError.code == MADVerifiedResultErrorAdapterUnavailable &&
+				 [explicitError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"descriptor_path_unavailable"],
+				 "Linux explicit descriptor adapter fails closed with expected reason: %s", MADVRUTF8(explicitError));
+		MAD_PASS(!MADVRDirectoryContainsPrefix(directory, @".mad-serve-pin-"),
+				 "Linux descriptor refusal leaves no pin markers");
+#endif
+		BOOL unregistered = MADVRVFSUnregister();
+		MAD_PASS(unregistered, "test-only forwarding VFS unregistered and original default restored");
+	} else {
+		MADVRTestSnapshotAdmission(directory, rowURL, bURL, asideURL, pub, aData, bData);
+	}
+#endif
+#if !defined(_WIN32)
+	/* Ensure restores succeeded even if a case was skipped. */
+	MADVRRemoveDirectory(directory);
+	MAD_PASS((int)MADVRSnapshotDirectories().count == baselineSnapshotDirs,
+			 "SQLite binding test leaks no snapshot directories (%d vs %d)",
+			 (int)MADVRSnapshotDirectories().count, baselineSnapshotDirs);
+	MAD_PASS(MADVROpenDescriptorCount() == baselineFDs,
+			 "SQLite binding test leaks no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineFDs);
+#else
+	MADVRRemoveDirectory(directory);
+#endif
+}
+
 #pragma mark - Shared test list and runner
 
 #define MAD_VR_FOR_EACH_TEST(X) \
@@ -4616,6 +5638,7 @@ static void testOptInVerifiedResultBenchmark(void) {
 	X(testVerifiedErrorClassificationIndependence) \
 	X(testVerifiedSnapshotFinalizationAndBinding) \
 	X(testVerifiedMapBudgetBoundsAndRelease) \
+	X(testVerifiedSQLiteOpenBindingAndSnapshotAdmission) \
 	X(testOptInVerifiedResultBenchmark)
 
 #define MAD_VR_DECLARE_TEST(name) static void name(void);

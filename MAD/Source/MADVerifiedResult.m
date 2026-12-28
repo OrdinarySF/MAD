@@ -1145,10 +1145,13 @@ static NSString * const MADVerifiedActionStackThreadKey = @"MADVerifiedPendingAc
 /// Callback queues are thread-local and nested.  A nested verification or
 /// invalidation joins its enclosing outer operation's queue so no handler runs
 /// while any verification/handle/lease lock remains held in the call chain.
-/// Documented lock order inside the handle is:
+/// Core lock order is:
 ///   state.verificationLock -> handle._lock -> lease._leaseLock.
-/// Callback handlers run after all of those locks are released; reader/table
-/// locks are never held while acquiring these core locks.
+/// Callback handlers run after those core locks are released.  Reader/table
+/// locks are never held while acquiring state.verificationLock or handle._lock
+/// or while performing full lease revalidation; readers may perform the short
+/// leaf state checks lease.isValid/failureError (which take only
+/// lease._leaseLock) while holding their reader lock.
 static MADVerifiedPendingActions *MADVerifiedActionScopeBegin(void) {
 	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
 	NSMutableArray *stack = dictionary[MADVerifiedActionStackThreadKey];
@@ -1727,9 +1730,10 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 }
 
 + (NSString *)descriptorPathPrefix {
-#if defined(_WIN32)
-	return nil;
-#else
+#if defined(__APPLE__)
+	// Apple's /dev/fd is a descriptor filesystem path that the linked SQLite
+	// xFullPathname preserves; xOpen receives /dev/fd/N and opens the retained
+	// descriptor object even if the ordinary pathname is replaced.
 	struct stat zeroStat;
 	if (stat("/dev/fd/0", &zeroStat) == 0) {
 		struct stat ownStat;
@@ -1737,14 +1741,13 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			return @"/dev/fd/";
 		}
 	}
-	if (stat("/proc/self/fd/0", &zeroStat) == 0) {
-		struct stat ownStat;
-		if (fstat(0, &ownStat) == 0 && zeroStat.st_dev == ownStat.st_dev && zeroStat.st_ino == ownStat.st_ino) {
-			return @"/proc/self/fd/";
-		}
-	}
-	return nil;
 #endif
+	// Linux /dev/fd and /proc/self/fd are symlinks to the open file's ordinary
+	// pathname; the linked SQLite unix VFS resolves them in xFullPathname before
+	// xOpen, so descriptor URIs do not bind the file SQLite reads (confirmed by
+	// the test-only forwarding VFS on Linux SQLite 3.53.3).  Fail closed and let
+	// automatic mode use the verified private snapshot instead.
+	return nil;
 }
 
 - (NSString *)descriptorPathPrefixLocked {
@@ -2369,10 +2372,13 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				return nil;
 			}
 			// The finalized snapshot was fully hashed and length-checked against the
-			// receipt when it was accepted.  Subsequent admissions bind SQLite to
-			// that verified object: the descriptor URI uses snapshotFD on POSIX and
-			// the read-only share-denying handle prevents modification/replacement on
-			// Windows.  Identity checks below are cheap metadata/size checks; no
+			// receipt when it was accepted.  Subsequent admissions verify the retained
+			// descriptor and snapshot path identity and revalidate owner-private
+			// storage.  Where descriptor paths bind (Apple /dev/fd), SQLite opens the
+			// snapshot by descriptor; on Linux the owner-private snapshot path is
+			// opened directly because descriptor URIs resolve to ordinary pathnames;
+			// on Windows the read-only share-denying handle prevents modification or
+			// replacement.  Identity checks below are cheap metadata/size checks; no
 			// whole-file hash or pathname scan is repeated per connection.
 			MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(snapshotFD);
 			MADVerifiedFileIdentity afterPath = MADVerifiedIdentityFromPath(snapshotURL.path);
