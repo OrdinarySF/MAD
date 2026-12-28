@@ -779,6 +779,26 @@ static void MADPIConcurrentOpenSentinel(int *closedDescriptors, int *openFailure
 #endif
 }
 
+// Kept outside the dispatch block: Clang 20.1.8 on Windows crashes while
+// generating IR for @try/@finally directly inside an Objective-C block.
+static void MADPIConcurrentRunWriter(NSData *payload, NSURL *source, NSURL *target, NSURL *copy,
+	NSUInteger iterations, int *operationFailures, int *writersDone) {
+	@autoreleasepool {
+		@try {
+			NSError *operationError = nil;
+			for (NSUInteger iteration = 0; iteration < iterations; iteration++) {
+				if (![MADPrivateStorage writePrivateData:payload toURL:target error:&operationError] ||
+					![MADPrivateStorage copyPrivateFileAtURL:source toURL:copy durable:NO error:&operationError]) {
+					__sync_fetch_and_add(operationFailures, 1);
+					break;
+				}
+			}
+		} @finally {
+			__sync_fetch_and_add(writersDone, 1);
+		}
+	}
+}
+
 static void testPrivateStorageConcurrentWritesAndCopiesKeepOpenDescriptors(void) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *root = MADPITestPrivateRoot(@"fd-integrity");
@@ -815,21 +835,9 @@ static void testPrivateStorageConcurrentWritesAndCopiesKeepOpenDescriptors(void)
 		NSURL *copy = [root URLByAppendingPathComponent:
 			[NSString stringWithFormat:@"copy-%lu.maddb", (unsigned long)writer]];
 		dispatch_group_async(group, queue, ^{
-			@autoreleasepool {
-				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
-				@try {
-					NSError *operationError = nil;
-					for (NSUInteger iteration = 0; iteration < iterations; iteration++) {
-						if (![MADPrivateStorage writePrivateData:payload toURL:target error:&operationError] ||
-							![MADPrivateStorage copyPrivateFileAtURL:source toURL:copy durable:NO error:&operationError]) {
-							__sync_fetch_and_add(operationFailures, 1);
-							break;
-						}
-					}
-				} @finally {
-					__sync_fetch_and_add(writersDone, 1);
-				}
-			}
+			dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+			MADPIConcurrentRunWriter(payload, source, target, copy, iterations,
+				operationFailures, writersDone);
 		});
 	}
 	for (NSUInteger sentinel = 0; sentinel < sentinelCount; sentinel++) {
