@@ -20,6 +20,7 @@
 #import <MADSqlite3/MADDataTableObjectEnumerator.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
 #if defined(__APPLE__)
 #import <sqlite3.h>
 #else
@@ -59,6 +60,13 @@ static NSString *MADVRHex64(unichar digit, NSUInteger count) {
 static NSString *MADVRFailureCategory(NSError *error) {
 	id category = error.userInfo[MADVerifiedResultFailureCategoryErrorKey];
 	return [category isKindOfClass:[NSString class]] ? category : nil;
+}
+
+static const char *MADVRUTF8(id value) {
+	if (value == nil) return "(null)";
+	NSString *description = [value isKindOfClass:[NSNull class]] ? @"(none)" : [value description];
+	const char *text = description.UTF8String;
+	return text != NULL ? text : "(unprintable)";
 }
 
 static NSString *MADVRCanonicalJSONString(id value);
@@ -181,27 +189,6 @@ static int MADVROpenDescriptorCount(void) {
 	return count;
 }
 #endif
-
-static BOOL MADVRMoveReplace(NSURL *source, NSURL *destination) {
-#if defined(_WIN32)
-	const char *srcUTF8 = source.path.UTF8String;
-	const char *dstUTF8 = destination.path.UTF8String;
-	if (srcUTF8 == NULL || dstUTF8 == NULL) return NO;
-	int srcLength = MultiByteToWideChar(CP_UTF8, 0, srcUTF8, -1, NULL, 0);
-	int dstLength = MultiByteToWideChar(CP_UTF8, 0, dstUTF8, -1, NULL, 0);
-	if (srcLength <= 0 || dstLength <= 0) return NO;
-	wchar_t *srcWide = calloc((size_t)srcLength, sizeof(wchar_t));
-	wchar_t *dstWide = calloc((size_t)dstLength, sizeof(wchar_t));
-	if (srcWide == NULL || dstWide == NULL) { free(srcWide); free(dstWide); return NO; }
-	MultiByteToWideChar(CP_UTF8, 0, srcUTF8, -1, srcWide, srcLength);
-	MultiByteToWideChar(CP_UTF8, 0, dstUTF8, -1, dstWide, dstLength);
-	BOOL ok = MoveFileExW(srcWide, dstWide, MOVEFILE_REPLACE_EXISTING) != 0;
-	free(srcWide); free(dstWide);
-	return ok;
-#else
-	return rename(source.path.fileSystemRepresentation, destination.path.fileSystemRepresentation) == 0;
-#endif
-}
 
 static BOOL MADVRCreateSymlink(NSString *target, NSString *linkPath) {
 #if defined(_WIN32)
@@ -585,6 +572,10 @@ static BOOL MADVRCreateSQLiteFile(NSURL *url, NSUInteger tag, NSArray<NSDictiona
 	return [self writeReceiptToDirectory:directory error:error];
 }
 
+// Convenience fixture evidence: values are derived from the same configured
+// fixture object that writes the receipt, so it is not by itself proof of
+// independence.  Tests that prove independent caller facts use literal
+// expected values and disagreement controls in the evidence suite below.
 - (MADVerifiedResultEvidence *)evidenceWithNodeIdentifiers:(NSArray<NSString *> *)nodeIdentifiers {
 	NSArray<MADReceiptV3Source *> *sources = @[
 		[[MADReceiptV3Source alloc] initWithDriver:self.sourceDriver
@@ -704,16 +695,253 @@ static NSArray<NSDictionary *> *MADVRReadRows(MADDataTableFast *table, NSError *
 }
 
 static BOOL MADVRRowsAreA(NSArray<NSDictionary *> *rows) {
-	if (rows.count != 3) return NO;
-	if ([rows[0][@"id"] longLongValue] != 1) return NO;
-	if (![rows[0][@"label"] isEqualToString:@"alpha"]) return NO;
-	if (!MADVRAmountEquals(rows[0][@"amount"], @"1250")) return NO;
-	if (![rows[0][@"note"] isEqualToString:@"first"]) return NO;
-	if ((![rows[1][@"note"] isEqual:[NSNull null]])) return NO;
-	if (!MADVRAmountEquals(rows[2][@"amount"], @"-3.25")) return NO;
+	if (![rows isKindOfClass:[NSArray class]] || rows.count != 3) return NO;
+	NSArray *expected = MADVRStandardRowsA();
+	for (NSUInteger i = 0; i < rows.count; i++) {
+		NSDictionary *row = rows[i];
+		NSArray *want = expected[i];
+		if (![row isKindOfClass:[NSDictionary class]]) return NO;
+		if ([row[@"id"] longLongValue] != [want[0] longLongValue]) return NO;
+		if (![row[@"label"] isKindOfClass:[NSString class]] || ![row[@"label"] isEqualToString:want[1]]) return NO;
+		if (!MADVRAmountEquals(row[@"amount"], MADDecimalCanonicalString(want[2]) ?: @"")) return NO;
+		if (want[3] == [NSNull null]) {
+			if (![row[@"note"] isEqual:[NSNull null]]) return NO;
+		} else {
+			if (![row[@"note"] isKindOfClass:[NSString class]] || ![row[@"note"] isEqualToString:want[3]]) return NO;
+		}
+	}
 	for (NSDictionary *row in rows) {
 		if ([row[@"label"] isEqualToString:@"alpha"] && MADVRAmountEquals(row[@"amount"], @"1350")) return NO;
 	}
+	return YES;
+}
+
+/// Independent SQLite read of the replacement fixture's physical columns.  This
+/// never consults a verified handle, descriptor table, or receipt state.
+static BOOL MADVRRowFileHasCanonicalAmount(NSURL *rowURL, NSString *canonicalAmount, NSUInteger expectedRows) {
+	sqlite3 *database = NULL;
+	if (sqlite3_open_v2(rowURL.path.UTF8String, &database, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || database == NULL) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	sqlite3_busy_timeout(database, 1000);
+	BOOL ok = NO;
+	NSString *amountKey = MADVRPhysicalColumnKey(@"amount");
+	NSString *idKey = MADVRPhysicalColumnKey(@"id");
+	NSString *amountSQL = [NSString stringWithFormat:@"SELECT \"%@\" FROM t4242 WHERE \"%@\" = 1;", amountKey, idKey];
+	sqlite3_stmt *amountStatement = NULL;
+	if (sqlite3_prepare_v2(database, amountSQL.UTF8String, -1, &amountStatement, NULL) == SQLITE_OK &&
+		sqlite3_step(amountStatement) == SQLITE_ROW) {
+		const unsigned char *text = sqlite3_column_text(amountStatement, 0);
+		NSString *actual = text != NULL ? [NSString stringWithUTF8String:(const char *)text] : nil;
+		if (actual != nil && [MADDecimalCanonicalString(actual) isEqualToString:canonicalAmount]) ok = YES;
+	}
+	if (amountStatement != NULL) sqlite3_finalize(amountStatement);
+	if (ok) {
+		const char *countSQL = "SELECT COUNT(*) FROM t4242;";
+		sqlite3_stmt *countStatement = NULL;
+		if (sqlite3_prepare_v2(database, countSQL, -1, &countStatement, NULL) == SQLITE_OK &&
+			sqlite3_step(countStatement) == SQLITE_ROW &&
+			(uint64_t)sqlite3_column_int64(countStatement, 0) == (uint64_t)expectedRows) {
+			ok = YES;
+		} else {
+			ok = NO;
+		}
+		if (countStatement != NULL) sqlite3_finalize(countStatement);
+	}
+	sqlite3_close(database);
+	return ok;
+}
+
+/// Replacement attempt with a captured native OS failure (errno / GetLastError).
+static BOOL MADVRReplaceAttemptCapturingDenial(NSURL *source, NSURL *destination, int *outNativeError) {
+	if (outNativeError != NULL) *outNativeError = 0;
+#if defined(_WIN32)
+	const char *srcUTF8 = source.path.UTF8String;
+	const char *dstUTF8 = destination.path.UTF8String;
+	if (srcUTF8 == NULL || dstUTF8 == NULL) return NO;
+	int srcLength = MultiByteToWideChar(CP_UTF8, 0, srcUTF8, -1, NULL, 0);
+	int dstLength = MultiByteToWideChar(CP_UTF8, 0, dstUTF8, -1, NULL, 0);
+	if (srcLength <= 0 || dstLength <= 0) return NO;
+	wchar_t *srcWide = calloc((size_t)srcLength, sizeof(wchar_t));
+	wchar_t *dstWide = calloc((size_t)dstLength, sizeof(wchar_t));
+	if (srcWide == NULL || dstWide == NULL) { free(srcWide); free(dstWide); return NO; }
+	MultiByteToWideChar(CP_UTF8, 0, srcUTF8, -1, srcWide, srcLength);
+	MultiByteToWideChar(CP_UTF8, 0, dstUTF8, -1, dstWide, dstLength);
+	BOOL ok = MoveFileExW(srcWide, dstWide, MOVEFILE_REPLACE_EXISTING) != 0;
+	if (!ok && outNativeError != NULL) *outNativeError = (int)GetLastError();
+	free(srcWide); free(dstWide);
+	return ok;
+#else
+	if (rename(source.path.fileSystemRepresentation, destination.path.fileSystemRepresentation) == 0) return YES;
+	if (outNativeError != NULL) *outNativeError = errno;
+	return NO;
+#endif
+}
+
+/// Deliberately unlocked control for the replacement harness: a plain private
+/// file replacement must succeed when no verified descriptor/share handle is
+/// protecting the destination.
+static BOOL MADVRReplacementUnlockedControl(NSURL *directory, NSData *data, int *outNativeError) {
+	NSURL *source = [directory URLByAppendingPathComponent:@"replace-control-source.tmp"];
+	NSURL *destination = [directory URLByAppendingPathComponent:@"replace-control-dest.tmp"];
+	[[NSFileManager defaultManager] removeItemAtURL:source error:NULL];
+	[[NSFileManager defaultManager] removeItemAtURL:destination error:NULL];
+	if (!MADVRWritePrivateData(data, destination)) return NO;
+	if (!MADVRWritePrivateData(data, source)) return NO;
+	BOOL ok = MADVRReplaceAttemptCapturingDenial(source, destination, outNativeError);
+	NSData *readBack = MADVRReadFile(destination);
+	if (ok && ![readBack isEqualToData:data]) ok = NO;
+	[[NSFileManager defaultManager] removeItemAtURL:source error:NULL];
+	[[NSFileManager defaultManager] removeItemAtURL:destination error:NULL];
+	return ok;
+}
+
+#if !defined(_WIN32)
+static BOOL MADVRWriteAllFD(int fd, const void *bytes, size_t length) {
+	const uint8_t *cursor = (const uint8_t *)bytes;
+	while (length > 0) {
+		ssize_t written = write(fd, cursor, length);
+		if (written < 0) {
+			if (errno == EINTR) continue;
+			return NO;
+		}
+		if (written == 0) return NO;
+		cursor += (size_t)written;
+		length -= (size_t)written;
+	}
+	return YES;
+}
+
+static BOOL MADVRReadAllFD(int fd, void *bytes, size_t length) {
+	uint8_t *cursor = (uint8_t *)bytes;
+	while (length > 0) {
+		ssize_t got = read(fd, cursor, length);
+		if (got < 0) {
+			if (errno == EINTR) continue;
+			return NO;
+		}
+		if (got == 0) return NO;
+		cursor += (size_t)got;
+		length -= (size_t)got;
+	}
+	return YES;
+}
+#endif
+
+static MADDatabaseSqlite3 *MADVROpenReadOnlyDatabase(MADDatabaseConnection *connection, NSError **outError) {
+	MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
+	database.databaseConnection = connection;
+	NSError *error = nil;
+	if (![database openDatabaseReadOnlyWithError:&error]) {
+		if (outError != NULL) *outError = error;
+		return nil;
+	}
+	return database;
+}
+
+static BOOL MADVRDatabaseReadsCanonicalAmount(MADDatabaseSqlite3 *database, NSString *canonicalAmount) {
+	sqlite3 *handle = (sqlite3 *)database.databaseHandle;
+	if (handle == NULL) return NO;
+	NSString *amountKey = MADVRPhysicalColumnKey(@"amount");
+	NSString *idKey = MADVRPhysicalColumnKey(@"id");
+	NSString *sql = [NSString stringWithFormat:@"SELECT \"%@\" FROM t4242 WHERE \"%@\" = 1;", amountKey, idKey];
+	sqlite3_stmt *statement = NULL;
+	BOOL ok = NO;
+	if (sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK &&
+		sqlite3_step(statement) == SQLITE_ROW) {
+		const unsigned char *text = sqlite3_column_text(statement, 0);
+		NSString *actual = text != NULL ? [NSString stringWithUTF8String:(const char *)text] : nil;
+		if (actual != nil && [MADDecimalCanonicalString(actual) isEqualToString:canonicalAmount]) ok = YES;
+	}
+	if (statement != NULL) sqlite3_finalize(statement);
+	return ok;
+}
+
+/// Rewrites bytes in place through the pathname without replacing the inode.
+static BOOL MADVRWriteBytesInPlaceCapturingDenial(NSURL *url, NSData *bytes, int *outNativeError) {
+	if (outNativeError != NULL) *outNativeError = 0;
+#if defined(_WIN32)
+	NSError *writeError = nil;
+	BOOL ok = [bytes writeToFile:url.path options:0 error:&writeError];
+	if (!ok && outNativeError != NULL) *outNativeError = (int)writeError.code;
+	return ok;
+#else
+	int fd = open(url.path.fileSystemRepresentation, O_WRONLY | O_TRUNC | O_CLOEXEC);
+	if (fd < 0) {
+		if (outNativeError != NULL) *outNativeError = errno;
+		return NO;
+	}
+	const uint8_t *cursor = (const uint8_t *)bytes.bytes;
+	size_t remaining = bytes.length;
+	BOOL ok = YES;
+	while (remaining > 0) {
+		ssize_t written = write(fd, cursor, remaining);
+		if (written < 0) {
+			if (errno == EINTR) continue;
+			if (outNativeError != NULL) *outNativeError = errno;
+			ok = NO;
+			break;
+		}
+		if (written == 0) {
+			if (outNativeError != NULL) *outNativeError = EIO;
+			ok = NO;
+			break;
+		}
+		cursor += (size_t)written;
+		remaining -= (size_t)written;
+	}
+	if (close(fd) != 0) {
+		if (outNativeError != NULL) *outNativeError = errno;
+		ok = NO;
+	}
+	return ok;
+#endif
+}
+
+static BOOL MADVRWriteBytesInPlace(NSURL *url, NSData *bytes) {
+	return MADVRWriteBytesInPlaceCapturingDenial(url, bytes, NULL);
+}
+
+static NSArray<NSURL *> *MADVRSnapshotDirectories(void) {
+	NSMutableArray *result = [NSMutableArray array];
+	NSString *temporary = NSTemporaryDirectory();
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:temporary error:NULL];
+	for (NSString *name in names) {
+		if ([name hasPrefix:@"mad-verified-"]) {
+			[result addObject:[NSURL fileURLWithPath:[temporary stringByAppendingPathComponent:name] isDirectory:YES]];
+		}
+	}
+	return result;
+}
+
+static NSURL *MADVRFirstMaddbInDirectory(NSURL *directory) {
+	if (directory == nil) return nil;
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:directory.path error:NULL];
+	for (NSString *name in names) {
+		if ([name hasSuffix:@".maddb"]) return [directory URLByAppendingPathComponent:name];
+	}
+	return nil;
+}
+
+static NSURL *MADVRFirstSnapshotDirectoryExcluding(NSArray<NSURL *> *before) {
+	NSSet *known = [NSSet setWithArray:before];
+	for (NSURL *url in MADVRSnapshotDirectories()) {
+		if (![known containsObject:url]) return url;
+	}
+	return nil;
+}
+
+static BOOL MADVRReadMapPlistRowCounter(NSURL *mapURL, NSUInteger *outRowCounter) {
+	if (outRowCounter != NULL) *outRowCounter = 0;
+	NSData *data = MADVRReadFile(mapURL);
+	if (data == nil) return NO;
+	NSPropertyListFormat format = 0;
+	id plist = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:&format error:NULL];
+	if (![plist isKindOfClass:[NSDictionary class]]) return NO;
+	id value = ((NSDictionary *)plist)[@"rowCounter"];
+	if (![value isKindOfClass:[NSNumber class]]) return NO;
+	if (outRowCounter != NULL) *outRowCounter = [value unsignedIntegerValue];
 	return YES;
 }
 
@@ -900,68 +1128,90 @@ static void testVerifiedReplacementAfterDigestBeforeFirstOpen(void) {
 	MAD_PASS(aData.length == bData.length, "A and B row databases have identical byte length (%lu/%lu)",
 			 (unsigned long)aData.length, (unsigned long)bData.length);
 	MAD_PASS(![MADVRSHA256OfData(aData) isEqualToString:MADVRSHA256OfData(bData)], "A and B digests differ");
-
-	MAD_PASS(MADVRWritePrivateData(aData, rowURL), "A row file restored for first adapter run");
+	MAD_PASS(MADVRRowFileHasCanonicalAmount(bURL, @"1350", 3), "replacement B proven independently by raw SQLite read");
+	MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1250", 3), "original A proven independently by raw SQLite read");
+	int controlError = 0;
+	MAD_PASS(MADVRReplacementUnlockedControl(directory, aData, &controlError),
+			 "unlocked replacement control succeeds (error=%d)", controlError);
 
 	for (NSUInteger iteration = 0; iteration < 2; iteration++) {
 		MADVerifiedResultAdapter requested = iteration == 0
 			? MADVerifiedResultAdapterAutomatic
 			: MADVerifiedResultAdapterPrivateSnapshot;
-		NSError *openError = nil;
-		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
-																				 evidence:[pub evidenceWithNodeIdentifiers:@[]]
-																				  options:MADVROptions(requested, nil)
-																			 cancellation:nil
-																					error:&openError];
-		MAD_PASS(handle != nil, "replacement handle opens (adapter %ld): %s", (long)requested, [[openError description] UTF8String]);
-		if (handle == nil) break;
-		// Hash of A completed and handle holds verified descriptors; replace path with B
-		// before any SQLite connection is created for this handle.
-		NSData *currentPathData = MADVRReadFile(rowURL);
-		if ([MADVRSHA256OfData(currentPathData) isEqualToString:MADVRSHA256OfData(aData)]) {
-			BOOL moved = MADVRMoveReplace(bURL, rowURL);
-			if (!moved) {
-				// Recreate B source (rename consumed it) and try again if needed.
-				MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), NULL);
-				moved = MADVRMoveReplace(bURL, rowURL);
+		for (NSUInteger mode = 0; mode < 2; mode++) {
+			BOOL replacementEnabled = (mode == 0);
+			MAD_PASS(MADVRWritePrivateData(aData, rowURL), "A row file restored for replacement iteration");
+			MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "B source recreated");
+			__block BOOL hookFired = NO;
+			__block BOOL moved = NO;
+			__block int moveError = 0;
+			__block BOOL attemptRecorded = NO;
+			MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+				if (![stage isEqualToString:@"row_hashed_before_store"] || attemptRecorded) return;
+				attemptRecorded = YES;
+				hookFired = YES;
+				if (replacementEnabled) {
+					moved = MADVRReplaceAttemptCapturingDenial(bURL, rowURL, &moveError);
+				} else {
+					moveError = 0;
+				}
+			});
+			NSError *openError = nil;
+			MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																					 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																					  options:MADVROptions(requested, nil)
+																				 cancellation:nil
+																						error:&openError];
+			MADVerifiedResultSetTestInterlock(nil);
+			MAD_PASS(hookFired, "replacement interlock row_hashed_before_store fired (adapter=%ld mode=%lu)",
+					 (long)requested, (unsigned long)mode);
+			NSData *pathBytes = MADVRReadFile(rowURL);
+			BOOL pathIsA = pathBytes != nil && [MADVRSHA256OfData(pathBytes) isEqualToString:MADVRSHA256OfData(aData)];
+			BOOL pathIsB = pathBytes != nil && [MADVRSHA256OfData(pathBytes) isEqualToString:MADVRSHA256OfData(bData)];
+			if (replacementEnabled) {
+				if (moved) {
+					MAD_PASS(pathIsB && !pathIsA, "replacement moved B over row pathname (adapter=%ld)", (long)requested);
+					MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1350", 3),
+							 "post-swap pathname independently reads B bytes/rows");
+				} else {
+					MAD_PASS(moveError != 0, "OS refused replacement with captured denial (adapter=%ld error=%d)",
+							 (long)requested, moveError);
+					MAD_PASS(pathIsA && !pathIsB, "path remains unchanged A after expected OS denial");
+				}
+			} else {
+				MAD_PASS(!moved && pathIsA && !pathIsB,
+						 "disabled replacement negative control leaves A unchanged (adapter=%ld)", (long)requested);
 			}
-#if defined(_WIN32)
-			if (!moved) {
-				// Windows sharing may deny replacement while a verified handle is open.
-				MAD_PASS(YES, "Windows replacement attempt refused while verified handle is open");
+			MAD_PASS(handle != nil, "replacement handle opens (adapter=%ld mode=%lu): %s",
+					 (long)requested, (unsigned long)mode, [[openError description] UTF8String]);
+			if (handle != nil) {
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&openError];
+				BOOL snapshotAdapter = (requested == MADVerifiedResultAdapterPrivateSnapshot ||
+										handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot);
+				if (snapshotAdapter) {
+					MAD_PASS(table != nil, "snapshot first SQLite open after replacement succeeds (mode=%lu): %s",
+							 (unsigned long)mode, [[openError description] UTF8String]);
+				}
+				if (table == nil) {
+					MAD_PASS(!snapshotAdapter && moved && openError != nil,
+							 "descriptor adapter refuses cleanly only after an actual pathname replacement: %s",
+							 [[openError description] UTF8String]);
+				} else {
+					NSError *readError = nil;
+					NSArray *rows = MADVRReadRows(table, &readError);
+					MAD_PASS(readError == nil && MADVRRowsAreA(rows),
+							 "verified table reads exact A cells/count with no partial B (adapter=%ld mode=%lu): %s",
+							 (long)requested, (unsigned long)mode, [[readError description] UTF8String]);
+					BOOL sawB = NO;
+					for (NSDictionary *row in rows) {
+						if (MADVRAmountEquals(row[@"amount"], @"1350")) sawB = YES;
+					}
+					MAD_PASS(!sawB, "no B row escapes through the verified handle");
+					[table closeConnections];
+				}
+				MAD_PASS([handle closeWithError:NULL], "replacement handle closes cleanly");
 			}
-#endif
-			NSData *pathAfter = MADVRReadFile(rowURL);
-			BOOL pathIsB = [MADVRSHA256OfData(pathAfter) isEqualToString:MADVRSHA256OfData(bData)];
-			// Either the pathname was replaced with B, or the OS refused replacement.
-			MAD_PASS(pathIsB || [MADVRSHA256OfData(pathAfter) isEqualToString:MADVRSHA256OfData(aData)],
-					 "pathname is either B or unchanged A after replacement attempt");
 		}
-		NSData *pathBytes = MADVRReadFile(rowURL);
-		BOOL pathIsB = [MADVRSHA256OfData(pathBytes) isEqualToString:MADVRSHA256OfData(bData)];
-		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&openError];
-		if (requested == MADVerifiedResultAdapterPrivateSnapshot || handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot) {
-			MAD_PASS(table != nil, "snapshot adapter first SQLite open after replacement succeeds: %s", [[openError description] UTF8String]);
-		}
-		if (table == nil) {
-			// Controlled refusal is acceptable for a descriptor-bound adapter when
-			// the platform SQLite cannot reopen the unlinked verified descriptor path.
-			MAD_PASS(openError != nil, "descriptor adapter refuses cleanly after pathname replacement");
-		} else {
-			NSArray *rows = MADVRReadRows(table, &openError);
-			MAD_PASS(MADVRRowsAreA(rows), "new connection/enumerator reads verified A (pathIsB=%d): %s",
-					 (int)pathIsB, [[openError description] UTF8String]);
-			BOOL sawB = NO;
-			for (NSDictionary *row in rows) {
-				if (MADVRAmountEquals(row[@"amount"], @"1350")) sawB = YES;
-			}
-			MAD_PASS(!sawB, "no B row escapes through the verified handle");
-			[table closeConnections];
-		}
-		[handle closeWithError:NULL];
-		// Restore A for the second adapter iteration.
-		MAD_PASS(MADVRWritePrivateData(aData, rowURL), "A restored between adapter iterations");
-		MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), NULL);
 	}
 	// Descriptor adapter is explicitly selectable on POSIX and unavailable on Windows.
 #if defined(_WIN32)
@@ -974,6 +1224,8 @@ static void testVerifiedReplacementAfterDigestBeforeFirstOpen(void) {
 	MAD_PASS(refused == nil && winError.code == MADVerifiedResultErrorAdapterUnavailable,
 			 "Windows descriptor adapter refused as unavailable");
 #else
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL), "A restored for explicit descriptor availability check");
+	error = nil;
 	MADVerifiedResult *descriptorHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
 																					   evidence:[pub evidenceWithNodeIdentifiers:@[]]
 																						options:MADVROptions(MADVerifiedResultAdapterDescriptorPath, nil)
@@ -994,46 +1246,89 @@ static void testVerifiedReplacementBetweenOpenAndEnumeratorAndMapParse(void) {
 	NSError *error = nil;
 	MAD_PASS([pub writeAllToDirectory:directory error:&error], "between-open publication written: %s", [[error description] UTF8String]);
 	NSURL *rowURL = [directory URLByAppendingPathComponent:pub.root[@"rowFile"]];
-	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
-																			 evidence:[pub evidenceWithNodeIdentifiers:@[]]
-																			  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
-																		 cancellation:nil
-																				error:&error];
-	MAD_PASS(handle != nil, "between-open handle opens: %s", [[error description] UTF8String]);
-	if (handle != nil) {
-		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
-		MAD_PASS(table != nil, "between-open table opens: %s", [[error description] UTF8String]);
-		// Replace pathname after the table's SQLite connection exists but before a new enumerator.
-		NSURL *bURL = [directory URLByAppendingPathComponent:@"replacement-enum-b.maddb"];
-		MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "between-open B created");
-		BOOL moved = MADVRMoveReplace(bURL, rowURL);
-		if (!moved) {
-			// Windows may deny while the verified descriptor is open; either way the
-			// enumerator must read A or refuse.
-			MAD_PASS(YES, "between-open replacement refused by platform");
-		}
-		if (table != nil) {
-			MADDataTableObjectEnumerator *enumerator = [table objectEnumeratorFromRow:0 limit:NSNotFound error:&error];
+	NSURL *bURL = [directory URLByAppendingPathComponent:@"replacement-enum-b.maddb"];
+	NSData *aData = MADVRReadFile(rowURL);
+	MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "between-open B created");
+	NSData *bData = MADVRReadFile(bURL);
+	int controlError = 0;
+	MAD_PASS(MADVRReplacementUnlockedControl(directory, aData, &controlError),
+			 "unlocked replacement control succeeds for between-open case (error=%d)", controlError);
+
+	for (NSUInteger mode = 0; mode < 2; mode++) {
+		BOOL replacementEnabled = (mode == 0);
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL), "A row file restored for between-open iteration");
+		MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "between-open B source recreated");
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																				  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																			 cancellation:nil
+																					error:&error];
+		MAD_PASS(handle != nil, "between-open handle opens: %s", [[error description] UTF8String]);
+		if (handle != nil) {
+			MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+			MAD_PASS(table != nil, "between-open table opens: %s", [[error description] UTF8String]);
+			__block BOOL hookFired = NO;
+			__block BOOL moved = NO;
+			__block int moveError = 0;
+			__block BOOL attemptRecorded = NO;
+			MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+				if (![stage isEqualToString:@"verified_open_after_admission"] || attemptRecorded) return;
+				attemptRecorded = YES;
+				hookFired = YES;
+				if (replacementEnabled) {
+					moved = MADVRReplaceAttemptCapturingDenial(bURL, rowURL, &moveError);
+				} else {
+					moveError = 0;
+				}
+			});
+			NSError *enumError = nil;
+			MADDataTableObjectEnumerator *enumerator = [table objectEnumeratorFromRow:0 limit:NSNotFound error:&enumError];
+			MADVerifiedRowAccessSetTestInterlock(nil);
+			MAD_PASS(hookFired, "between-open enumerator interlock verified_open_after_admission fired (mode=%lu)",
+					 (unsigned long)mode);
+			NSData *pathBytes = MADVRReadFile(rowURL);
+			BOOL pathIsA = pathBytes != nil && [MADVRSHA256OfData(pathBytes) isEqualToString:MADVRSHA256OfData(aData)];
+			BOOL pathIsB = pathBytes != nil && [MADVRSHA256OfData(pathBytes) isEqualToString:MADVRSHA256OfData(bData)];
+			if (replacementEnabled) {
+				if (moved) {
+					MAD_PASS(pathIsB && !pathIsA, "between-open replacement swapped B over row pathname");
+					MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1350", 3),
+							 "between-open replacement independently reads B by raw SQLite");
+				} else {
+					MAD_PASS(moveError != 0, "between-open OS refused replacement with captured denial (error=%d)", moveError);
+					MAD_PASS(pathIsA && !pathIsB, "between-open path remains unchanged A after expected denial");
+				}
+			} else {
+				MAD_PASS(!moved && pathIsA && !pathIsB,
+						 "between-open disabled replacement negative control leaves A unchanged");
+			}
 			if (enumerator == nil) {
-				MAD_PASS(error != nil, "new enumerator refuses cleanly after replacement");
+				MAD_PASS(moved && handle.adapterUsed == MADVerifiedResultAdapterDescriptorPath && enumError != nil,
+						 "enumerator refusal allowed only for descriptor adapter after actual replacement: %s",
+						 [[enumError description] UTF8String]);
 			} else {
 				NSArray *rows = [enumerator allObjects];
-				if (enumerator.error == nil) {
-					MAD_PASS(MADVRRowsAreA(rows), "enumerator created after replacement reads A: %s", [[error description] UTF8String]);
+				if (enumerator.error != nil) {
+					MAD_PASS(moved && handle.adapterUsed == MADVerifiedResultAdapterDescriptorPath && rows.count == 0,
+							 "descriptor enumerator controlled refusal after actual replacement: %s",
+							 [[enumerator.error description] UTF8String]);
 				} else {
-					MAD_PASS([MADVRFailureCategory(enumerator.error) isEqualToString:@"content_digest_mismatch"],
-							 "enumerator created after replacement refuses cleanly");
+					MAD_PASS(MADVRRowsAreA(rows),
+							 "between-open enumerator reads exact A cells/count with no partial B (mode=%lu): %s",
+							 (unsigned long)mode, [[enumError description] UTF8String]);
 				}
 				[enumerator close];
 			}
 			NSError *cellError = nil;
-			MAD_PASS([table dataForRow:1 column:@"amount" error:&cellError] != nil,
-					 "existing connection still reads verified A: %s", [[cellError description] UTF8String]);
+			NSDictionary *cell = [table dataForRow:1 column:@"amount" error:&cellError];
+			MAD_PASS(cell != nil && MADVRAmountEquals(cell[@"amount"], @"1250"),
+					 "existing connection still reads exact verified A cell (%s): %s", MADVRUTF8(cell),
+					 [[cellError description] UTF8String]);
 			[table closeConnections];
+			MAD_PASS([handle closeWithError:NULL], "between-open handle closes cleanly");
 		}
-		[handle closeWithError:NULL];
 	}
-	// Rebuild clean fixture for the map hashing/parsing replacement case.
+	// Map hashing/parsing replacement case, with swap/denial/disabled controls.
 	MADVRPublication *pub2 = MADVRStandardPublication(@"a3a3a3a3-a3a3-4a3a-8a3a-a3a3a3a3a3a3",
 													 @"33333333-3333-4333-8333-333333333333", MADVRStandardRowsA());
 	MADVRRemoveDirectory(directory);
@@ -1043,47 +1338,72 @@ static void testVerifiedReplacementBetweenOpenAndEnumeratorAndMapParse(void) {
 	NSURL *mapURL = [directory URLByAppendingPathComponent:pub2.root[@"columnMapFile"]];
 	NSData *originalMap = MADVRReadFile(mapURL);
 	NSURL *replacementMapURL = [directory URLByAppendingPathComponent:@"replacement-map.mdcache"];
-	// Build a same-size-ish alternative binary plist map (different rowCounter and marker).
 	MADVRPublication *otherPub = MADVRStandardPublication(@"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
 														  pub2.root[@"generation"], MADVRStandardRowsA());
 	NSMutableDictionary *altPlist = [otherPub mapPlistForEntry:pub2.root];
 	altPlist[@"rowCounter"] = @99;
 	NSData *altMap = [NSPropertyListSerialization dataWithPropertyList:altPlist format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-	MAD_PASS(MADVRWritePrivateData(altMap, replacementMapURL), "alternative map written");
-	__block BOOL replacedAtHook = NO;
-	__block BOOL hookSeen = NO;
-	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
-		if ([stage isEqualToString:@"map_hashed_before_parse"] && !hookSeen) {
+	MAD_PASS(altMap.length > 0, "alternative map constructed");
+	int mapControlError = 0;
+	MAD_PASS(MADVRReplacementUnlockedControl(directory, originalMap, &mapControlError),
+			 "unlocked map replacement control succeeds (error=%d)", mapControlError);
+	for (NSUInteger mode = 0; mode < 2; mode++) {
+		BOOL replacementEnabled = (mode == 0);
+		MAD_PASS(MADVRWritePrivateData(originalMap, mapURL), "original map restored for map-parse iteration");
+		MAD_PASS(MADVRWritePrivateData(altMap, replacementMapURL), "alternative map source restored");
+		__block BOOL hookSeen = NO;
+		__block BOOL replacedAtHook = NO;
+		__block int mapMoveError = 0;
+		MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+			if (![stage isEqualToString:@"map_hashed_before_parse"] || hookSeen) return;
 			hookSeen = YES;
-			if (MADVRMoveReplace(replacementMapURL, mapURL)) replacedAtHook = YES;
+			if (replacementEnabled) {
+				replacedAtHook = MADVRReplaceAttemptCapturingDenial(replacementMapURL, mapURL, &mapMoveError);
+			} else {
+				mapMoveError = 0;
+			}
+		});
+		NSError *mapOpenError = nil;
+		MADVerifiedResult *mapHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																					evidence:[pub2 evidenceWithNodeIdentifiers:@[]]
+																					 options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																				cancellation:nil
+																					   error:&mapOpenError];
+		MADVerifiedResultSetTestInterlock(nil);
+		MAD_PASS(hookSeen, "map hash/parse interlock stage observed (mode=%lu)", (unsigned long)mode);
+		NSData *mapOnDisk = MADVRReadFile(mapURL);
+		BOOL diskIsAlt = mapOnDisk != nil && [MADVRSHA256OfData(mapOnDisk) isEqualToString:MADVRSHA256OfData(altMap)];
+		BOOL diskIsOriginal = mapOnDisk != nil && [MADVRSHA256OfData(mapOnDisk) isEqualToString:MADVRSHA256OfData(originalMap)];
+		if (replacementEnabled) {
+			if (replacedAtHook) {
+				MAD_PASS(diskIsAlt && !diskIsOriginal, "map pathname replaced after hashing");
+				NSUInteger rawCounter = 0;
+				MAD_PASS(MADVRReadMapPlistRowCounter(mapURL, &rawCounter) && rawCounter == 99,
+						 "replacement map independently read as alt rowCounter 99");
+			} else {
+				MAD_PASS(mapMoveError != 0, "map replacement OS-denied with captured error=%d", mapMoveError);
+				MAD_PASS(diskIsOriginal && !diskIsAlt, "map pathname remains original after expected OS denial");
+			}
+		} else {
+			MAD_PASS(!replacedAtHook && diskIsOriginal && !diskIsAlt,
+					 "disabled map replacement negative control leaves original map");
 		}
-	});
-	MADVerifiedResult *mapHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
-																				evidence:[pub2 evidenceWithNodeIdentifiers:@[]]
-																				 options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
-																			cancellation:nil
-																				   error:&error];
-	MADVerifiedResultSetTestInterlock(nil);
-	MAD_PASS(hookSeen, "map hash/parse interlock stage observed");
-	MAD_PASS(mapHandle != nil, "handle verifies map from verified buffer despite pathname replacement: %s", [[error description] UTF8String]);
-	NSData *mapOnDisk = MADVRReadFile(mapURL);
-	if (replacedAtHook) {
-		MAD_PASS(![MADVRSHA256OfData(mapOnDisk) isEqualToString:MADVRSHA256OfData(originalMap)],
-				 "map pathname was replaced after hashing");
-	} else {
-		MAD_PASS([MADVRSHA256OfData(mapOnDisk) isEqualToString:MADVRSHA256OfData(originalMap)],
-				 "map replacement unavailable; path remains original");
-	}
-	if (mapHandle != nil) {
-		// Parsed map/columns come from the verified buffer (rowCounter 3, not 99).
-		MADDataTableFast *table = [mapHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
-		MAD_PASS(table != nil, "verified buffer map backs table after replacement: %s", [[error description] UTF8String]);
-		if (table != nil) {
-			MAD_PASS_EQUAL(@(table.numberOfRows), @3, "table parsed original verified map, not replaced map");
-			MAD_PASS(MADVRRowsAreA(MADVRReadRows(table, &error)), "rows remain verified A");
-			[table closeConnections];
+		MAD_PASS(mapHandle != nil, "handle verifies/parses verified map buffer (mode=%lu): %s",
+				 (unsigned long)mode, [[mapOpenError description] UTF8String]);
+		if (mapHandle != nil) {
+			MADDataTableFast *table = [mapHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&mapOpenError];
+			MAD_PASS(table != nil, "verified buffer map backs table (mode=%lu): %s",
+					 (unsigned long)mode, [[mapOpenError description] UTF8String]);
+			if (table != nil) {
+				MAD_PASS_EQUAL(@(table.numberOfRows), @3, "table parsed original verified map, not replaced map");
+				NSError *rowsError = nil;
+				NSArray *rows = MADVRReadRows(table, &rowsError);
+				MAD_PASS(rowsError == nil && MADVRRowsAreA(rows), "rows remain exact verified A: %s",
+						 [[rowsError description] UTF8String]);
+				[table closeConnections];
+			}
+			MAD_PASS([mapHandle closeWithError:NULL], "map-parse handle closes cleanly");
 		}
-		[mapHandle closeWithError:NULL];
 	}
 	MADVRRemoveDirectory(directory);
 }
@@ -1149,12 +1469,25 @@ static void testVerifiedInPlaceMutationAndFreshBoundary(void) {
 			NSString *snapshotFile = nil;
 			for (NSString *name in names) if ([name hasSuffix:@".maddb"]) snapshotFile = name;
 			MAD_PASS(snapshotFile != nil, "snapshot row file located");
+			BOOL mutated = NO;
+			int denyError = 0;
 			if (snapshotFile != nil) {
 				NSURL *snapshotURL = [snapshotHandle.snapshotDirectoryURL URLByAppendingPathComponent:snapshotFile];
-				MAD_PASS(MADVRMutateRowAmount(snapshotURL, @"1350.00"), "snapshot row file mutated in place");
+				NSMutableData *bytes = [MADVRReadFile(snapshotURL) mutableCopy];
+				if (bytes.length > 1) ((uint8_t *)bytes.mutableBytes)[bytes.length - 2] ^= 0x01;
+				mutated = MADVRWriteBytesInPlaceCapturingDenial(snapshotURL, bytes, &denyError);
 			}
-			id row = [enumerator nextObject];
-			MAD_PASS(row == nil && enumerator.error != nil, "snapshot mutation refused at next read boundary: %s", [[enumerator.error description] UTF8String]);
+			if (mutated) {
+				id row = [enumerator nextObject];
+				MAD_PASS(row == nil && enumerator.error != nil &&
+						 [MADVRFailureCategory(enumerator.error) isEqualToString:@"content_digest_mismatch"],
+						 "snapshot mutation refused at next read boundary: %s", [[enumerator.error description] UTF8String]);
+			} else {
+				MAD_PASS(denyError != 0, "snapshot mutation OS-denied by share protection (error=%d)", denyError);
+				NSArray *rows = [enumerator allObjects];
+				MAD_PASS(enumerator.error == nil && MADVRRowsAreA(rows),
+						 "share-protected snapshot still reads exact A: %s", [[enumerator.error description] UTF8String]);
+			}
 			[enumerator close];
 			[table closeConnections];
 		}
@@ -1178,19 +1511,32 @@ static void testVerifiedInPlaceMutationAndFreshBoundary(void) {
 			NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:freshHandle.snapshotDirectoryURL.path error:NULL];
 			NSString *snapshotFile = nil;
 			for (NSString *name in names) if ([name hasSuffix:@".maddb"]) snapshotFile = name;
+			BOOL mutated = NO;
+			int denyError = 0;
 			if (snapshotFile != nil) {
 				NSURL *snapshotURL = [freshHandle.snapshotDirectoryURL URLByAppendingPathComponent:snapshotFile];
-				MAD_PASS(MADVRMutateRowAmount(snapshotURL, @"1350.00"), "fresh snapshot mutated");
+				NSMutableData *bytes = [MADVRReadFile(snapshotURL) mutableCopy];
+				if (bytes.length > 1) ((uint8_t *)bytes.mutableBytes)[bytes.length - 2] ^= 0x01;
+				mutated = MADVRWriteBytesInPlaceCapturingDenial(snapshotURL, bytes, &denyError);
 			}
-			// Fresh operation boundary re-hashes and refuses even though the epoch existed.
-			NSError *freshError = nil;
-			MAD_PASS(![freshHandle verifyFreshForQueryIdentifiers:@[@"0"] error:&freshError] && freshError != nil,
-					 "fresh verification refuses mutated bytes: %s", [[freshError description] UTF8String]);
-			MAD_PASS([MADVRFailureCategory(freshError) isEqualToString:@"content_digest_mismatch"],
-					 "fresh verification failure category");
-			NSError *tableError = nil;
-			MADDataTableFast *freshTable = [freshHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&tableError];
-			MAD_PASS(freshTable == nil, "mutated entry cannot produce a new verified table");
+			if (mutated) {
+				// Fresh operation boundary re-hashes and refuses even though the epoch existed.
+				NSError *freshError = nil;
+				MAD_PASS(![freshHandle verifyFreshForQueryIdentifiers:@[@"0"] error:&freshError] && freshError != nil,
+						 "fresh verification refuses mutated bytes: %s", [[freshError description] UTF8String]);
+				MAD_PASS([MADVRFailureCategory(freshError) isEqualToString:@"content_digest_mismatch"],
+						 "fresh verification failure category");
+				NSError *tableError = nil;
+				MADDataTableFast *freshTable = [freshHandle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&tableError];
+				MAD_PASS(freshTable == nil, "mutated entry cannot produce a new verified table");
+			} else {
+				MAD_PASS(denyError != 0, "fresh snapshot mutation OS-denied by share protection (error=%d)", denyError);
+				NSError *freshError = nil;
+				MAD_PASS([freshHandle verifyFreshForQueryIdentifiers:@[@"0"] error:&freshError],
+						 "unchanged share-protected snapshot verifies freshly: %s", [[freshError description] UTF8String]);
+				MAD_PASS(MADVRRowsAreA(MADVRReadRows(table, &freshError)),
+						 "share-protected snapshot still reads exact A after fresh verification");
+			}
 			[table closeConnections];
 		}
 		[freshHandle closeWithError:NULL];
@@ -1489,6 +1835,98 @@ static void testVerifiedEvidenceClassificationAndWarnings(void) {
 		[warnHandle closeWithError:NULL];
 	}
 
+	// Independent expected evidence: these current facts are supplied as
+	// literals by the caller rather than read from `pub` or the receipt.
+	MADReceiptV3Source *independentSource = [[MADReceiptV3Source alloc]
+		initWithDriver:@"sqlite3"
+		identityScheme:@"MAD-SOURCE-IDENTITY-V1"
+		identityAlgorithm:@"hmac-sha256"
+		identityKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		identityDigest:@"4444444444444444444444444444444444444444444444444444444444444444"];
+	MADVerifiedResultEvidence *independentEvidence = [[MADVerifiedResultEvidence alloc]
+		initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+		executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+		expectedSources:@[independentSource]
+		requiredNodeIdentifiers:@[]
+		parameterDeclared:@NO
+		parameterDeclarationDigest:nil
+		parameterValueFingerprint:nil
+		currentDocumentRevision:@"5555555555555555555555555555555555555555555555555555555555555555"];
+	error = nil;
+	MADVerifiedResult *independentHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																						 evidence:independentEvidence
+																						  options:nil cancellation:nil error:&error];
+	MAD_PASS(independentHandle != nil, "independent literal expected evidence opens: %s", MADVRUTF8(error));
+	if (independentHandle != nil) {
+		MADReceiptV3CheckedFacts facts = independentHandle.checkedFacts;
+		MAD_PASS((facts & MADReceiptV3CheckedFactsMetadataIntegrity) != 0 && (facts & MADReceiptV3CheckedFactsExecutionDefinition) != 0 &&
+				 (facts & MADReceiptV3CheckedFactsParameterBinding) != 0 && (facts & MADReceiptV3CheckedFactsExecutionContextKeyId) != 0 &&
+				 (facts & MADReceiptV3CheckedFactsExecutionContextBinding) != 0 && (facts & MADReceiptV3CheckedFactsSources) != 0 &&
+				 (facts & MADReceiptV3CheckedFactsNodePlan) != 0 && (facts & MADReceiptV3CheckedFactsMapAssociations) != 0 &&
+				 (facts & MADReceiptV3CheckedFactsMapContentIdentity) != 0,
+				 "independent expected evidence checks every supported caller fact (0x%lx)", (unsigned long)facts);
+		MAD_PASS((facts & MADReceiptV3CheckedFactsAuxiliaryStableMap) == 0,
+				 "auxiliary stable-map fact is not fabricated when no observation supplied");
+		MAD_PASS((facts & MADReceiptV3CheckedFactsDocumentRevision) != 0 && independentHandle.warnings.count == 0,
+				 "independent document revision comparison completed without warning");
+		[independentHandle closeWithError:NULL];
+	}
+	// Disagreement control for each caller-supplied independent fact.
+	MADVerifiedResultEvidence *disagreeDefinition = [[MADVerifiedResultEvidence alloc]
+		initWithExecutionDefinitionDigest:MADVRHex64('0', 64)
+		executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+		expectedSources:@[independentSource] requiredNodeIdentifiers:@[] parameterDeclared:@NO
+		parameterDeclarationDigest:nil parameterValueFingerprint:nil
+		currentDocumentRevision:@"5555555555555555555555555555555555555555555555555555555555555555"];
+	error = nil;
+	MAD_PASS([MADVerifiedResult openVerifiedResultInCacheDirectory:directory evidence:disagreeDefinition options:nil cancellation:nil error:&error] == nil &&
+			 error.code == MADVerifiedResultErrorDefinitionIncompatible,
+			 "independent definition disagreement refuses with definition_incompatible");
+	MADReceiptV3Source *disagreeSource = [[MADReceiptV3Source alloc]
+		initWithDriver:@"postgres"
+		identityScheme:@"MAD-SOURCE-IDENTITY-V1" identityAlgorithm:@"hmac-sha256"
+		identityKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		identityDigest:@"4444444444444444444444444444444444444444444444444444444444444444"];
+	MADVerifiedResultEvidence *disagreeSourceEvidence = [[MADVerifiedResultEvidence alloc]
+		initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+		executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+		expectedSources:@[disagreeSource] requiredNodeIdentifiers:@[] parameterDeclared:@NO
+		parameterDeclarationDigest:nil parameterValueFingerprint:nil
+		currentDocumentRevision:nil];
+	error = nil;
+	MAD_PASS([MADVerifiedResult openVerifiedResultInCacheDirectory:directory evidence:disagreeSourceEvidence options:nil cancellation:nil error:&error] == nil &&
+			 [MADVRFailureCategory(error) isEqualToString:@"inconsistent_metadata"],
+			 "independent source driver disagreement refuses as inconsistent_metadata");
+	MADVerifiedResultEvidence *disagreeNodes = [[MADVerifiedResultEvidence alloc]
+		initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+		executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+		expectedSources:@[independentSource] requiredNodeIdentifiers:@[@"99"] parameterDeclared:@NO
+		parameterDeclarationDigest:nil parameterValueFingerprint:nil currentDocumentRevision:nil];
+	error = nil;
+	MAD_PASS([MADVerifiedResult openVerifiedResultInCacheDirectory:directory evidence:disagreeNodes options:nil cancellation:nil error:&error] == nil &&
+			 [MADVRFailureCategory(error) isEqualToString:@"incomplete_publication"],
+			 "independent node-plan disagreement refuses as incomplete_publication");
+	MADVerifiedResultEvidence *incompleteParameterEvidence = [[MADVerifiedResultEvidence alloc]
+		initWithExecutionDefinitionDigest:@"1111111111111111111111111111111111111111111111111111111111111111"
+		executionContextKeyId:@"2222222222222222222222222222222222222222222222222222222222222222"
+		executionContextBinding:@"3333333333333333333333333333333333333333333333333333333333333333"
+		expectedSources:@[independentSource] requiredNodeIdentifiers:@[] parameterDeclared:@YES
+		parameterDeclarationDigest:nil parameterValueFingerprint:nil currentDocumentRevision:nil];
+	error = nil;
+	MAD_PASS([MADVerifiedResult openVerifiedResultInCacheDirectory:directory evidence:incompleteParameterEvidence options:nil cancellation:nil error:&error] == nil &&
+			 error.code == MADVerifiedResultErrorVerificationEvidenceUnavailable,
+			 "missing parameter evidence refuses rather than fabricating absence");
+	// Disclosure of deferred facts (not verified by this internal D2B surface):
+	// opaque expected source identity/credentials, live provider/schema data,
+	// execution-context authorization/trust, parameter value semantics beyond
+	// the supplied fingerprint, auxiliary stable-map marker observation, and
+	// exact document revision identity (revision comparison is presentation-only
+	// warning, not equality proof). No consumer/UI/CLI scope is added here.
+
 	// Expected publication and generation selection never substitute.
 	MADVerifiedResultOptions *expectedPubOptions = MADVROptions(MADVerifiedResultAdapterAutomatic, nil);
 	expectedPubOptions.expectedPublicationId = @"ffffffff-ffff-4fff-8fff-ffffffffffff";
@@ -1704,30 +2142,35 @@ static void testVerifiedConcurrencyPinsPruneAndUnverified(void) {
 	MAD_PASS(handleA.hasActivePins, "handle A pins publication A");
 	MAD_PASS(MADVRDirectoryContainsPrefix(directory, @".mad-serve-pin-"), "durable pin marker present on disk");
 
-	// Multiple concurrent readers over one handle all read A.
+	// Multiple concurrent readers over one handle all read A.  Repeat rounds
+	// to exercise descriptor reuse and concurrent /dev/fd access (macOS stat on
+	// a shared /dev/fd node raced intermittently; each connection now reserves
+	// its own duplicated descriptor).
 	MADDataTableFast *table0 = [handleA newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
 	MAD_PASS(table0 != nil, "concurrent table 0 opens");
-	dispatch_group_t group = dispatch_group_create();
 	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
 	__block int concurrentFailures = 0;
-	__block int concurrentReaders = 4;
-	for (int i = 0; i < concurrentReaders; i++) {
-		dispatch_group_async(group, queue, ^{
-			@autoreleasepool {
-				NSError *readError = nil;
-				MADDataTableFast *localTable = [handleA newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&readError];
-				if (localTable == nil) {
-					__sync_fetch_and_add(&concurrentFailures, 1);
-					return;
+	const int concurrentReaders = 4;
+	for (int round = 0; round < 24; round++) {
+		dispatch_group_t group = dispatch_group_create();
+		for (int i = 0; i < concurrentReaders; i++) {
+			dispatch_group_async(group, queue, ^{
+				@autoreleasepool {
+					NSError *readError = nil;
+					MADDataTableFast *localTable = [handleA newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&readError];
+					if (localTable == nil) {
+						__sync_fetch_and_add(&concurrentFailures, 1);
+						return;
+					}
+					NSArray *rows = MADVRReadRows(localTable, &readError);
+					if (!MADVRRowsAreA(rows)) __sync_fetch_and_add(&concurrentFailures, 1);
+					[localTable closeConnections];
 				}
-				NSArray *rows = MADVRReadRows(localTable, &readError);
-				if (!MADVRRowsAreA(rows)) __sync_fetch_and_add(&concurrentFailures, 1);
-				[localTable closeConnections];
-			}
-		});
+			});
+		}
+		dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
 	}
-	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
-	MAD_PASS(concurrentFailures == 0, "four concurrent readers verified and read A");
+	MAD_PASS(concurrentFailures == 0, "four concurrent readers verified and read A across 24 rounds");
 	[table0 closeConnections];
 
 	// Competing publication B with a new publicationId and generations.
@@ -1978,65 +2421,1590 @@ static void testVerifiedActiveDatabaseCoordinationAndLockPreservation(void) {
 	}
 
 #if !defined(_WIN32)
-	// Competing-process lock regression: a live write transaction must keep its
-	// POSIX lock while a verified open is refused, so the competitor stays blocked.
-	NSString *statusPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
-		[NSString stringWithFormat:@"mad-vr-lock-%@", NSUUID.UUID.UUIDString]];
-	[[NSFileManager defaultManager] removeItemAtPath:statusPath error:NULL];
-	MADDatabaseConnectionSqlite3 *writerConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:rowURL];
-	MADDatabaseSqlite3 *writer = [[MADDatabaseSqlite3 alloc] init];
-	writer.databaseConnection = writerConnection;
-	error = nil;
-	if ([writer openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&error]) {
-		sqlite3 *writeHandle = (sqlite3 *)writer.databaseHandle;
-		sqlite3_exec(writeHandle, "BEGIN IMMEDIATE; UPDATE t4242 SET c2 = 'alpha' WHERE c1 = 1;", NULL, NULL, NULL);
-		int startPipe[2] = {-1, -1};
-		BOOL havePipe = pipe(startPipe) == 0;
-		pid_t child = havePipe ? fork() : -1;
-		if (child == 0) {
-			close(startPipe[1]);
-			char go = 0;
-			if (read(startPipe[0], &go, 1) != 1) _exit(2);
-			close(startPipe[0]);
-			sqlite3 *probe = NULL;
-			int rcOpen = sqlite3_open_v2(rowURL.path.UTF8String, &probe, SQLITE_OPEN_READWRITE, NULL);
-			int rcLock = -1;
-			if (rcOpen == SQLITE_OK && probe != NULL) {
+	// Competing-process lock regression: a live write transaction with a live
+	// parent statement must keep its POSIX lock through a refused verified
+	// acquisition.  Fork occurs before the parent opens its writer connection so
+	// the child does not inherit an open SQLite descriptor; explicit pipes
+	// synchronize confirmation of the parent transaction/statement, the refused
+	// verified acquisition, the conflicting child write attempt (SQLITE_BUSY),
+	// parent release, and the child's successful post-release acquisition.
+	{
+		int parentToChild[2] = {-1, -1};
+		int childToParent[2] = {-1, -1};
+		BOOL havePipes = pipe(parentToChild) == 0 && pipe(childToParent) == 0;
+		if (!havePipes) {
+			MAD_PASS(NO, "lock probe pipe setup failed (errno=%d)", errno);
+		} else {
+			pid_t child = fork();
+			if (child < 0) {
+				MAD_PASS(NO, "lock probe fork failed (errno=%d)", errno);
+			} else if (child == 0) {
+				close(parentToChild[1]);
+				close(childToParent[0]);
+				uint32_t sqlLength = 0;
+				char sqlBytes[1024];
+				BOOL setupOK = MADVRReadAllFD(parentToChild[0], &sqlLength, sizeof(sqlLength)) &&
+					sqlLength > 0 && sqlLength < sizeof(sqlBytes) &&
+					MADVRReadAllFD(parentToChild[0], sqlBytes, sqlLength);
+				if (!setupOK) _exit(20);
+				sqlBytes[sqlLength] = '\0';
+				sqlite3 *probe = NULL;
+				int openRC = sqlite3_open_v2(rowURL.path.UTF8String, &probe, SQLITE_OPEN_READWRITE, NULL);
+				int32_t readyCode = (openRC == SQLITE_OK && probe != NULL) ? 0 : (int32_t)openRC;
+				if (!MADVRWriteAllFD(childToParent[1], &readyCode, sizeof(readyCode))) _exit(21);
+				if (readyCode != 0) _exit(10);
 				sqlite3_busy_timeout(probe, 0);
-				rcLock = sqlite3_exec(probe, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+				char phase = 0;
+				int32_t attemptRC = -1;
+				int32_t retryRC = -1;
+				if (!MADVRReadAllFD(parentToChild[0], &phase, 1) || phase != 'A') _exit(22);
+				char *attemptErr = NULL;
+				attemptRC = sqlite3_exec(probe, sqlBytes, NULL, NULL, &attemptErr);
+				if (attemptErr != NULL) sqlite3_free(attemptErr);
+				if (!MADVRWriteAllFD(childToParent[1], &attemptRC, sizeof(attemptRC))) _exit(23);
+				if (!MADVRReadAllFD(parentToChild[0], &phase, 1) || phase != 'D') _exit(24);
+				char *retryErr = NULL;
+				retryRC = sqlite3_exec(probe, sqlBytes, NULL, NULL, &retryErr);
+				if (retryErr != NULL) sqlite3_free(retryErr);
+				if (!MADVRWriteAllFD(childToParent[1], &retryRC, sizeof(retryRC))) _exit(25);
 				sqlite3_exec(probe, "ROLLBACK;", NULL, NULL, NULL);
 				sqlite3_close(probe);
+				close(parentToChild[0]);
+				close(childToParent[1]);
+				_exit(attemptRC == SQLITE_BUSY && retryRC == SQLITE_OK ? 0 : 1);
+			} else {
+				close(parentToChild[0]);
+				close(childToParent[1]);
+				NSString *amountKey = MADVRPhysicalColumnKey(@"amount");
+				NSString *idKey = MADVRPhysicalColumnKey(@"id");
+				NSString *updateSQL = [NSString stringWithFormat:
+					@"UPDATE t4242 SET \"%@\" = '1250.00' WHERE \"%@\" = 1;", amountKey, idKey];
+				NSString *conflictSQL = [NSString stringWithFormat:@"BEGIN IMMEDIATE; %@", updateSQL];
+				uint32_t sqlLength = (uint32_t)strlen(conflictSQL.UTF8String);
+				BOOL wroteSQL = MADVRWriteAllFD(parentToChild[1], &sqlLength, sizeof(sqlLength)) &&
+					sqlLength > 0 && sqlLength < 1024 &&
+					MADVRWriteAllFD(parentToChild[1], conflictSQL.UTF8String, sqlLength);
+				int32_t readyCode = -999;
+				BOOL readReady = wroteSQL && MADVRReadAllFD(childToParent[0], &readyCode, sizeof(readyCode));
+				if (!wroteSQL || !readReady || readyCode != 0) {
+					MAD_PASS(NO, "child lock probe setup failed (sql=%d ready=%d code=%d)",
+							 (int)wroteSQL, (int)readReady, readyCode);
+				} else {
+					MADDatabaseConnectionSqlite3 *writerConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:rowURL];
+					MADDatabaseSqlite3 *writer = [[MADDatabaseSqlite3 alloc] init];
+					writer.databaseConnection = writerConnection;
+					NSError *writerError = nil;
+					BOOL writerOpen = [writer openDatabaseWithFlags:SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX error:&writerError];
+					MAD_PASS(writerOpen, "writer connection opens for lock regression: %s", MADVRUTF8(writerError));
+					sqlite3 *writeHandle = writerOpen ? (sqlite3 *)writer.databaseHandle : NULL;
+					char *beginErr = NULL;
+					int beginRC = writeHandle != NULL ? sqlite3_exec(writeHandle, "BEGIN IMMEDIATE;", NULL, NULL, &beginErr) : -1;
+					if (beginRC != SQLITE_OK) {
+						MAD_PASS(NO, "parent BEGIN IMMEDIATE setup failed (rc=%d detail=%s)", beginRC, beginErr ? beginErr : "none");
+					}
+					if (beginErr != NULL) sqlite3_free(beginErr);
+					MAD_PASS(beginRC == SQLITE_OK && sqlite3_get_autocommit(writeHandle) == 0,
+							 "parent write transaction active before child probe");
+					sqlite3_stmt *parentStatement = NULL;
+					int parentPrepareRC = writeHandle != NULL
+						? sqlite3_prepare_v2(writeHandle, updateSQL.UTF8String, -1, &parentStatement, NULL) : -1;
+					BOOL parentStatementLive = NO;
+					if (parentPrepareRC == SQLITE_OK && parentStatement != NULL) {
+						int stepRC = sqlite3_step(parentStatement);
+						int parentChanges = sqlite3_changes(writeHandle);
+						MAD_PASS(stepRC == SQLITE_DONE,
+								 "parent live UPDATE statement step result=%d (%s)", stepRC, sqlite3_errmsg(writeHandle));
+						MAD_PASS(parentChanges == 1, "parent live UPDATE changed %d row(s)", parentChanges);
+						parentStatementLive = (stepRC == SQLITE_DONE);
+					} else {
+						MAD_PASS(NO, "parent UPDATE statement prepare failed: %s",
+								 writeHandle != NULL ? sqlite3_errmsg(writeHandle) : "no handle");
+					}
+					MAD_PASS(parentStatementLive && sqlite3_get_autocommit(writeHandle) == 0,
+							 "parent transaction and live statement confirmed before refused verified acquisition");
+					NSError *lockRefusal = nil;
+					MADVerifiedResult *lockRefused = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																								 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																								  options:nil cancellation:nil error:&lockRefusal];
+					MAD_PASS(lockRefused == nil && lockRefusal.code == MADVerifiedResultErrorDatabaseInUse,
+							 "verified open refused while active writer holds lock: %s",
+							 [[lockRefusal description] UTF8String]);
+					MAD_PASS(sqlite3_get_autocommit(writeHandle) == 0,
+							 "parent transaction remains active after refused verified acquisition");
+					BOOL signaled = MADVRWriteAllFD(parentToChild[1], "A", 1);
+					int32_t childAttemptRC = -999;
+					BOOL readAttempt = signaled && MADVRReadAllFD(childToParent[0], &childAttemptRC, sizeof(childAttemptRC));
+					MAD_PASS(signaled && readAttempt && childAttemptRC == SQLITE_BUSY,
+							 "child conflicting write observed SQLITE_BUSY while lock held (signaled=%d read=%d rc=%d)",
+							 (int)signaled, (int)readAttempt, childAttemptRC);
+					MAD_PASS(sqlite3_get_autocommit(writeHandle) == 0,
+							 "parent transaction still active after child busy result");
+					if (parentStatement != NULL) {
+						sqlite3_reset(parentStatement);
+						sqlite3_clear_bindings(parentStatement);
+						int restepRC = sqlite3_step(parentStatement);
+						MAD_PASS(restepRC == SQLITE_DONE,
+								 "parent live statement remains usable after refusal/busy (rc=%d)", restepRC);
+					}
+					if (parentStatement != NULL) {
+						sqlite3_finalize(parentStatement);
+						parentStatement = NULL;
+					}
+					char *rollbackErr = NULL;
+					int rollbackRC = sqlite3_exec(writeHandle, "ROLLBACK;", NULL, NULL, &rollbackErr);
+					if (rollbackErr != NULL) sqlite3_free(rollbackErr);
+					MAD_PASS(rollbackRC == SQLITE_OK && sqlite3_get_autocommit(writeHandle) == 1,
+							 "parent transaction releases write lock (rollback rc=%d)", rollbackRC);
+					[writer closeDatabaseConnectionIfOpen];
+					BOOL released = MADVRWriteAllFD(parentToChild[1], "D", 1);
+					int32_t childRetryRC = -999;
+					BOOL readRetry = released && MADVRReadAllFD(childToParent[0], &childRetryRC, sizeof(childRetryRC));
+					MAD_PASS(released && readRetry && childRetryRC == SQLITE_OK,
+							 "child conflicting write succeeded after parent release (signaled=%d read=%d rc=%d)",
+							 (int)released, (int)readRetry, childRetryRC);
+					int status = 0;
+					pid_t waited = -1;
+					do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+					MAD_PASS(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+							 "child lock probe exited cleanly (waited=%d status=%d)", (int)waited, status);
+				}
+				close(parentToChild[1]);
+				close(childToParent[0]);
 			}
-			_exit(rcLock == SQLITE_BUSY ? 0 : 1);
 		}
-		if (havePipe) close(startPipe[0]);
-		if (child > 0) {
-			char go = 'x';
-			ssize_t wrote = write(startPipe[1], &go, 1);
-			close(startPipe[1]);
-			MAD_PASS(wrote == 1, "competitor started");
-			usleep(30000);
-			// Attempted verified open while the writer connection is active must
-			// refuse cleanly and must not open/close a descriptor that releases the
-			// writer's POSIX lock.
-			NSError *lockRefusal = nil;
-			MADVerifiedResult *lockRefused = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
-																						 evidence:[pub evidenceWithNodeIdentifiers:@[]]
-																						  options:nil cancellation:nil error:&lockRefusal];
-			MAD_PASS(lockRefused == nil && lockRefusal.code == MADVerifiedResultErrorDatabaseInUse,
-					 "verified open refused while active writer holds lock: %s", [[lockRefusal description] UTF8String]);
-			usleep(30000);
-			int status = 0;
-			pid_t waited = waitpid(child, &status, 0);
-			MAD_PASS(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-					 "competing process remained blocked by writer lock");
-		}
-		sqlite3_exec(writeHandle, "ROLLBACK;", NULL, NULL, NULL);
-		[writer closeDatabaseConnectionIfOpen];
-	} else {
-		MAD_PASS(NO, "writer connection opens for lock regression: %s", [[error description] UTF8String]);
 	}
-	[[NSFileManager defaultManager] removeItemAtPath:statusPath error:NULL];
+#endif
+	MADVRRemoveDirectory(directory);
+}
+
+static void testVerifiedAdmissionBindingOwnershipAndRollback(void) {
+	NSURL *directory = MADVRNewNamespace(@"admission-owner");
+	NSURL *otherDirectory = MADVRNewNamespace(@"admission-owner-other");
+	MAD_PASS(directory != nil && otherDirectory != nil, "admission owner namespaces created");
+	if (directory == nil || otherDirectory == nil) return;
+	NSError *error = nil;
+	MADVRPublication *pub = MADVRStandardPublication(@"d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1",
+													@"51515151-5151-4151-8151-515151515151", MADVRStandardRowsA());
+	MADVRPublication *otherPub = MADVRStandardPublication(@"d2d2d2d2-d2d2-4d2d-8d2d-d2d2d2d2d2d2",
+														 @"52525252-5252-4252-8252-525252525252", MADVRStandardRowsB());
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "admission publication written: %s", [[error description] UTF8String]);
+	MAD_PASS([otherPub writeAllToDirectory:otherDirectory error:&error], "other admission publication written: %s", [[error description] UTF8String]);
+	NSURL *rowURL = [directory URLByAppendingPathComponent:pub.root[@"rowFile"]];
+#if !defined(_WIN32)
+	int baselineDescriptors = MADVROpenDescriptorCount();
+#endif
+	__block NSUInteger admissionHookCount = 0;
+	MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"verified_open_after_admission"]) admissionHookCount += 1;
+	});
+
+	// 1. A copied configuration saved before release is stale after lease release.
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																		 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "saved-copy handle opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MAD_PASS(lease != nil, "saved-copy lease acquired: %s", [[error description] UTF8String]);
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MAD_PASS(connection != nil, "saved-copy connection configuration created: %s", [[error description] UTF8String]);
+		MADDatabaseConnection *savedCopy = connection != nil ? [connection copy] : nil;
+		MAD_PASS(savedCopy != nil, "connection configuration copied");
+		if (lease != nil) [lease releaseLease];
+		MAD_PASS(handle.activeLeaseCount == 0, "released lease leaves no active lease");
+		admissionHookCount = 0;
+		NSError *openOriginalError = nil;
+		NSError *openCopyError = nil;
+		MADDatabaseSqlite3 *openedOriginal = MADVROpenReadOnlyDatabase(connection, &openOriginalError);
+		MADDatabaseSqlite3 *openedCopy = MADVROpenReadOnlyDatabase(savedCopy, &openCopyError);
+		MAD_PASS(openedOriginal == nil && openedCopy == nil,
+				 "saved configurations after lease release both refuse: original=%s copy=%s",
+				 MADVRUTF8(openOriginalError), MADVRUTF8(openCopyError));
+		MAD_PASS(openOriginalError.code == MADDatabaseSqlite3ErrorConnectFailed &&
+				 openCopyError.code == MADDatabaseSqlite3ErrorConnectFailed,
+				 "stale copy refusal is ConnectFailed");
+		MAD_PASS(admissionHookCount == 0, "stale copy fails before verified admission hook");
+		MAD_PASS(handle.pendingConnectionCount == 0 && handle.leasedConnectionCount == 0,
+				 "stale copy leaves balanced connection counts");
+		[openedOriginal closeDatabaseConnectionIfOpen];
+		[openedCopy closeDatabaseConnectionIfOpen];
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "saved-copy handle releases pins");
+	}
+
+	// 2. Cancellation invalidates a saved configuration before SQLite is touched.
+	__block BOOL cancelRequested = NO;
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+													 cancellation:^BOOL{ return cancelRequested; }
+															error:&error];
+	MAD_PASS(handle != nil, "cancel-admission handle opens");
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MAD_PASS(lease != nil && connection != nil, "cancel-admission configuration created: %s", [[error description] UTF8String]);
+		cancelRequested = YES;
+		NSError *cancelError = nil;
+		MAD_PASS(![handle verifyFreshForQueryIdentifiers:@[@"0"] error:&cancelError],
+				 "cancellation request refuses fresh verification");
+		MAD_PASS([MADVRFailureCategory(cancelError) isEqualToString:@"cancelled"], "cancellation category reported");
+		MAD_PASS(lease != nil && !lease.isValid, "cancellation invalidates lease");
+		admissionHookCount = 0;
+		NSError *staleError = nil;
+		MADDatabaseSqlite3 *opened = MADVROpenReadOnlyDatabase(connection, &staleError);
+		MAD_PASS(opened == nil && staleError.code == MADDatabaseSqlite3ErrorConnectFailed,
+				 "cancelled saved configuration refuses: %s", MADVRUTF8(staleError));
+		MAD_PASS(admissionHookCount == 0 && handle.pendingConnectionCount == 0 && handle.leasedConnectionCount == 0,
+				 "cancelled saved configuration fails before SQLite admission/hook");
+		[opened closeDatabaseConnectionIfOpen];
+		if (lease != nil) [lease releaseLease];
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "cancel-admission handle releases pins");
+	}
+
+	// 2b. Cancellation requested after admission reservation but before SQLite
+	// opens must refuse before the SQLite open stage (verified_open_after_admission
+	// hook) and roll back the reservation.
+	__block BOOL cancelDuringOpen = NO;
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+													 cancellation:^BOOL{ return cancelDuringOpen; }
+															error:&error];
+	MAD_PASS(handle != nil, "cancel-during-open handle opens");
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		__block BOOL admissionHookFired = NO;
+		__block BOOL sqliteHookFired = NO;
+		MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+			if ([stage isEqualToString:@"verified_open_after_admission"]) {
+				admissionHookFired = YES;
+				cancelDuringOpen = YES;
+			}
+			if ([stage isEqualToString:@"verified_sqlite_open"]) sqliteHookFired = YES;
+		});
+		NSError *cancelOpenError = nil;
+		MADDatabaseSqlite3 *opened = MADVROpenReadOnlyDatabase(connection, &cancelOpenError);
+		MADVerifiedRowAccessSetTestInterlock(nil);
+		MAD_PASS(admissionHookFired && !sqliteHookFired,
+				 "cancellation after admission stops before SQLite open stage");
+		MAD_PASS(opened == nil && cancelOpenError.code == MADDatabaseSqlite3ErrorConnectFailed,
+				 "cancellation after admission refuses connection: %s", MADVRUTF8(cancelOpenError));
+		MAD_PASS(handle.isInvalidated && lease != nil && !lease.isValid,
+				 "cancellation after admission invalidates handle and lease");
+		MAD_PASS(handle.pendingConnectionCount == 0 && handle.leasedConnectionCount == 0,
+				 "cancellation after admission rolls back pending counts");
+		[opened closeDatabaseConnectionIfOpen];
+		if (lease != nil) [lease releaseLease];
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "cancel-during-open handle releases pins");
+	}
+	MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"verified_open_after_admission"]) admissionHookCount += 1;
+	});
+
+	// 3. Handle close invalidates saved configurations; descriptor reuse for B
+	// must not let a stale configuration reach B.
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "closed-config handle opens");
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MADDatabaseConnection *savedCopy = connection != nil ? [connection copy] : nil;
+		NSString *staleFilename = connection != nil && [connection isKindOfClass:[MADDatabaseConnectionSqlite3 class]]
+			? ((MADDatabaseConnectionSqlite3 *)connection).verifiedSQLiteFilename : nil;
+		MADVerifiedResultAdapter adapterUsed = handle.adapterUsed;
+		if (lease != nil) [lease releaseLease];
+		MAD_PASS([handle closeWithError:NULL], "handle with saved configurations closes cleanly");
+		admissionHookCount = 0;
+		NSError *closedError = nil;
+		MADDatabaseSqlite3 *afterClose = MADVROpenReadOnlyDatabase(connection, &closedError);
+		MAD_PASS(afterClose == nil && closedError.code == MADDatabaseSqlite3ErrorConnectFailed &&
+				 admissionHookCount == 0,
+				 "saved configuration after handle close fails before SQLite: %s", MADVRUTF8(closedError));
+		[afterClose closeDatabaseConnectionIfOpen];
+#if !defined(_WIN32)
+		if (adapterUsed == MADVerifiedResultAdapterDescriptorPath && staleFilename.length > 0) {
+			NSRange question = [staleFilename rangeOfString:@"?"];
+			NSString *pathPart = question.location != NSNotFound ? [staleFilename substringToIndex:question.location] : staleFilename;
+			int staleFD = pathPart.lastPathComponent.intValue;
+			NSURL *bURL = [directory URLByAppendingPathComponent:@"descriptor-reuse-b.maddb"];
+			MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error),
+					 "descriptor reuse B created");
+			int bFD = open(bURL.path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+			BOOL reused = NO;
+			if (staleFD >= 0 && bFD >= 0) {
+				if (bFD == staleFD) {
+					reused = YES;
+				} else if (dup2(bFD, staleFD) == staleFD) {
+					close(bFD);
+					reused = YES;
+				}
+			}
+			MAD_PASS(reused && staleFD >= 0, "descriptor %d reused for B fixture", staleFD);
+			if (reused) {
+				NSError *reuseError = nil;
+				MADDatabaseSqlite3 *staleOriginal = MADVROpenReadOnlyDatabase(connection, &reuseError);
+				MADDatabaseSqlite3 *staleDuplicate = MADVROpenReadOnlyDatabase(savedCopy, &reuseError);
+				MAD_PASS(staleOriginal == nil && staleDuplicate == nil && admissionHookCount == 0,
+						 "stale configurations fail before touching reused descriptor B");
+				[staleOriginal closeDatabaseConnectionIfOpen];
+				[staleDuplicate closeDatabaseConnectionIfOpen];
+				// Independent control proves the reused descriptor really names B.
+				sqlite3 *raw = NULL;
+				int rawOpen = sqlite3_open_v2(staleFilename.UTF8String, &raw,
+											  SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI, NULL);
+				BOOL rawReadsB = NO;
+				if (rawOpen == SQLITE_OK && raw != NULL) {
+					sqlite3_stmt *statement = NULL;
+					NSString *sql = [NSString stringWithFormat:@"SELECT \"%@\" FROM t4242 WHERE \"%@\" = 1;",
+						MADVRPhysicalColumnKey(@"amount"), MADVRPhysicalColumnKey(@"id")];
+					if (sqlite3_prepare_v2(raw, sql.UTF8String, -1, &statement, NULL) == SQLITE_OK &&
+						sqlite3_step(statement) == SQLITE_ROW) {
+						const unsigned char *text = sqlite3_column_text(statement, 0);
+						NSString *actual = text != NULL ? [NSString stringWithUTF8String:(const char *)text] : nil;
+						if (actual != nil && [MADDecimalCanonicalString(actual) isEqualToString:@"1350"]) rawReadsB = YES;
+					}
+					if (statement != NULL) sqlite3_finalize(statement);
+					sqlite3_close(raw);
+				} else if (raw != NULL) {
+					sqlite3_close(raw);
+				}
+				MAD_PASS(rawReadsB, "independent raw SQLite control reads B through reused descriptor");
+				close(staleFD);
+			}
+		}
+#endif
+	}
+
+	// 4. Duplicate opens of one copied configuration race; exactly one wins.
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "duplicate-open handle opens");
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MADDatabaseConnection *savedCopy = connection != nil ? [connection copy] : nil;
+		admissionHookCount = 0;
+		dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+		dispatch_group_t group = dispatch_group_create();
+		NSLock *resultLock = [[NSLock alloc] init];
+		NSMutableArray *opened = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		NSMutableArray *openedErrors = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		NSMutableArray *openedFlags = [NSMutableArray arrayWithObjects:@NO, @NO, nil];
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDatabaseSqlite3 *db = MADVROpenReadOnlyDatabase(connection, &localError);
+				[resultLock lock];
+				openedFlags[0] = @(db != nil);
+				opened[0] = db != nil ? (id)db : (id)[NSNull null];
+				openedErrors[0] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDatabaseSqlite3 *db = MADVROpenReadOnlyDatabase(savedCopy, &localError);
+				[resultLock lock];
+				openedFlags[1] = @(db != nil);
+				opened[1] = db != nil ? (id)db : (id)[NSNull null];
+				openedErrors[1] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_semaphore_signal(gate);
+		dispatch_semaphore_signal(gate);
+		long waitResult = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		MAD_PASS(waitResult == 0, "duplicate-open race completes within bound");
+		BOOL okOne = [openedFlags[0] boolValue];
+		BOOL okTwo = [openedFlags[1] boolValue];
+		MAD_PASS((okOne || okTwo) && !(okOne && okTwo),
+				 "duplicate open admits exactly one copy (one=%d two=%d)", (int)okOne, (int)okTwo);
+		MAD_PASS(admissionHookCount == 1, "exactly one duplicate open reaches admission hook (%lu)",
+				 (unsigned long)admissionHookCount);
+		MAD_PASS(handle.pendingConnectionCount == 0 && handle.leasedConnectionCount == 1,
+				 "duplicate-open admission balances pending/open counts");
+		id winner = opened[0] != [NSNull null] ? opened[0] : opened[1];
+		MAD_PASS(winner != [NSNull null] && MADVRDatabaseReadsCanonicalAmount(winner, @"1250"),
+				 "winning duplicate connection reads verified A (errors %s / %s)",
+				 MADVRUTF8(openedErrors[0]), MADVRUTF8(openedErrors[1]));
+		[winner closeDatabaseConnectionIfOpen];
+		MAD_PASS(handle.leasedConnectionCount == 0 && handle.activeLeaseCount == 1,
+				 "closing duplicate winner leaves lease active until released");
+		if (lease != nil) [lease releaseLease];
+		MAD_PASS(handle.activeLeaseCount == 0, "released duplicate lease ends cleanly");
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "duplicate-open handle releases pins");
+	}
+
+	// 5. Multiple live connections on one lease are counted balanced; closing one
+	// leaves the other active and usable.
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "multi-connection handle opens");
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		NSError *e1 = nil;
+		NSError *e2 = nil;
+		MADDatabaseConnection *c1 = lease != nil ? [lease newReadOnlyConnectionWithError:&e1] : nil;
+		MADDatabaseConnection *c2 = lease != nil ? [lease newReadOnlyConnectionWithError:&e2] : nil;
+		MADDatabaseSqlite3 *db1 = MADVROpenReadOnlyDatabase(c1, &e1);
+		MADDatabaseSqlite3 *db2 = MADVROpenReadOnlyDatabase(c2, &e2);
+		MAD_PASS(db1 != nil && db2 != nil, "two independent connections open on one lease: %s / %s", MADVRUTF8(e1), MADVRUTF8(e2));
+		MAD_PASS(handle.leasedConnectionCount == 2 && handle.pendingConnectionCount == 0 && handle.activeLeaseCount == 1,
+				 "two open connections are counted individually");
+		MAD_PASS(MADVRDatabaseReadsCanonicalAmount(db1, @"1250") && MADVRDatabaseReadsCanonicalAmount(db2, @"1250"),
+				 "both connections read verified A");
+		[db1 closeDatabaseConnectionIfOpen];
+		MAD_PASS(handle.leasedConnectionCount == 1 && handle.activeLeaseCount == 1,
+				 "closing one connection keeps the other counted and lease active");
+		MAD_PASS(MADVRDatabaseReadsCanonicalAmount(db2, @"1250"), "remaining connection stays usable");
+		[db2 closeDatabaseConnectionIfOpen];
+		MAD_PASS(handle.leasedConnectionCount == 0 && handle.activeLeaseCount == 1,
+				 "closing both connections releases connection counts but not consumer lease");
+		if (lease != nil) [lease releaseLease];
+		MAD_PASS(handle.activeLeaseCount == 0, "multi-connection lease release ends lease");
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "multi-connection handle releases pins");
+	}
+
+	// 6. A failed verified SQLite open rolls back its pending admission and lease
+	// stays usable for a subsequent connection.
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "failed-open handle opens");
+	if (handle != nil) {
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MADVerifiedRowAccessSetTestForcedVerifiedOpenFailure(YES);
+		admissionHookCount = 0;
+		NSError *failedError = nil;
+		MADDatabaseSqlite3 *failed = MADVROpenReadOnlyDatabase(connection, &failedError);
+		MADVerifiedRowAccessSetTestForcedVerifiedOpenFailure(NO);
+		MAD_PASS(failed == nil && failedError.code == MADDatabaseSqlite3ErrorConnectFailed,
+				 "forced verified open failure returns ConnectFailed: %s", MADVRUTF8(failedError));
+		MAD_PASS(admissionHookCount == 1 && handle.pendingConnectionCount == 0 && handle.leasedConnectionCount == 0,
+				 "failed open rolls back pending admission and balances counts");
+		MAD_PASS(lease.isValid && handle.activeLeaseCount == 1, "failed open leaves lease and owner valid");
+		MADDatabaseConnection *retryConnection = [lease newReadOnlyConnectionWithError:&error];
+		MADDatabaseSqlite3 *retried = MADVROpenReadOnlyDatabase(retryConnection, &error);
+		MAD_PASS(retried != nil && MADVRDatabaseReadsCanonicalAmount(retried, @"1250"),
+				 "lease remains usable for a fresh connection after failed open: %s", MADVRUTF8(error));
+		[retried closeDatabaseConnectionIfOpen];
+		MAD_PASS(handle.leasedConnectionCount == 0 && handle.pendingConnectionCount == 0,
+				 "retry connection balances counts after failed open");
+		[lease releaseLease];
+		MAD_PASS(handle.activeLeaseCount == 0, "lease valid/balanced after failed open (released)");
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "failed-open handle releases pins");
+	}
+
+	// 7. Deferred sqlite3_close_v2 keeps the owner lease/connection admission
+	// alive through actual SQLite destruction (stepped statement outstanding).
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "deferred-close handle opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		NSError *openError = nil;
+		MADDatabaseSqlite3 *database = MADVROpenReadOnlyDatabase(connection, &openError);
+		MAD_PASS(database != nil, "deferred-close connection opens: %s", MADVRUTF8(openError));
+		sqlite3 *raw = database != nil ? (sqlite3 *)database.databaseHandle : NULL;
+		sqlite3_stmt *live = NULL;
+		if (raw != NULL && sqlite3_prepare_v2(raw, "SELECT rowid FROM t4242 ORDER BY rowid;", -1, &live, NULL) == SQLITE_OK) {
+			MAD_PASS(live != NULL && sqlite3_step(live) == SQLITE_ROW, "deferred-close statement stepped and left live");
+		} else {
+			MAD_PASS(NO, "deferred-close statement setup failed");
+		}
+		[database closeDatabaseConnectionIfOpen];
+		MAD_PASS(handle.leasedConnectionCount == 1 && handle.activeLeaseCount == 1,
+				 "deferred close keeps connection/lease held until SQLite destruction");
+		NSError *closeError = nil;
+		MAD_PASS(![handle closeWithTimeout:0.05 cancellation:nil error:&closeError] &&
+				 closeError.code == MADVerifiedResultErrorCloseTimedOut && handle.hasActivePins,
+				 "handle close times out and keeps pins while deferred SQLite handle lives: %s", MADVRUTF8(closeError));
+		if (live != NULL) {
+			MAD_PASS(sqlite3_finalize(live) == SQLITE_OK, "outstanding statement finalizes");
+		}
+		MAD_PASS(handle.leasedConnectionCount == 0 && handle.activeLeaseCount == 0,
+				 "finalization destroys SQLite connection and releases admission/lease");
+		if (lease != nil) [lease releaseLease];
+		MAD_PASS([handle closeWithError:&closeError], "deferred-close handle cleanup completes: %s", MADVRUTF8(closeError));
+		MAD_PASS(!handle.hasActivePins, "deferred-close handle releases pins");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "deferred-close snapshot directory removed");
+		}
+	}
+
+	// 8. Unrelated map/source combinations cannot label a table verified.
+	MADVerifiedResult *handleA = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			  evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			   options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																		  cancellation:nil error:&error];
+	MADVerifiedResult *handleB = [MADVerifiedResult openVerifiedResultInCacheDirectory:otherDirectory
+																			  evidence:[otherPub evidenceWithNodeIdentifiers:@[]]
+																			   options:MADVROptions(MADVerifiedResultAdapterAutomatic, nil)
+																		  cancellation:nil error:&error];
+	MAD_PASS(handleA != nil && handleB != nil, "binding mismatch handles open");
+	if (handleA != nil && handleB != nil) {
+		MADVerifiedResultEntry *entryA = [handleA entryForQueryIdentifier:@"0"];
+		NSData *mapA = entryA.verifiedColumnMapData;
+		NSURL *rowA = [directory URLByAppendingPathComponent:entryA.rowFile];
+		NSMutableData *changedMap = [mapA mutableCopy];
+		if (changedMap.length > 0) ((uint8_t *)changedMap.mutableBytes)[changedMap.length - 2] ^= 0x01;
+		MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:0];
+		NSError *loadError = nil;
+		MAD_PASS(![table loadVerifiedMapData:mapA entryGeneration:entryA.generation rowDatabaseURL:rowA
+							  verifiedSource:(id<MADVerifiedRowSource>)handleB error:&loadError],
+				 "unrelated handle source refuses map/generation/row binding: %s", MADVRUTF8(loadError));
+		MAD_PASS(!table.isVerifiedResult, "failed unrelated binding never marks table verified");
+		MAD_PASS(![table loadVerifiedMapData:changedMap entryGeneration:entryA.generation rowDatabaseURL:rowA
+							  verifiedSource:(id<MADVerifiedRowSource>)handleA error:&loadError],
+				 "changed map bytes refuse owner binding");
+		MAD_PASS(!table.isVerifiedResult, "changed map bytes never mark table verified");
+		NSURL *wrongRowURL = [otherDirectory URLByAppendingPathComponent:@"different-row.maddb"];
+		MAD_PASS(![table loadVerifiedMapData:mapA entryGeneration:entryA.generation rowDatabaseURL:wrongRowURL
+							  verifiedSource:(id<MADVerifiedRowSource>)handleA error:&loadError],
+				 "mismatched row URL refuses owner binding");
+		MAD_PASS(!table.isVerifiedResult, "mismatched row URL never marks table verified");
+		MAD_PASS([table loadVerifiedMapData:mapA entryGeneration:entryA.generation rowDatabaseURL:rowA
+							 verifiedSource:(id<MADVerifiedRowSource>)handleA error:&loadError],
+				 "exact owner binding succeeds: %s", MADVRUTF8(loadError));
+		MAD_PASS(table.isVerifiedResult, "exact owner binding marks table verified");
+		NSError *rowsError = nil;
+		MAD_PASS(rowsError == nil && MADVRRowsAreA(MADVRReadRows(table, &rowsError)),
+				 "owner-bound table reads exact A: %s", MADVRUTF8(rowsError));
+		[table closeConnections];
+		[handleA closeWithError:NULL];
+		[handleB closeWithError:NULL];
+	}
+	MADVerifiedRowAccessSetTestInterlock(nil);
+	{
+		// Reader claims, pins and active-registration state are fully released
+		// after handles close: an ordinary pathname database open succeeds.
+		MADDatabaseConnectionSqlite3 *plainConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:rowURL];
+		MADDatabaseSqlite3 *plain = [[MADDatabaseSqlite3 alloc] init];
+		plain.databaseConnection = plainConnection;
+		NSError *plainError = nil;
+		MAD_PASS([plain openDatabaseWithFlags:SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX error:&plainError],
+				 "ordinary pathname open succeeds after verified claims release: %s", MADVRUTF8(plainError));
+		[plain closeDatabaseConnectionIfOpen];
+	}
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineDescriptors,
+			 "admission ownership tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineDescriptors);
+#endif
+	MADVRRemoveDirectory(directory);
+	MADVRRemoveDirectory(otherDirectory);
+}
+
+static void testVerifiedLockOrderingBarriersAndConcurrentClose(void) {
+	NSURL *directory = MADVRNewNamespace(@"lock-barriers");
+	MAD_PASS(directory != nil, "lock-barrier namespace created");
+	if (directory == nil) return;
+	NSError *error = nil;
+	MADVRPublication *pub = MADVRStandardPublication(@"e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1",
+													@"61616161-6161-4161-8161-616161616161", MADVRStandardRowsA());
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "lock-barrier publication written");
+#if !defined(_WIN32)
+	int baselineDescriptors = MADVROpenDescriptorCount();
+#endif
+
+	// A. Reader stalled inside its reader lock while cancellation invalidates the
+	// lease and invokes the enumerator's validation callback on another thread.
+	// Callback must run outside core locks, publish invalid state, then wait for
+	// the reader lock without deadlocking; both threads and teardown complete.
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																		 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "barrier cancellation handle opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MADDataTableObjectEnumerator *enumerator = table != nil
+			? [table objectEnumeratorFromRow:0 limit:NSNotFound error:&error] : nil;
+		MAD_PASS(table != nil && enumerator != nil, "barrier cancellation reader ready");
+		if (enumerator != nil) {
+			dispatch_semaphore_t readerInside = dispatch_semaphore_create(0);
+			dispatch_semaphore_t releaseReader = dispatch_semaphore_create(0);
+			dispatch_semaphore_t callbackEntered = dispatch_semaphore_create(0);
+			__block BOOL sawReaderStage = NO;
+			__block BOOL sawCallbackStage = NO;
+			NSLock *readerLock = [[NSLock alloc] init];
+			NSMutableArray *readerResults = [NSMutableArray arrayWithObject:[NSNull null]];
+			MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+				if ([stage isEqualToString:@"enumerator_next_locked"]) {
+					sawReaderStage = YES;
+					dispatch_semaphore_signal(readerInside);
+					dispatch_semaphore_wait(releaseReader, DISPATCH_TIME_FOREVER);
+				} else if ([stage isEqualToString:@"enumerator_invalidation_callback"]) {
+					sawCallbackStage = YES;
+					dispatch_semaphore_signal(callbackEntered);
+				}
+			});
+			dispatch_group_t group = dispatch_group_create();
+			dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+				@autoreleasepool {
+					id row = [enumerator nextObject];
+					[readerLock lock];
+					readerResults[0] = row != nil ? row : (id)[NSNull null];
+					[readerLock unlock];
+				}
+			});
+			long readerWait = dispatch_semaphore_wait(readerInside, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			MAD_PASS(readerWait == 0 && sawReaderStage, "reader entered its reader lock at barrier");
+			dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+				@autoreleasepool { [handle invalidateWithReason:@"barrier_cancellation"]; }
+			});
+			long callbackWait = dispatch_semaphore_wait(callbackEntered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			MAD_PASS(callbackWait == 0 && sawCallbackStage,
+					 "invalidation callback reached enumerator while reader lock held");
+			usleep(20000);
+			MAD_PASS(handle.isInvalidated, "invalidation published terminal handle state while callback waits");
+			dispatch_semaphore_signal(releaseReader);
+			long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			MAD_PASS(groupWait == 0, "reader and invalidator complete within bound (no lock inversion)");
+			id readerRow = readerResults[0];
+			MAD_PASS(readerRow == [NSNull null] && enumerator.error != nil,
+					 "reader refuses row after invalidation published: %s",
+					 [[enumerator.error description] UTF8String]);
+			MADVerifiedRowAccessSetTestInterlock(nil);
+			[enumerator close];
+		}
+		[table closeConnections];
+		MAD_PASS([handle closeWithError:NULL], "barrier cancellation handle closes");
+		MAD_PASS(handle.activeLeaseCount == 0 && handle.leasedConnectionCount == 0 &&
+				 handle.pendingConnectionCount == 0 && !handle.hasActivePins,
+				 "barrier cancellation teardown balances leases/connections/pins");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "barrier cancellation removes snapshot directory");
+		}
+	}
+
+	// B. Second reader detects a same-size snapshot mismatch while the first
+	// reader is stalled inside its lock.  POSIX can mutate the snapshot in place;
+	// Windows share protection denies that write (captured expected denial) and
+	// the cancellation barrier above remains the invalidation race proof.
+	MADVRRemoveDirectory(directory);
+	directory = MADVRNewNamespace(@"mismatch-barrier");
+	if (directory == nil) return;
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "mismatch-barrier publication written");
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "mismatch-barrier handle opens");
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		NSURL *snapshotURL = nil;
+		NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:snapshotDirectory.path error:NULL];
+		for (NSString *name in names) if ([name hasSuffix:@".maddb"]) snapshotURL = [snapshotDirectory URLByAppendingPathComponent:name];
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MADDataTableObjectEnumerator *enumerator = table != nil
+			? [table objectEnumeratorFromRow:0 limit:NSNotFound error:&error] : nil;
+		MAD_PASS(snapshotURL != nil && enumerator != nil, "mismatch-barrier snapshot file and reader located");
+		if (snapshotURL != nil && enumerator != nil) {
+			dispatch_semaphore_t readerInside = dispatch_semaphore_create(0);
+			dispatch_semaphore_t releaseReader = dispatch_semaphore_create(0);
+			dispatch_semaphore_t callbackEntered = dispatch_semaphore_create(0);
+			__block BOOL sawReaderStage = NO;
+			__block BOOL sawCallbackStage = NO;
+			NSLock *readerResultLock = [[NSLock alloc] init];
+			NSMutableArray *readerResults = [NSMutableArray arrayWithObject:[NSNull null]];
+			NSMutableArray *verifyResults = [NSMutableArray arrayWithObject:@YES];
+			NSMutableArray *verifyErrors = [NSMutableArray arrayWithObject:[NSNull null]];
+			MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+				if ([stage isEqualToString:@"enumerator_next_locked"]) {
+					sawReaderStage = YES;
+					dispatch_semaphore_signal(readerInside);
+					dispatch_semaphore_wait(releaseReader, DISPATCH_TIME_FOREVER);
+				} else if ([stage isEqualToString:@"enumerator_invalidation_callback"]) {
+					sawCallbackStage = YES;
+					dispatch_semaphore_signal(callbackEntered);
+				}
+			});
+			dispatch_group_t group = dispatch_group_create();
+			dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+				@autoreleasepool {
+					id row = [enumerator nextObject];
+					[readerResultLock lock];
+					readerResults[0] = row != nil ? row : (id)[NSNull null];
+					[readerResultLock unlock];
+				}
+			});
+			long readerWait = dispatch_semaphore_wait(readerInside, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			MAD_PASS(readerWait == 0 && sawReaderStage, "mismatch reader entered its reader lock at barrier");
+			BOOL mutated = MADVRMutateRowAmount(snapshotURL, @"1350.00");
+			if (mutated) {
+				dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+					@autoreleasepool {
+						NSError *localError = nil;
+						BOOL localResult = [handle verifyFreshForQueryIdentifiers:@[@"0"] error:&localError];
+						[readerResultLock lock];
+						verifyResults[0] = @(localResult);
+						verifyErrors[0] = localError != nil ? (id)localError : (id)[NSNull null];
+						[readerResultLock unlock];
+					}
+				});
+				long callbackWait = dispatch_semaphore_wait(callbackEntered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+				MAD_PASS(callbackWait == 0 && sawCallbackStage,
+						 "mismatch detection callback reached stalled reader enumerator");
+				usleep(20000);
+				MADVerifiedResultEntry *mismatchEntry = [handle entryForQueryIdentifier:@"0"];
+				MAD_PASS(mismatchEntry.rowContentVerified == NO,
+						 "mismatch published invalid entry state before callback completes");
+				dispatch_semaphore_signal(releaseReader);
+				long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+				MAD_PASS(groupWait == 0, "mismatch reader/verifier complete within bound");
+				id verifyError = verifyErrors[0];
+				id readerRow = readerResults[0];
+				MAD_PASS(![verifyResults[0] boolValue] && verifyError != [NSNull null] &&
+						 [MADVRFailureCategory(verifyError) isEqualToString:@"content_digest_mismatch"],
+						 "second reader detected mismatch: %s", MADVRUTF8(verifyError));
+				MAD_PASS(readerRow == [NSNull null] && enumerator.error != nil &&
+						 [MADVRFailureCategory(enumerator.error) isEqualToString:@"content_digest_mismatch"],
+						 "stalled reader refuses after mismatch invalidation: %s", MADVRUTF8(enumerator.error));
+			} else {
+				// Expected sharing denial on Windows; prove no B was exposed.
+				MAD_PASS(YES, "snapshot mutation OS-denied while share-protected handle open");
+				dispatch_semaphore_signal(releaseReader);
+				long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+				MAD_PASS(groupWait == 0, "reader completes after denied snapshot mutation");
+				id readerRow = readerResults[0];
+				MAD_PASS(readerRow != [NSNull null] && [readerRow[@"label"] isEqualToString:@"alpha"] &&
+						 MADVRAmountEquals(readerRow[@"amount"], @"1250"),
+						 "denied mutation leaves verified A readable");
+			}
+			MADVerifiedRowAccessSetTestInterlock(nil);
+			[enumerator close];
+		}
+		[table closeConnections];
+		MAD_PASS([handle closeWithError:NULL], "mismatch-barrier handle closes");
+		MAD_PASS(handle.activeLeaseCount == 0 && handle.leasedConnectionCount == 0 && !handle.hasActivePins,
+				 "mismatch-barrier teardown balances resources");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "mismatch-barrier removes snapshot directory");
+		}
+	}
+
+	// C. Simultaneous close callers all complete successfully with one teardown.
+	MADVRRemoveDirectory(directory);
+	directory = MADVRNewNamespace(@"simultaneous-close");
+	if (directory == nil) return;
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "simultaneous-close publication written");
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+														  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "simultaneous-close handle opens");
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		dispatch_group_t group = dispatch_group_create();
+		dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+		NSMutableArray *results = [NSMutableArray arrayWithObjects:@NO, @NO, @NO, @NO, nil];
+		NSMutableArray *errors = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], [NSNull null], [NSNull null], nil];
+		for (NSUInteger i = 0; i < 4; i++) {
+			dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+				@autoreleasepool {
+					dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+					NSError *closeError = nil;
+					BOOL ok = [handle closeWithError:&closeError];
+					@synchronized (handle) {
+						results[i] = @(ok);
+						errors[i] = closeError ?: (id)[NSNull null];
+					}
+				}
+			});
+		}
+		for (NSUInteger i = 0; i < 4; i++) dispatch_semaphore_signal(gate);
+		long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		MAD_PASS(groupWait == 0, "simultaneous close callers complete within bound");
+		for (NSUInteger i = 0; i < 4; i++) {
+			id errorValue = errors[i];
+			MAD_PASS([results[i] boolValue] && errorValue == [NSNull null],
+					 "simultaneous close caller %lu succeeded: %s", (unsigned long)i, MADVRUTF8(errorValue));
+		}
+		MAD_PASS(!handle.hasActivePins && handle.isClosed, "simultaneous close leaves closed handle and no pins");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "simultaneous close removes snapshot directory exactly once");
+		}
+	}
+
+	// D. Concurrent lazy snapshot creation on two unselected entries shares the
+	// handle snapshot directory; cleanup removes all snapshot files/directories.
+	MADVRRemoveDirectory(directory);
+	directory = MADVRNewNamespace(@"concurrent-snapshot");
+	if (directory == nil) return;
+	MADVRPublication *composed = MADVRStandardPublication(@"e2e2e2e2-e2e2-4e2e-8e2e-e2e2e2e2e2e2",
+														  @"62626262-6262-4262-8262-626262626262", MADVRStandardRowsA());
+	NSMutableDictionary *node13 = [composed newEntryWithGeneration:@"63636363-6363-4363-8363-636363636363"
+													queryIdentifier:@"13" columns:MADVRStandardColumns()
+															  rows:MADVRStandardRowsA() tag:4242];
+	NSMutableDictionary *node14 = [composed newEntryWithGeneration:@"64646464-6464-4464-8464-646464646464"
+													queryIdentifier:@"14" columns:MADVRStandardColumns()
+															  rows:MADVRStandardRowsA() tag:4242];
+	composed.nodes[@"13"] = node13;
+	composed.nodes[@"14"] = node14;
+	MAD_PASS([composed writeAllToDirectory:directory error:&error], "concurrent-snapshot publication written");
+	NSArray<NSURL *> *snapshotDirsBefore = MADVRSnapshotDirectories();
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[composed evidenceWithNodeIdentifiers:@[@"13", @"14"]]
+														  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, @[@"0"])
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "concurrent-snapshot handle opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		MAD_PASS(snapshotDirectory != nil, "concurrent-snapshot directory exists");
+		NSUInteger dirsAfterOpen = MADVRSnapshotDirectories().count;
+		dispatch_group_t group = dispatch_group_create();
+		dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+		NSLock *resultLock = [[NSLock alloc] init];
+		NSMutableArray *tables = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		NSMutableArray *errors = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"13" freshContentVerification:NO error:&localError];
+				[resultLock lock];
+				tables[0] = table != nil ? (id)table : (id)[NSNull null];
+				errors[0] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"14" freshContentVerification:NO error:&localError];
+				[resultLock lock];
+				tables[1] = table != nil ? (id)table : (id)[NSNull null];
+				errors[1] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_semaphore_signal(gate);
+		dispatch_semaphore_signal(gate);
+		long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+		MAD_PASS(groupWait == 0, "concurrent snapshot verification completes within bound");
+		id table13 = tables[0] != [NSNull null] ? tables[0] : nil;
+		id table14 = tables[1] != [NSNull null] ? tables[1] : nil;
+		MAD_PASS(table13 != nil && table14 != nil, "both concurrent unselected entries verify: %s / %s",
+				 MADVRUTF8(errors[0]), MADVRUTF8(errors[1]));
+		MAD_PASS(MADVRSnapshotDirectories().count == dirsAfterOpen &&
+				 dirsAfterOpen == snapshotDirsBefore.count + 1,
+				 "concurrent lazy snapshot creation leaks no extra snapshot directory");
+		if (snapshotDirectory != nil) {
+			NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:snapshotDirectory.path error:NULL];
+			NSUInteger maddbCount = 0;
+			for (NSString *name in names) if ([name hasSuffix:@".maddb"]) maddbCount += 1;
+			MAD_PASS(maddbCount == 3, "one snapshot file per entry shared in one directory (%lu)", (unsigned long)maddbCount);
+		}
+		if (table13 != nil) {
+			NSError *e = nil;
+			MAD_PASS(MADVRRowsAreA(MADVRReadRows(table13, &e)), "concurrent node 13 table reads exact A: %s", MADVRUTF8(e));
+			[table13 closeConnections];
+		}
+		if (table14 != nil) {
+			NSError *e = nil;
+			MAD_PASS(MADVRRowsAreA(MADVRReadRows(table14, &e)), "concurrent node 14 table reads exact A: %s", MADVRUTF8(e));
+			[table14 closeConnections];
+		}
+		MAD_PASS([handle closeWithError:NULL], "concurrent-snapshot handle closes");
+		MAD_PASS(MADVRSnapshotDirectories().count == snapshotDirsBefore.count &&
+				 !handle.hasActivePins, "concurrent-snapshot teardown removes all snapshot directories/pins");
+	}
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineDescriptors,
+			 "lock-order/barrier tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineDescriptors);
+#endif
+	MADVRRemoveDirectory(directory);
+}
+
+static void testVerifiedErrorClassificationIndependence(void) {
+	NSURL *directory = MADVRNewNamespace(@"classification");
+	MAD_PASS(directory != nil, "classification namespace created");
+	if (directory == nil) return;
+	NSError *error = nil;
+	MADVRPublication *pub = MADVRStandardPublication(@"f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1",
+													@"71717171-7171-4171-8171-717171717171", MADVRStandardRowsA());
+	NSMutableDictionary *node = [pub newEntryWithGeneration:@"72727272-7272-4272-8272-727272727272"
+											queryIdentifier:@"13" columns:MADVRStandardColumns()
+													 rows:@[
+														 @[ @11, @"node-one", @"2424.00", @"n1" ],
+														 @[ @12, @"node-two", @"-12.34", [NSNull null] ],
+													 ]
+													 tag:5151];
+	pub.nodes[@"13"] = node;
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "classification publication written");
+	NSArray<NSString *> *nodePlan = @[@"13"];
+	NSData *rootMap = MADVRReadFile([directory URLByAppendingPathComponent:pub.root[@"columnMapFile"]]);
+	NSURL *nodeMapURL = [directory URLByAppendingPathComponent:node[@"columnMapFile"]];
+	NSData *nodeMapGood = MADVRReadFile(nodeMapURL);
+	MAD_PASS(rootMap.length > 0 && nodeMapGood.length > 0, "classification maps available");
+#if !defined(_WIN32)
+	int baselineDescriptors = MADVROpenDescriptorCount();
+#endif
+	BOOL pairedSame = YES;
+	BOOL firstSiblingFailed = NO;
+	for (NSUInteger mode = 0; mode < 2; mode++) {
+		__block BOOL cancelRequested = NO;
+		__block BOOL cancellationHookHit = NO;
+		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																				  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																			 cancellation:^BOOL{ return cancelRequested; }
+																					error:&error];
+		MAD_PASS(handle != nil, "classification handle opens (mode=%lu): %s", (unsigned long)mode, [[error description] UTF8String]);
+		if (handle == nil) continue;
+		MADVerifiedResultEntry *nodeEntry = [handle entryForQueryIdentifier:@"13"];
+		MAD_PASS(nodeEntry.verifiedColumnMapData == nil && !nodeEntry.rowContentVerified,
+				 "node map/row previously unselected and unretained before lazy reload (mode=%lu)", (unsigned long)mode);
+		MAD_PASS(handle.retainedMapBytes == rootMap.length,
+				 "retained map budget holds only selected root map before lazy reload");
+		MADDataTableFast *rootTable = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MAD_PASS(rootTable != nil, "sibling root table opens");
+		NSError *siblingReadError = nil;
+		NSDictionary *siblingBefore = [rootTable dataForRow:1 column:@"amount" error:&siblingReadError];
+		MAD_PASS(siblingBefore != nil && MADVRAmountEquals(siblingBefore[@"amount"], @"1250"),
+				 "sibling lease reads exact A before cancellation");
+		MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+			if ([stage isEqualToString:@"map_hashed_before_parse"] && !cancellationHookHit) {
+				cancellationHookHit = YES;
+				cancelRequested = YES;
+			}
+		});
+		NSError *caseError = nil;
+		MADDataTableFast *nodeTable = [handle newVerifiedTableForQueryIdentifier:@"13"
+													  freshContentVerification:NO
+																	 error:(mode == 0 ? NULL : &caseError)];
+		MADVerifiedResultSetTestInterlock(nil);
+		MAD_PASS(cancellationHookHit, "cancellation fired during lazy reload of previously unselected map (mode=%lu)",
+				 (unsigned long)mode);
+		MAD_PASS(nodeTable == nil, "cancelled lazy map reload produces no table");
+		MAD_PASS(handle.isInvalidated, "cancellation invalidates whole handle independently of error slot (mode=%lu)",
+				 (unsigned long)mode);
+		MAD_PASS(handle.verificationState == MADReceiptV3VerificationStateCancelled,
+				 "cancellation classification preserves cancelled verification state (mode=%lu state=%ld)",
+				 (unsigned long)mode, (long)handle.verificationState);
+		MAD_PASS(handle.retainedMapBytes == 0 && !handle.hasActivePins,
+				 "cancelled lazy map reload releases temporary reservation and cleanup resources (mode=%lu retained=%llu)",
+				 (unsigned long)mode, (unsigned long long)handle.retainedMapBytes);
+		NSError *siblingError = nil;
+		NSDictionary *siblingAfter = [rootTable dataForRow:1 column:@"amount" error:&siblingError];
+		BOOL siblingFailed = (siblingAfter == nil && siblingError != nil);
+		if (mode == 0) firstSiblingFailed = siblingFailed;
+		else if (firstSiblingFailed != siblingFailed) pairedSame = NO;
+		MAD_PASS(siblingFailed, "live sibling lease is cancelled and fails after handle cancellation (mode=%lu): %s",
+				 (unsigned long)mode, [[siblingError description] UTF8String]);
+		if (mode == 1) {
+			MAD_PASS([MADVRFailureCategory(caseError) isEqualToString:@"cancelled"],
+					 "error destination reports cancellation category: %s", MADVRUTF8(caseError));
+			MAD_PASS(caseError.domain == MADVerifiedResultErrorDomain &&
+					 caseError.code == MADVerifiedResultErrorCancelled,
+					 "error destination reports cancellation code");
+		}
+		[rootTable closeConnections];
+		MAD_PASS(handle.activeLeaseCount == 0, "cancelled sibling teardown ends leases");
+		MAD_PASS([handle closeWithError:NULL], "classification handle closes");
+		MAD_PASS(!handle.hasActivePins, "classification handle releases pins");
+	}
+	MAD_PASS(pairedSame, "error:NULL and error destination produce identical sibling behavior");
+
+	// Corruption control: a genuine map digest mismatch is content invalidation,
+	// not cancellation, and a live sibling lease remains usable.
+	MAD_PASS(MADVRWritePrivateData(nodeMapGood, nodeMapURL), "node map restored for corruption control");
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																			  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																		 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "corruption-control handle opens");
+	if (handle != nil) {
+		MADDataTableFast *rootTable = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MAD_PASS(rootTable != nil, "corruption-control sibling root table opens");
+		NSMutableData *corrupt = [nodeMapGood mutableCopy];
+		if (corrupt.length > 1) ((uint8_t *)corrupt.mutableBytes)[corrupt.length - 2] ^= 0x01;
+		MAD_PASS(MADVRWritePrivateData(corrupt, nodeMapURL), "node map corrupted in place for control");
+		NSError *corruptionError = nil;
+		MADDataTableFast *nodeTable = [handle newVerifiedTableForQueryIdentifier:@"13"
+													  freshContentVerification:NO
+																	 error:&corruptionError];
+		MAD_PASS(nodeTable == nil && [MADVRFailureCategory(corruptionError) isEqualToString:@"content_digest_mismatch"],
+				 "actual corruption classifies as content mismatch: %s", MADVRUTF8(corruptionError));
+		MAD_PASS(!handle.isInvalidated && handle.verificationState == MADReceiptV3VerificationStateContentInvalid,
+				 "corruption marks content invalid without cancelling the whole handle");
+		MAD_PASS(handle.retainedMapBytes == rootMap.length,
+				 "corrupt lazy map verification releases its temporary reservation");
+		NSError *siblingError = nil;
+		NSDictionary *sibling = [rootTable dataForRow:1 column:@"amount" error:&siblingError];
+		MAD_PASS(sibling != nil && MADVRAmountEquals(sibling[@"amount"], @"1250"),
+				 "sibling lease remains usable after unrelated entry corruption: %s", MADVRUTF8(siblingError));
+		[rootTable closeConnections];
+		[handle closeWithError:NULL];
+		MAD_PASS(!handle.hasActivePins, "corruption-control handle releases pins");
+		MAD_PASS(MADVRWritePrivateData(nodeMapGood, nodeMapURL), "node map restored after corruption control");
+	}
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineDescriptors,
+			 "error classification tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineDescriptors);
+#endif
+	MADVRRemoveDirectory(directory);
+}
+
+static void testVerifiedSnapshotFinalizationAndBinding(void) {
+	NSURL *directory = MADVRNewNamespace(@"snapshot-final");
+	MAD_PASS(directory != nil, "snapshot-final namespace created");
+	if (directory == nil) return;
+	NSError *error = nil;
+	MADVRPublication *pub = MADVRStandardPublication(@"a5a5a5a5-a5a5-4a5a-8a5a-a5a5a5a5a5a5",
+													@"75757575-7575-4575-8575-757575757575", MADVRStandardRowsA());
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "snapshot-final publication written");
+	NSURL *rowURL = [directory URLByAppendingPathComponent:pub.root[@"rowFile"]];
+	NSData *aData = MADVRReadFile(rowURL);
+	NSURL *bURL = [directory URLByAppendingPathComponent:@"snapshot-replacement-b.maddb"];
+	MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "snapshot B created");
+	NSData *bData = MADVRReadFile(bURL);
+	MAD_PASS(aData.length > 0 && aData.length == bData.length, "snapshot A and B are same-size (%lu/%lu)",
+			 (unsigned long)aData.length, (unsigned long)bData.length);
+	MAD_PASS(![MADVRSHA256OfData(aData) isEqualToString:MADVRSHA256OfData(bData)], "snapshot A and B differ");
+	int snapshotControlError = 0;
+	MAD_PASS(MADVRReplacementUnlockedControl(directory, aData, &snapshotControlError),
+			 "snapshot replacement unlocked control succeeds (error=%d)", snapshotControlError);
+#if !defined(_WIN32)
+	int baselineDescriptors = MADVROpenDescriptorCount();
+#endif
+	NSArray<NSURL *> *snapshotDirsBefore = MADVRSnapshotDirectories();
+
+	// 1. Finalized snapshot bytes are verified against the receipt and counted;
+	// SQLite reads the accepted object; original source replacement after a good
+	// snapshot preserves exact verified A success.
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																			  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																		 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "snapshot-final handle opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		NSURL *snapshotFile = MADVRFirstMaddbInDirectory(snapshotDirectory);
+		MAD_PASS(snapshotFile != nil, "finalized snapshot file exists");
+		if (snapshotFile != nil) {
+			NSData *snapshotBytes = MADVRReadFile(snapshotFile);
+			MAD_PASS([MADVRSHA256OfData(snapshotBytes) isEqualToString:MADVRSHA256OfData(aData)],
+					 "finalized snapshot bytes match receipt A digest");
+		}
+		MAD_PASS(handle.totalSnapshotBytesCopied == aData.length,
+				 "snapshot copy bytes counted (%llu vs %lu)",
+				 (unsigned long long)handle.totalSnapshotBytesCopied, (unsigned long)aData.length);
+		MAD_PASS(handle.totalRowBytesVerified == aData.length * 2ULL,
+				 "source copy hash + finalized snapshot hash both counted (%llu vs %lu)",
+				 (unsigned long long)handle.totalRowBytesVerified, (unsigned long)(aData.length * 2ULL));
+		MAD_PASS(handle.adapterUsed == MADVerifiedResultAdapterPrivateSnapshot, "snapshot adapter reported");
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		MAD_PASS(table != nil, "snapshot finalized table opens: %s", [[error description] UTF8String]);
+		MAD_PASS(handle.totalRowBytesVerified == aData.length * 2ULL,
+				 "connection open reuses accepted snapshot verification without extra whole-file hash");
+		if (table != nil) {
+			NSError *rowsError = nil;
+			MAD_PASS(rowsError == nil && MADVRRowsAreA(MADVRReadRows(table, &rowsError)),
+					 "snapshot table reads exact A: %s", MADVRUTF8(rowsError));
+			MAD_PASS(handle.totalRowBytesVerified == aData.length * 3ULL,
+					 "full enumeration performs one fresh whole-file hash, not per-row hashing (%llu vs %llu)",
+					 (unsigned long long)handle.totalRowBytesVerified,
+					 (unsigned long long)(aData.length * 3ULL));
+		}
+		// Replace original source pathname; snapshot must continue to succeed A.
+		int moveError = 0;
+		BOOL sourceReplaced = MADVRReplaceAttemptCapturingDenial(bURL, rowURL, &moveError);
+		if (!sourceReplaced) {
+			MAD_PASS(moveError != 0, "original source replacement denied with captured error=%d", moveError);
+			MAD_PASS(MADVRWriteBytesInPlace(rowURL, bData), "source path bytes changed via direct write fallback");
+		}
+		NSData *sourceNow = MADVRReadFile(rowURL);
+		MAD_PASS(sourceNow != nil && [MADVRSHA256OfData(sourceNow) isEqualToString:MADVRSHA256OfData(bData)],
+				 "original source path now holds B bytes");
+		MAD_PASS(MADVRRowFileHasCanonicalAmount(rowURL, @"1350", 3),
+				 "original source path independently reads B after good snapshot");
+		NSError *freshError = nil;
+		uint64_t verifiedBeforeFresh = handle.totalRowBytesVerified;
+		MAD_PASS([handle verifyFreshForQueryIdentifiers:@[@"0"] error:&freshError],
+				 "fresh verification succeeds against good snapshot after source change: %s", MADVRUTF8(freshError));
+		MAD_PASS(handle.totalRowBytesVerified == verifiedBeforeFresh + aData.length,
+				 "fresh snapshot verification counts exactly one additional whole-file hash (%llu vs %llu)",
+				 (unsigned long long)handle.totalRowBytesVerified,
+				 (unsigned long long)(verifiedBeforeFresh + aData.length));
+		if (table != nil) {
+			NSError *afterSource = nil;
+			MAD_PASS(afterSource == nil && MADVRRowsAreA(MADVRReadRows(table, &afterSource)),
+					 "table still reads exact A after original source changed: %s", MADVRUTF8(afterSource));
+			[table closeConnections];
+		}
+		MAD_PASS([handle closeWithError:NULL], "snapshot-final handle closes");
+		MAD_PASS(!handle.hasActivePins, "snapshot-final handle releases pins");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "snapshot-final handle removes snapshot directory");
+		}
+	}
+	MAD_PASS(MADVRSnapshotDirectories().count == snapshotDirsBefore.count,
+			 "success snapshot path leaks no snapshot directory");
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL), "original source A restored");
+	MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "B source restored");
+
+	// 2. Same-size damage or pathname substitution of the snapshot before
+	// acceptance must refuse with no B exposure and no leaked snapshot directory.
+	for (NSUInteger mode = 0; mode < 2; mode++) {
+		MAD_PASS(MADVRWritePrivateData(aData, rowURL), "source A restored for pre-acceptance damage");
+		MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "B source restored for pre-acceptance damage");
+		NSArray<NSURL *> *before = MADVRSnapshotDirectories();
+		__block BOOL hookFired = NO;
+		__block BOOL damaged = NO;
+		__block int denyError = 0;
+		MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+			if (![stage isEqualToString:@"row_hashed_before_store"] || hookFired) return;
+			hookFired = YES;
+			NSURL *dir = MADVRFirstSnapshotDirectoryExcluding(before);
+			NSURL *snapshot = MADVRFirstMaddbInDirectory(dir);
+			if (snapshot == nil) return;
+			if (mode == 0) {
+				damaged = MADVRWriteBytesInPlace(snapshot, bData);
+			} else {
+				NSURL *replacementSource = [dir URLByAppendingPathComponent:@"substitute-b.maddb"];
+				damaged = MADVRWritePrivateData(bData, replacementSource) &&
+					MADVRReplaceAttemptCapturingDenial(replacementSource, snapshot, &denyError);
+			}
+		});
+		NSError *preError = nil;
+		MADVerifiedResult *preHandle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																					evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																					 options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																				cancellation:nil error:&preError];
+		MADVerifiedResultSetTestInterlock(nil);
+		MAD_PASS(hookFired, "pre-acceptance snapshot interlock fired (mode=%lu)", (unsigned long)mode);
+		MAD_PASS(damaged, "same-size snapshot %s before acceptance succeeded (mode=%lu)",
+				 mode == 0 ? "damage" : "substitution", (unsigned long)mode);
+		MAD_PASS(preHandle == nil && [MADVRFailureCategory(preError) isEqualToString:@"content_digest_mismatch"],
+				 "pre-acceptance snapshot damage refuses as digest mismatch (mode=%lu): %s",
+				 (unsigned long)mode, MADVRUTF8(preError));
+		MAD_PASS(MADVRSnapshotDirectories().count == before.count,
+				 "pre-acceptance snapshot refusal leaks no directories (mode=%lu)", (unsigned long)mode);
+	}
+
+	// 2b. Snapshot finalization close failure is reported once and rolls back
+	// directory/temp/pin resources with no leaked descriptors.
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL), "source A restored for close-failure check");
+	NSArray<NSURL *> *beforeCloseFailure = MADVRSnapshotDirectories();
+	MADVerifiedResultSetTestSnapshotCloseFailure(YES);
+	NSError *closeFailureError = nil;
+	MADVerifiedResult *closeFailed = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																				 options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																			cancellation:nil error:&closeFailureError];
+	MADVerifiedResultSetTestSnapshotCloseFailure(NO);
+	MAD_PASS(closeFailed == nil &&
+			 closeFailureError.domain == MADVerifiedResultErrorDomain &&
+			 [closeFailureError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"snapshot_close_failed"],
+			 "snapshot close failure refuses exactly once with snapshot_close_failed: %s", MADVRUTF8(closeFailureError));
+	MAD_PASS(MADVRSnapshotDirectories().count == beforeCloseFailure.count &&
+			 !MADVRDirectoryContainsPrefix(directory, @".mad-serve-pin-"),
+			 "snapshot close failure rolls back directory and pins");
+	// Recovery after the injected failure succeeds cleanly with no stale state.
+	error = nil;
+	MADVerifiedResult *afterCloseFailure = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																					  evidence:[pub evidenceWithNodeIdentifiers:@[]]
+																					   options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+																				  cancellation:nil error:&error];
+	MAD_PASS(afterCloseFailure != nil, "snapshot open recovers after close failure: %s", MADVRUTF8(error));
+	if (afterCloseFailure != nil) [afterCloseFailure closeWithError:NULL];
+
+	// 3. Damage/substitution between connection configuration and first open with
+	// fresh verification disabled: POSIX detects change and refuses before SQLite;
+	// Windows share-protected handle denies modification and reads verified A.
+	MAD_PASS(MADVRWritePrivateData(aData, rowURL), "source A restored for config race");
+	MAD_PASS(MADVRCreateSQLiteFile(bURL, 4242, MADVRStandardColumns(), MADVRStandardRowsB(), &error), "B source restored for config race");
+	for (NSUInteger mode = 0; mode < 2; mode++) {
+		NSArray<NSURL *> *before = MADVRSnapshotDirectories();
+		handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+															 evidence:[pub evidenceWithNodeIdentifiers:@[]]
+															  options:MADVROptions(MADVerifiedResultAdapterPrivateSnapshot, nil)
+														 cancellation:nil error:&error];
+		MAD_PASS(handle != nil, "config-race handle opens (mode=%lu)", (unsigned long)mode);
+		if (handle == nil) continue;
+		NSURL *snapshotDirectory = handle.snapshotDirectoryURL;
+		NSURL *snapshotFile = MADVRFirstMaddbInDirectory(snapshotDirectory);
+		id<MADVerifiedRowSource> source = (id<MADVerifiedRowSource>)handle;
+		id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:handle.generation freshContentVerification:NO error:&error];
+		MADDatabaseConnection *connection = lease != nil ? [lease newReadOnlyConnectionWithError:&error] : nil;
+		MAD_PASS(snapshotFile != nil && connection != nil, "config-race snapshot and configuration ready (mode=%lu)", (unsigned long)mode);
+		BOOL damaged = NO;
+		int denyError = 0;
+		if (snapshotFile != nil) {
+			if (mode == 0) {
+				damaged = MADVRWriteBytesInPlaceCapturingDenial(snapshotFile, bData, &denyError);
+			} else {
+				NSURL *replacementSource = [directory URLByAppendingPathComponent:@"config-race-b.maddb"];
+				damaged = MADVRWritePrivateData(bData, replacementSource) &&
+					MADVRReplaceAttemptCapturingDenial(replacementSource, snapshotFile, &denyError);
+			}
+		}
+		if (damaged) {
+			// POSIX path: damage/swap is present before first open; admission must
+			// refuse before SQLite is called and expose zero B.
+			NSData *pathNow = MADVRReadFile(snapshotFile);
+			MAD_PASS(pathNow != nil && [MADVRSHA256OfData(pathNow) isEqualToString:MADVRSHA256OfData(bData)],
+					 "config-race snapshot path damaged to B bytes (mode=%lu)", (unsigned long)mode);
+			__block BOOL sqliteHookFired = NO;
+			__block BOOL admissionHookFired = NO;
+			MADVerifiedRowAccessSetTestInterlock(^(NSString *stage) {
+				if ([stage isEqualToString:@"verified_sqlite_open"]) sqliteHookFired = YES;
+				if ([stage isEqualToString:@"verified_open_after_admission"]) admissionHookFired = YES;
+			});
+			NSError *raceError = nil;
+			MADDatabaseSqlite3 *opened = MADVROpenReadOnlyDatabase(connection, &raceError);
+			MADVerifiedRowAccessSetTestInterlock(nil);
+			MAD_PASS(opened == nil && raceError.code == MADDatabaseSqlite3ErrorConnectFailed,
+					 "config-race open refuses damaged snapshot: %s", MADVRUTF8(raceError));
+			MAD_PASS(!sqliteHookFired && !admissionHookFired,
+					 "config-race refusal occurs before SQLite/admission hook (sqlite=%d admission=%d)",
+					 (int)sqliteHookFired, (int)admissionHookFired);
+			MAD_PASS(handle.pendingConnectionCount == 0 && handle.leasedConnectionCount == 0,
+					 "config-race refusal balances connection counts");
+			MAD_PASS(handle.isInvalidated || handle.verificationState == MADReceiptV3VerificationStateContentInvalid,
+					 "config-race detects changed snapshot state");
+			[opened closeDatabaseConnectionIfOpen];
+		} else {
+			// Windows share protection expected denial; unlocked control proves
+			// harness replacement works elsewhere.
+			MAD_PASS(denyError != 0, "config-race snapshot damage/substitution denied with captured error=%d (mode=%lu)",
+					 denyError, (unsigned long)mode);
+			NSData *pathNow = MADVRReadFile(snapshotFile);
+			MAD_PASS(pathNow != nil && [MADVRSHA256OfData(pathNow) isEqualToString:MADVRSHA256OfData(aData)],
+					 "config-race denied modification leaves snapshot A");
+			NSError *readError = nil;
+			MADDatabaseSqlite3 *opened = MADVROpenReadOnlyDatabase(connection, &readError);
+			MAD_PASS(opened != nil && MADVRDatabaseReadsCanonicalAmount(opened, @"1250"),
+					 "config-race with denied modification reads verified A, zero B: %s", MADVRUTF8(readError));
+			[opened closeDatabaseConnectionIfOpen];
+		}
+		if (lease != nil) [lease releaseLease];
+		MAD_PASS([handle closeWithError:NULL], "config-race handle closes");
+		MAD_PASS(!handle.hasActivePins, "config-race handle releases pins");
+		if (snapshotDirectory != nil) {
+			MAD_PASS(![[NSFileManager defaultManager] fileExistsAtPath:snapshotDirectory.path],
+					 "config-race cleanup removes snapshot directory");
+		}
+		MAD_PASS(MADVRSnapshotDirectories().count == before.count,
+				 "config-race leaks no snapshot directory (mode=%lu)", (unsigned long)mode);
+	}
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineDescriptors,
+			 "snapshot finalization tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineDescriptors);
+#endif
+	MADVRRemoveDirectory(directory);
+}
+
+static void testVerifiedMapBudgetBoundsAndRelease(void) {
+	NSURL *directory = MADVRNewNamespace(@"map-budget");
+	MAD_PASS(directory != nil, "map-budget namespace created");
+	if (directory == nil) return;
+	NSError *error = nil;
+	MADVRPublication *pub = MADVRStandardPublication(@"b3b3b3b3-b3b3-4b3b-8b3b-b3b3b3b3b3b3",
+													@"83838383-8383-4383-8383-838383838383", MADVRStandardRowsA());
+	NSMutableDictionary *node13 = [pub newEntryWithGeneration:@"84848484-8484-4484-8484-848484848484"
+											 queryIdentifier:@"13" columns:MADVRStandardColumns()
+													 rows:MADVRStandardRowsA() tag:5151];
+	NSMutableDictionary *node14 = [pub newEntryWithGeneration:@"85858585-8585-4585-8585-858585858585"
+											 queryIdentifier:@"14" columns:MADVRStandardColumns()
+													 rows:MADVRStandardRowsA() tag:5152];
+	pub.nodes[@"13"] = node13;
+	pub.nodes[@"14"] = node14;
+	MAD_PASS([pub writeAllToDirectory:directory error:&error], "map-budget publication written");
+	uint64_t l0 = MADVRReadFile([directory URLByAppendingPathComponent:pub.root[@"columnMapFile"]]).length;
+	uint64_t l13 = MADVRReadFile([directory URLByAppendingPathComponent:node13[@"columnMapFile"]]).length;
+	uint64_t l14 = MADVRReadFile([directory URLByAppendingPathComponent:node14[@"columnMapFile"]]).length;
+	uint64_t total = l0 + l13 + l14;
+	uint64_t maxSingle = l0;
+	if (l13 > maxSingle) maxSingle = l13;
+	if (l14 > maxSingle) maxSingle = l14;
+	uint64_t maxTransient = l13 > l14 ? l13 : l14;
+	uint64_t transientCap = l0 + maxTransient;
+	MAD_PASS(l0 > 0 && l13 > 0 && l14 > 0, "map lengths positive (%llu/%llu/%llu)",
+			 (unsigned long long)l0, (unsigned long long)l13, (unsigned long long)l14);
+	NSArray<NSString *> *nodePlan = @[@"13", @"14"];
+#if !defined(_WIN32)
+	int baselineDescriptors = MADVROpenDescriptorCount();
+#endif
+	NSArray<NSURL *> *dirsBefore = MADVRSnapshotDirectories();
+
+	// 1. Exact boundary success for per-map and aggregate limits.
+	MADVerifiedResultSetTestMapLimits(maxSingle, total);
+	MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																			 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																			  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0", @"13", @"14"])
+																		 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "exact map-budget boundary success opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		MAD_PASS(handle.retainedMapBytes == total && handle.peakRetainedMapBytes == total,
+				 "exact boundary retains/peaks at total (%llu/%llu vs %llu)",
+				 (unsigned long long)handle.retainedMapBytes,
+				 (unsigned long long)handle.peakRetainedMapBytes,
+				 (unsigned long long)total);
+		MAD_PASS(handle.totalMapBytesVerified == total, "all map bytes verified exactly once at boundary");
+		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
+		NSError *readError = nil;
+		MAD_PASS(table != nil && MADVRRowsAreA(MADVRReadRows(table, &readError)),
+				 "boundary-success table reads exact A: %s", MADVRUTF8(readError));
+		[table closeConnections];
+		MAD_PASS([handle closeWithError:NULL], "boundary-success handle closes");
+		MAD_PASS(!handle.hasActivePins, "boundary-success handle releases pins");
+	}
+
+	// 2. Per-map overflow refuses before opening/hashing the map.
+	MADVerifiedResultSetTestMapLimits(l0 > 0 ? l0 - 1 : 0, total);
+	__block NSUInteger hashStages = 0;
+	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"map_hashed_before_parse"]) hashStages += 1;
+	});
+	NSError *oversizedError = nil;
+	MADVerifiedResult *oversized = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																				 options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																			cancellation:nil error:&oversizedError];
+	MADVerifiedResultSetTestInterlock(nil);
+	MAD_PASS(oversized == nil && [MADVRFailureCategory(oversizedError) isEqualToString:@"unsupported_publication"] &&
+			 [oversizedError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"column_map_too_large"],
+			 "per-map limit refuses before retention: %s", MADVRUTF8(oversizedError));
+	MAD_PASS(hashStages == 0, "per-map overflow never hashes/allocates map (%lu)", (unsigned long)hashStages);
+	MAD_PASS(!MADVRDirectoryContainsPrefix(directory, @".mad-serve-pin-"), "per-map overflow leaks no pins");
+
+	// 3. Aggregate checked arithmetic refuses before overlapping transient map
+	// retention; no allocation/map verification occurs beyond the first map.
+	MADVerifiedResultSetTestMapLimits(maxSingle, l0 + l13 - 1);
+	hashStages = 0;
+	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"map_hashed_before_parse"]) hashStages += 1;
+	});
+	NSError *aggregateError = nil;
+	MADVerifiedResult *aggregate = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																				evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																				 options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0", @"13", @"14"])
+																			cancellation:nil error:&aggregateError];
+	MADVerifiedResultSetTestInterlock(nil);
+	MAD_PASS(aggregate == nil && [MADVRFailureCategory(aggregateError) isEqualToString:@"unsupported_publication"] &&
+			 [aggregateError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"retained_map_bytes_exceeded"],
+			 "aggregate limit refuses before retention: %s", MADVRUTF8(aggregateError));
+	MAD_PASS(hashStages == 1, "aggregate overflow stops after first map before allocating second (%lu)",
+			 (unsigned long)hashStages);
+	MAD_PASS(!MADVRDirectoryContainsPrefix(directory, @".mad-serve-pin-"), "aggregate overflow leaks no pins");
+
+	// 4. Unselected maps are transient: retained bytes return to selected root,
+	// peak stays bounded by root + one transient map (not sum of all unselected).
+	MADVerifiedResultSetTestMapLimits(maxSingle, total);
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "unselected transient-release handle opens: %s", [[error description] UTF8String]);
+	if (handle != nil) {
+		MAD_PASS(handle.retainedMapBytes == l0,
+				 "unselected maps released immediately; retained is selected root only (%llu vs %llu)",
+				 (unsigned long long)handle.retainedMapBytes, (unsigned long long)l0);
+		MAD_PASS(handle.peakRetainedMapBytes == transientCap,
+				 "peak retention bounded by root + one transient map (%llu vs %llu)",
+				 (unsigned long long)handle.peakRetainedMapBytes, (unsigned long long)transientCap);
+		MAD_PASS(handle.totalMapBytesVerified == total, "all map bytes verified once despite transient release");
+		MAD_PASS([handle entryForQueryIdentifier:@"13"].verifiedColumnMapData == nil &&
+				 [handle entryForQueryIdentifier:@"14"].verifiedColumnMapData == nil,
+				 "unselected map buffers not retained after verification");
+		MAD_PASS([handle closeWithError:NULL], "transient-release handle closes");
+		MAD_PASS(!handle.hasActivePins, "transient-release handle releases pins");
+	}
+	// Exact transient cap succeeds; one byte less refuses before reading a
+	// transient unselected map.
+	MADVerifiedResultSetTestMapLimits(maxSingle, transientCap);
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil && handle.peakRetainedMapBytes == transientCap,
+			 "exact transient peak cap succeeds: %s", [[error description] UTF8String]);
+	if (handle != nil) [handle closeWithError:NULL];
+	MADVerifiedResultSetTestMapLimits(maxSingle, transientCap - 1);
+	hashStages = 0;
+	MADVerifiedResultSetTestInterlock(^(NSString *stage) {
+		if ([stage isEqualToString:@"map_hashed_before_parse"]) hashStages += 1;
+	});
+	error = NULL;
+	MADVerifiedResult *transientOverflow = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+																						 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+																						  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+																					 cancellation:nil error:&error];
+	MADVerifiedResultSetTestInterlock(nil);
+	MAD_PASS(transientOverflow == nil &&
+			 [error.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"retained_map_bytes_exceeded"],
+			 "transient cap overflow refuses before allocating unselected map: %s", MADVRUTF8(error));
+	MAD_PASS(hashStages == 1, "transient overflow stops before second map verification (%lu)", (unsigned long)hashStages);
+
+	// 5. Concurrent lazy loads reserve atomically; aggregate budget accounts for
+	// concurrent reservations and never exceeds the limit.
+	MADVerifiedResultSetTestMapLimits(maxSingle, total);
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "concurrent-lazy handle opens");
+	if (handle != nil) {
+		dispatch_group_t group = dispatch_group_create();
+		dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+		NSLock *resultLock = [[NSLock alloc] init];
+		NSMutableArray *lazyTables = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		NSMutableArray *lazyErrors = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"13" freshContentVerification:NO error:&localError];
+				[resultLock lock];
+				lazyTables[0] = table != nil ? (id)table : (id)[NSNull null];
+				lazyErrors[0] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"14" freshContentVerification:NO error:&localError];
+				[resultLock lock];
+				lazyTables[1] = table != nil ? (id)table : (id)[NSNull null];
+				lazyErrors[1] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_semaphore_signal(gate);
+		dispatch_semaphore_signal(gate);
+		long waitResult = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+		id lazy13 = lazyTables[0] != [NSNull null] ? lazyTables[0] : nil;
+		id lazy14 = lazyTables[1] != [NSNull null] ? lazyTables[1] : nil;
+		MAD_PASS(waitResult == 0 && lazy13 != nil && lazy14 != nil,
+				 "concurrent lazy loads both succeed within aggregate budget: %s / %s",
+				 MADVRUTF8(lazyErrors[0]), MADVRUTF8(lazyErrors[1]));
+		MAD_PASS(handle.retainedMapBytes == total && handle.peakRetainedMapBytes == total,
+				 "concurrent lazy reservations account to exact total (%llu peak %llu)",
+				 (unsigned long long)handle.retainedMapBytes, (unsigned long long)handle.peakRetainedMapBytes);
+		MAD_PASS(handle.retainedMapBytes <= total, "concurrent retained map bytes never exceed budget");
+		if (lazy13 != nil) {
+			NSError *e = nil;
+			MAD_PASS(MADVRRowsAreA(MADVRReadRows(lazy13, &e)), "concurrent lazy 13 reads A: %s", MADVRUTF8(e));
+			[lazy13 closeConnections];
+		}
+		if (lazy14 != nil) {
+			NSError *e = nil;
+			MAD_PASS(MADVRRowsAreA(MADVRReadRows(lazy14, &e)), "concurrent lazy 14 reads A: %s", MADVRUTF8(e));
+			[lazy14 closeConnections];
+		}
+		MAD_PASS([handle closeWithError:NULL], "concurrent-lazy handle closes");
+		MAD_PASS(!handle.hasActivePins && handle.retainedMapBytes == 0 && handle.peakRetainedMapBytes == 0,
+				 "concurrent-lazy cleanup resets budget and releases pins");
+	}
+	// Concurrent lazy contention where only one extra map fits: exactly one may
+	// succeed, the other refuses before exceeding the retained limit.
+	MADVerifiedResultSetTestMapLimits(maxSingle, transientCap);
+	handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
+														 evidence:[pub evidenceWithNodeIdentifiers:nodePlan]
+														  options:MADVROptions(MADVerifiedResultAdapterAutomatic, @[@"0"])
+													 cancellation:nil error:&error];
+	MAD_PASS(handle != nil, "contended-lazy handle opens");
+	if (handle != nil) {
+		dispatch_group_t group = dispatch_group_create();
+		dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+		NSLock *resultLock = [[NSLock alloc] init];
+		NSMutableArray *lazyTables = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		NSMutableArray *lazyErrors = [NSMutableArray arrayWithObjects:[NSNull null], [NSNull null], nil];
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"13" freshContentVerification:NO error:&localError];
+				[resultLock lock];
+				lazyTables[0] = table != nil ? (id)table : (id)[NSNull null];
+				lazyErrors[0] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				NSError *localError = nil;
+				MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"14" freshContentVerification:NO error:&localError];
+				[resultLock lock];
+				lazyTables[1] = table != nil ? (id)table : (id)[NSNull null];
+				lazyErrors[1] = localError != nil ? (id)localError : (id)[NSNull null];
+				[resultLock unlock];
+			}
+		});
+		dispatch_semaphore_signal(gate);
+		dispatch_semaphore_signal(gate);
+		long waitResult = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+		MAD_PASS(waitResult == 0, "contended lazy loads complete within bound");
+		id lazy13 = lazyTables[0] != [NSNull null] ? lazyTables[0] : nil;
+		id lazy14 = lazyTables[1] != [NSNull null] ? lazyTables[1] : nil;
+		BOOL oneSucceeded = (lazy13 != nil) != (lazy14 != nil);
+		MAD_PASS(oneSucceeded, "contended lazy loads admit exactly one additional retained map (13=%d 14=%d)",
+				 (int)(lazy13 != nil), (int)(lazy14 != nil));
+		NSError *refused = lazy13 == nil ? (NSError *)lazyErrors[0] : (NSError *)lazyErrors[1];
+		MAD_PASS([MADVRFailureCategory(refused) isEqualToString:@"unsupported_publication"] &&
+				 [refused.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"retained_map_bytes_exceeded"],
+				 "contended lazy overflow refuses cleanly before retention: %s", MADVRUTF8(refused));
+		MAD_PASS(handle.retainedMapBytes <= transientCap && handle.peakRetainedMapBytes <= transientCap,
+				 "contended lazy retained/peak stay within budget");
+		if (lazy13 != nil) [lazy13 closeConnections];
+		if (lazy14 != nil) [lazy14 closeConnections];
+		MAD_PASS([handle closeWithError:NULL], "contended-lazy handle closes");
+		MAD_PASS(!handle.hasActivePins && handle.retainedMapBytes == 0, "contended-lazy cleanup resets budget/pins");
+	}
+	MADVerifiedResultSetTestMapLimits(0, 0);
+	MAD_PASS(MADVRSnapshotDirectories().count == dirsBefore.count, "map-budget tests leak no snapshot directories");
+#if !defined(_WIN32)
+	MAD_PASS(MADVROpenDescriptorCount() == baselineDescriptors,
+			 "map-budget tests leak no descriptors (%d vs %d)",
+			 MADVROpenDescriptorCount(), baselineDescriptors);
 #endif
 	MADVRRemoveDirectory(directory);
 }
@@ -2602,6 +4570,11 @@ static void testOptInVerifiedResultBenchmark(void) {
 	X(testVerifiedConcurrencyPinsPruneAndUnverified) \
 	X(testVerifiedCancellationAndExportStagingAndLeaks) \
 	X(testVerifiedActiveDatabaseCoordinationAndLockPreservation) \
+	X(testVerifiedAdmissionBindingOwnershipAndRollback) \
+	X(testVerifiedLockOrderingBarriersAndConcurrentClose) \
+	X(testVerifiedErrorClassificationIndependence) \
+	X(testVerifiedSnapshotFinalizationAndBinding) \
+	X(testVerifiedMapBudgetBoundsAndRelease) \
 	X(testOptInVerifiedResultBenchmark)
 
 #define MAD_VR_DECLARE_TEST(name) static void name(void);

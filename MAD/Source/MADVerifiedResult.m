@@ -62,22 +62,79 @@ static const uint64_t MADVerifiedMaximumRetainedMapBytes = 256ULL * 1024 * 1024;
 // Bounded copy/hash chunk.
 static const size_t MADVerifiedIODefaultChunkBytes = 1024 * 1024;
 
-#pragma mark - Test interlock
+#pragma mark - Test interlock and bounded test limits
+
+static NSLock *MADVerifiedTestCoordinationLock(void) {
+	static NSLock *lock = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		lock = [[NSLock alloc] init];
+	});
+	return lock;
+}
 
 static void (^gMADVerifiedTestInterlock)(NSString *stage);
+static int gMADVerifiedTestInterlockInstalled;
+static uint64_t gMADVerifiedTestMaximumColumnMapBytes;
+static uint64_t gMADVerifiedTestMaximumRetainedMapBytes;
+static BOOL gMADVerifiedTestSnapshotCloseFailure;
+
+static uint64_t MADVerifiedMaximumColumnMapBytesValue(void) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	uint64_t value = gMADVerifiedTestMaximumColumnMapBytes;
+	[lock unlock];
+	return value > 0 ? value : MADVerifiedMaximumColumnMapBytes;
+}
+
+static uint64_t MADVerifiedMaximumRetainedMapBytesValue(void) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	uint64_t value = gMADVerifiedTestMaximumRetainedMapBytes;
+	[lock unlock];
+	return value > 0 ? value : MADVerifiedMaximumRetainedMapBytes;
+}
 
 void MADVerifiedResultSetTestInterlock(void (^block)(NSString *stage)) {
-	@synchronized ([MADVerifiedResult class]) {
-		gMADVerifiedTestInterlock = [block copy];
-	}
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	gMADVerifiedTestInterlock = [block copy];
+	__atomic_store_n(&gMADVerifiedTestInterlockInstalled, block != nil ? 1 : 0, __ATOMIC_RELEASE);
+	[lock unlock];
+}
+
+void MADVerifiedResultSetTestMapLimits(uint64_t maximumColumnMapBytes,
+									   uint64_t maximumRetainedMapBytes) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	gMADVerifiedTestMaximumColumnMapBytes = maximumColumnMapBytes;
+	gMADVerifiedTestMaximumRetainedMapBytes = maximumRetainedMapBytes;
+	[lock unlock];
+}
+
+void MADVerifiedResultSetTestSnapshotCloseFailure(BOOL failNextClose) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	gMADVerifiedTestSnapshotCloseFailure = failNextClose;
+	[lock unlock];
+}
+
+static BOOL MADVerifiedConsumeTestSnapshotCloseFailure(void) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	BOOL value = gMADVerifiedTestSnapshotCloseFailure;
+	gMADVerifiedTestSnapshotCloseFailure = NO;
+	[lock unlock];
+	return value;
 }
 
 static void MADVerifiedRunInterlock(NSString *stage) {
-	void (^block)(NSString *stage) = nil;
-	@synchronized ([MADVerifiedResult class]) {
-		block = gMADVerifiedTestInterlock;
-	}
-	if (block != nil) block(stage);
+	if (__atomic_load_n(&gMADVerifiedTestInterlockInstalled, __ATOMIC_ACQUIRE) == 0) return;
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	void (^block)(NSString *) = [gMADVerifiedTestInterlock copy];
+	[lock unlock];
+	if (block != NULL) block(stage);
 }
 
 #pragma mark - Errors
@@ -111,6 +168,16 @@ static NSError *MADVerifiedErrorForStorage(NSError *storageError, NSString *reas
 		}
 	}
 	return MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", reason, message, nil, storageError);
+}
+
+static BOOL MADVerifiedErrorIsCancellation(NSError *error) {
+	if (error == nil) return NO;
+	if ([error.domain isEqualToString:MADVerifiedResultErrorDomain] &&
+		error.code == MADVerifiedResultErrorCancelled) return YES;
+	if ([error.domain isEqualToString:MADStreamingSHA256ErrorDomain] &&
+		error.code == MADStreamingSHA256ErrorCancelled) return YES;
+	id reason = error.userInfo[MADVerifiedResultReasonErrorKey];
+	return [reason isKindOfClass:[NSString class]] && [(NSString *)reason isEqualToString:@"cancelled"];
 }
 
 #pragma mark - File safety and identity
@@ -251,10 +318,21 @@ static MADVerifiedFileIdentity MADVerifiedIdentityFromPath(NSString *path) {
 
 static int MADVerifiedRawOpenReadOnly(NSString *path) {
 #if defined(_WIN32)
+	// Deny write and delete sharing for the lifetime of this descriptor.  The
+	// verified snapshot is later opened by SQLite through its path on Windows;
+	// holding this read-only handle with FILE_SHARE_READ keeps the exact object
+	// accepted above unmodifiable and undeletable until cleanup closes it.
 	wchar_t *wide = MADVerifiedWidePath(path);
 	if (wide == NULL) return -1;
-	int fd = _wopen(wide, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+	HANDLE handle = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL,
+								OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) return -1;
+	int fd = _open_osfhandle((intptr_t)handle, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+	if (fd < 0) {
+		CloseHandle(handle);
+		return -1;
+	}
 	return fd;
 #else
 	return open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -281,6 +359,23 @@ static void MADVerifiedCloseFD(int *fd) {
 	_close(descriptor);
 #else
 	close(descriptor);
+#endif
+}
+
+static int MADVerifiedDuplicateDescriptor(int fd) {
+#if defined(_WIN32)
+	(void)fd;
+	return -1;
+#else
+	int duplicate = -1;
+#if defined(F_DUPFD_CLOEXEC)
+	duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+#endif
+	if (duplicate < 0) {
+		duplicate = dup(fd);
+		if (duplicate >= 0) (void)fcntl(duplicate, F_SETFD, FD_CLOEXEC);
+	}
+	return duplicate;
 #endif
 }
 
@@ -719,6 +814,11 @@ static BOOL MADVerifiedVerifyMapFile(NSURL *mapURL,
 	if (outMapData != NULL) *outMapData = nil;
 	if (outObservation != NULL) *outObservation = nil;
 	NSString *path = mapURL.path;
+	if (entry.integrity.columnMapBytes > MADVerifiedMaximumColumnMapBytesValue()) {
+		if (error) *error = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
+			@"The retained column map is too large for this build.", entry.generation, nil);
+		return NO;
+	}
 	if (!MADVerifiedCheckNoSidecars(path, @"column_map", entry.generation, error)) return NO;
 	MADVerifiedFileIdentity identity;
 	int fd = -1;
@@ -728,11 +828,6 @@ static BOOL MADVerifiedVerifyMapFile(NSURL *mapURL,
 		if (identity.size != entry.integrity.columnMapBytes) {
 			if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"column_map_length_mismatch",
 				@"The retained column map length disagrees with the receipt.", entry.generation, nil);
-			return NO;
-		}
-		if (entry.integrity.columnMapBytes > MADVerifiedMaximumColumnMapBytes) {
-			if (error) *error = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
-				@"The retained column map is too large for this build.", entry.generation, nil);
 			return NO;
 		}
 		NSData *mapData = nil;
@@ -803,13 +898,7 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				@"The verified snapshot could not be created.", nil, nil);
 		}
 		free(buffer);
-		if (writeFD >= 0) {
-#if defined(_WIN32)
-			_close(writeFD);
-#else
-			close(writeFD);
-#endif
-		}
+		MADVerifiedCloseFD(&writeFD);
 		return NO;
 	}
 	BOOL ok = NO;
@@ -848,20 +937,30 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 					@"The row database is longer than the receipt records.", nil, nil);
 				return NO;
 			}
-			if (![hasher updateWithBytes:buffer length:(NSUInteger)n cancellation:cancellation error:error]) {
-				if (error != NULL && *error != NULL &&
-					[(NSError *)*error isKindOfClass:[NSError class]] &&
-					[((NSError *)*error).domain isEqualToString:MADStreamingSHA256ErrorDomain] &&
-					((NSError *)*error).code == MADStreamingSHA256ErrorCancelled) {
-					*error = MADVerifiedError(MADVerifiedResultErrorCancelled, @"cancelled", @"cancelled",
-						@"The verified result operation was cancelled.", nil, error ? *error : nil);
-				} else if (error != NULL && *error == NULL) {
-					*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_hash_failed",
-						@"The row database could not be hashed for the verified snapshot.", nil, nil);
+			NSError *hashCause = nil;
+			if (![hasher updateWithBytes:buffer length:(NSUInteger)n cancellation:cancellation error:&hashCause]) {
+				if (error != NULL) {
+					if (hashCause != nil && MADVerifiedErrorIsCancellation(hashCause)) {
+						*error = MADVerifiedError(MADVerifiedResultErrorCancelled, @"cancelled", @"cancelled",
+							@"The verified result operation was cancelled.", nil, hashCause);
+					} else if (hashCause != nil) {
+						*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_hash_failed",
+							@"The row database could not be hashed for the verified snapshot.", nil, hashCause);
+					} else {
+						*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_hash_failed",
+							@"The row database could not be hashed for the verified snapshot.", nil, nil);
+					}
 				}
 				return NO;
 			}
-			if (!MADVerifiedRawWriteAll(writeFD, buffer, (size_t)n, error)) return NO;
+			NSError *writeCause = nil;
+			if (!MADVerifiedRawWriteAll(writeFD, buffer, (size_t)n, &writeCause)) {
+				if (error != NULL) {
+					*error = writeCause ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_write_failed",
+						@"The verified snapshot could not be written.", nil, nil);
+				}
+				return NO;
+			}
 			total += (uint64_t)n;
 		}
 		if (total != expectedLength) {
@@ -869,10 +968,11 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				@"The row database length disagrees with the receipt.", nil, nil);
 			return NO;
 		}
-		NSData *digest = [hasher finalizeDigestWithError:error];
+		NSError *finalizeCause = nil;
+		NSData *digest = [hasher finalizeDigestWithError:&finalizeCause];
 		if (digest == nil) {
-			if (error != NULL && *error == NULL) {
-				*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_hash_failed",
+			if (error != NULL) {
+				*error = finalizeCause ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_hash_failed",
 					@"The row database could not be hashed for the verified snapshot.", nil, nil);
 			}
 			return NO;
@@ -888,11 +988,23 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	} @finally {
 		free(buffer);
 		if (writeFD >= 0) {
+			int closeResult = -1;
 #if defined(_WIN32)
-			if (!ok) _close(writeFD); else _close(writeFD);
+			closeResult = _close(writeFD);
 #else
-			close(writeFD);
+			closeResult = close(writeFD);
 #endif
+			writeFD = -1;
+			if (MADVerifiedConsumeTestSnapshotCloseFailure() && closeResult == 0) {
+				closeResult = EIO;
+			}
+			if (closeResult != 0 && ok) {
+				ok = NO;
+				if (error != NULL && *error == NULL) {
+					*error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_close_failed",
+						@"The verified snapshot could not be closed.", nil, nil);
+				}
+			}
 		}
 	}
 	return ok;
@@ -970,6 +1082,102 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 
 #pragma mark - Internal state and lease
 
+/// Deferred notification queue: invalidation/cancellation publishes state under
+/// internal locks, returns handler blocks here, and the outermost operation runs
+/// them only after releasing verification/handle locks.
+@interface MADVerifiedPendingActions : NSObject {
+	NSMutableArray<void (^)(void)> *_blocks;
+}
+- (void)addBlock:(void (^)(void))block;
+- (NSArray<void (^)(void)> *)drainBlocks;
+- (void)absorbActions:(MADVerifiedPendingActions *)other;
+- (void)run;
+@end
+
+@implementation MADVerifiedPendingActions
+- (instancetype)init {
+	if (self = [super init]) {
+		_blocks = [[NSMutableArray alloc] init];
+	}
+	return self;
+}
+- (void)addBlock:(void (^)(void))block {
+	if (block != nil) {
+		@synchronized (self) {
+			[_blocks addObject:[block copy]];
+		}
+	}
+}
+- (NSArray<void (^)(void)> *)drainBlocks {
+	@synchronized (self) {
+		NSArray<void (^)(void)> *blocks = [_blocks copy];
+		[_blocks removeAllObjects];
+		return blocks;
+	}
+}
+- (void)absorbActions:(MADVerifiedPendingActions *)other {
+	if (other == nil) return;
+	NSArray<void (^)(void)> *blocks = [other drainBlocks];
+	if (blocks.count == 0) return;
+	@synchronized (self) {
+		[_blocks addObjectsFromArray:blocks];
+	}
+}
+- (void)run {
+	NSArray<void (^)(void)> *blocks = [self drainBlocks];
+	for (void (^block)(void) in blocks) {
+		block();
+	}
+}
+@end
+
+static NSString * const MADVerifiedActionStackThreadKey = @"MADVerifiedPendingActionStack";
+
+/// Callback queues are thread-local and nested.  A nested verification or
+/// invalidation joins its enclosing outer operation's queue so no handler runs
+/// while any verification/handle/lease lock remains held in the call chain.
+/// Documented lock order inside the handle is:
+///   state.verificationLock -> handle._lock -> lease._leaseLock.
+/// Callback handlers run after all of those locks are released; reader/table
+/// locks are never held while acquiring these core locks.
+static MADVerifiedPendingActions *MADVerifiedActionScopeBegin(void) {
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedActionStackThreadKey];
+	if (![stack isKindOfClass:[NSMutableArray class]]) {
+		stack = [[NSMutableArray alloc] init];
+		dictionary[MADVerifiedActionStackThreadKey] = stack;
+	}
+	MADVerifiedPendingActions *actions = [[MADVerifiedPendingActions alloc] init];
+	[stack addObject:actions];
+	return actions;
+}
+
+static MADVerifiedPendingActions *MADVerifiedEnsureActionScope(MADVerifiedPendingActions * __strong *slot) {
+	if (slot != NULL && *slot == nil) {
+		*slot = MADVerifiedActionScopeBegin();
+	}
+	return slot != NULL ? *slot : nil;
+}
+
+static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
+	if (actions == nil) return;
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedActionStackThreadKey];
+	if (stack.count > 0 && stack.lastObject == actions) {
+		[stack removeLastObject];
+		if (stack.count > 0) {
+			MADVerifiedPendingActions *parent = stack.lastObject;
+			[parent absorbActions:actions];
+			return;
+		}
+		[actions run];
+		return;
+	}
+	// Not the current top (should not occur for balanced scopes); run only after
+	// the caller has released its locks.
+	[actions run];
+}
+
 @class MADVerifiedEntryState;
 @interface MADVerifiedResultLease : NSObject <MADVerifiedRowLease>
 - (instancetype)initWithHandle:(MADVerifiedResult *)handle
@@ -977,6 +1185,9 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				   generation:(NSString *)generation;
 @property (nonatomic, readonly, copy) NSString *generation;
 @property (nonatomic, readonly) MADVerifiedEntryState *verifiedEntryState;
+- (nullable void (^)(void))markInvalidWithError:(NSError *)error;
+- (BOOL)tryReserveAdmission;
+- (void)releaseAdmissionCount;
 @end
 
 @interface MADVerifiedEntryState : NSObject
@@ -1047,7 +1258,11 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	uint64_t _totalMapBytesVerified;
 	uint64_t _totalRowBytesVerified;
 	uint64_t _totalSnapshotBytesCopied;
+	uint64_t _reservedMapBytes;
+	uint64_t _peakReservedMapBytes;
 	NSUInteger _openConnectionCount;
+	NSUInteger _pendingConnectionCount;
+	NSUInteger _activeVerifications;
 	MADReceiptV3VerificationState _verificationState;
 	NSString *_descriptorPathPrefix;
 }
@@ -1057,13 +1272,41 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 - (BOOL)revalidateLease:(MADVerifiedResultLease *)lease
 				  fresh:(BOOL)fresh
 				  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)revalidateEntryState:(MADVerifiedEntryState *)state
+					   fresh:(BOOL)fresh
+					   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)revalidateEntryStateLocked:(MADVerifiedEntryState *)state
+							 fresh:(BOOL)fresh
+					  actionsSlot:(MADVerifiedPendingActions * __strong *)actionsSlot
+							 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (BOOL)validatePathStateForEntryState:(MADVerifiedEntryState *)state
 								 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)validatePathStateLockedForEntryState:(MADVerifiedEntryState *)state
+								 actionsSlot:(MADVerifiedPendingActions * __strong *)actionsSlot
+									   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (nullable MADDatabaseConnection *)newConnectionForLease:(MADVerifiedResultLease *)lease
 													error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (nullable id<MADVerifiedConnectionAdmission>)admitConnectionForLease:(MADVerifiedResultLease *)lease
+													   sqliteFilename:(NSString *)sqliteFilename
+													 boundDatabaseURL:(NSURL *)boundDatabaseURL
+																 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)validatePendingAdmissionForLease:(MADVerifiedResultLease *)lease
+						   sqliteFilename:(NSString *)sqliteFilename
+						 boundDatabaseURL:(NSURL *)boundDatabaseURL
+						  includePathState:(BOOL)includePathState
+									  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)admissionDidOpenForLease:(MADVerifiedResultLease *)lease;
+- (void)admissionDidFinishForLease:(MADVerifiedResultLease *)lease wasOpen:(BOOL)wasOpen;
 - (void)leaseDidEnd:(MADVerifiedResultLease *)lease;
-- (void)connectionDidOpen:(MADVerifiedResultLease *)lease;
-- (void)connectionDidClose:(MADVerifiedResultLease *)lease;
+- (void)markEntryInvalid:(MADVerifiedEntryState *)state
+				   error:(NSError *)error
+				 actions:(MADVerifiedPendingActions *)actions;
+- (void)markHandleCancelledWithError:(NSError *)error
+							 actions:(MADVerifiedPendingActions *)actions;
+- (void)markAllLeasesInvalidWithError:(NSError *)error
+							  actions:(MADVerifiedPendingActions *)actions;
+- (BOOL)reserveMapBytes:(uint64_t)bytes error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (void)releaseMapBytes:(uint64_t)bytes;
 - (NSArray<MADVerifiedResultLease *> *)snapshotLeasesForEntry:(nullable MADVerifiedEntryState *)state;
 @end
 
@@ -1076,7 +1319,7 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	BOOL _invalidated;
 	BOOL _ended;
 	BOOL _consumerReleased;
-	BOOL _connectionOpen;
+	NSUInteger _admissionCount;
 	NSError *_failureError;
 	void (^_cancellationHandler)(void);
 }
@@ -1094,17 +1337,12 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	return self;
 }
 
-- (NSString *)generation {
-	return _generation;
-}
-
-- (MADVerifiedEntryState *)verifiedEntryState {
-	return _entryState;
-}
+- (NSString *)generation { return _generation; }
+- (MADVerifiedEntryState *)verifiedEntryState { return _entryState; }
 
 - (BOOL)isValid {
 	[_leaseLock lock];
-	BOOL valid = _valid && !_ended;
+	BOOL valid = _valid && !_ended && !_invalidated && !_consumerReleased;
 	[_leaseLock unlock];
 	return valid;
 }
@@ -1116,24 +1354,30 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	return failure;
 }
 
-- (void)invalidateWithError:(NSError *)error {
+- (nullable void (^)(void))markInvalidWithError:(NSError *)error {
 	[_leaseLock lock];
 	if (_ended || _invalidated) {
 		[_leaseLock unlock];
-		return;
+		return nil;
 	}
 	_invalidated = YES;
 	_valid = NO;
 	_failureError = [error copy];
 	void (^handler)(void) = _cancellationHandler;
+	_cancellationHandler = nil;
 	[_leaseLock unlock];
+	return handler;
+}
+
+- (void)invalidateWithError:(NSError *)error {
+	void (^handler)(void) = [self markInvalidWithError:error];
 	if (handler != nil) handler();
 }
 
 - (BOOL)revalidateWithFreshContentVerification:(BOOL)fresh
 										 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	[_leaseLock lock];
-	BOOL valid = _valid && !_ended;
+	BOOL valid = _valid && !_ended && !_invalidated && !_consumerReleased;
 	MADVerifiedResult *handle = _handle;
 	NSError *failure = [_failureError copy];
 	[_leaseLock unlock];
@@ -1147,7 +1391,7 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 
 - (nullable MADDatabaseConnection *)newReadOnlyConnectionWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	[_leaseLock lock];
-	BOOL valid = _valid && !_ended;
+	BOOL valid = _valid && !_ended && !_invalidated && !_consumerReleased;
 	MADVerifiedResult *handle = _handle;
 	[_leaseLock unlock];
 	if (!valid || handle == nil) {
@@ -1158,14 +1402,54 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	return [handle newConnectionForLease:self error:error];
 }
 
+- (nullable id<MADVerifiedConnectionAdmission>)admitConnectionWithSQLiteFilename:(NSString *)sqliteFilename
+																boundDatabaseURL:(NSURL *)boundDatabaseURL
+																			error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	[_leaseLock lock];
+	BOOL valid = _valid && !_ended && !_invalidated && !_consumerReleased;
+	MADVerifiedResult *handle = _handle;
+	[_leaseLock unlock];
+	if (!valid || handle == nil) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"lease_invalid",
+			@"The verified result lease is no longer valid.", _generation, nil);
+		return nil;
+	}
+	return [handle admitConnectionForLease:self
+							 sqliteFilename:sqliteFilename
+						   boundDatabaseURL:boundDatabaseURL
+									 error:error];
+}
+
 - (void)setCancellationHandler:(void (^)(void))handler {
 	[_leaseLock lock];
-	void (^previous)(void) = _cancellationHandler;
-	_cancellationHandler = [handler copy];
-	void (^invokeHandler)(void) = _invalidated && !_ended && handler != nil ? [handler copy] : nil;
+	void (^invokeHandler)(void) = nil;
+	if (_invalidated || _ended) {
+		_cancellationHandler = nil;
+		if (_invalidated && !_ended && handler != nil) invokeHandler = [handler copy];
+	} else {
+		_cancellationHandler = [handler copy];
+	}
 	[_leaseLock unlock];
-	(void)previous;
 	if (invokeHandler != nil) invokeHandler();
+}
+
+- (BOOL)tryReserveAdmission {
+	[_leaseLock lock];
+	if (!_valid || _invalidated || _ended || _consumerReleased) {
+		[_leaseLock unlock];
+		return NO;
+	}
+	_admissionCount += 1;
+	[_leaseLock unlock];
+	return YES;
+}
+
+- (void)releaseAdmissionCount {
+	[_leaseLock lock];
+	if (_admissionCount > 0) _admissionCount -= 1;
+	BOOL shouldEnd = (_admissionCount == 0) && (_consumerReleased || _invalidated);
+	[_leaseLock unlock];
+	if (shouldEnd) [self endLease];
 }
 
 - (void)releaseLease {
@@ -1175,31 +1459,8 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 		return;
 	}
 	_consumerReleased = YES;
-	BOOL shouldEnd = !_connectionOpen;
+	BOOL shouldEnd = (_admissionCount == 0);
 	[_leaseLock unlock];
-	if (shouldEnd) [self endLease];
-}
-
-- (void)verifiedConnectionDidOpen {
-	[_leaseLock lock];
-	BOOL ended = _ended;
-	_connectionOpen = !ended;
-	MADVerifiedResult *handle = _handle;
-	[_leaseLock unlock];
-	if (handle != nil) [handle connectionDidOpen:self];
-}
-
-- (void)verifiedConnectionDidClose {
-	[_leaseLock lock];
-	if (_ended) {
-		[_leaseLock unlock];
-		return;
-	}
-	_connectionOpen = NO;
-	BOOL shouldEnd = _consumerReleased || _invalidated;
-	MADVerifiedResult *handle = _handle;
-	[_leaseLock unlock];
-	if (handle != nil) [handle connectionDidClose:self];
 	if (shouldEnd) [self endLease];
 }
 
@@ -1217,6 +1478,213 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	_handle = nil;
 	[_leaseLock unlock];
 	if (handle != nil) [handle leaseDidEnd:self];
+}
+@end
+
+#pragma mark - Connection admission token
+
+@interface MADVerifiedConnectionAdmissionToken : NSObject <MADVerifiedConnectionAdmission> {
+	NSLock *_stateLock;
+	MADVerifiedResult *_handle;
+	MADVerifiedResultLease *_lease;
+	NSString *_generation;
+	MADVerifiedResultAdapter _adapter;
+	NSString *_requestedSQLiteFilename;
+	NSString *_sqliteFilename;
+	NSURL *_boundDatabaseURL;
+	int _duplicateFD;
+	BOOL _opened;
+	BOOL _opening;
+	BOOL _finished;
+}
+- (instancetype)initWithHandle:(MADVerifiedResult *)handle
+						 lease:(MADVerifiedResultLease *)lease
+					generation:(NSString *)generation
+					   adapter:(MADVerifiedResultAdapter)adapter
+	 requestedSQLiteFilename:(NSString *)requestedSQLiteFilename
+			 sqliteFilename:(NSString *)sqliteFilename
+			   boundDatabaseURL:(NSURL *)boundDatabaseURL
+				   duplicateFD:(int)duplicateFD;
+@end
+
+@implementation MADVerifiedConnectionAdmissionToken
+
+- (instancetype)initWithHandle:(MADVerifiedResult *)handle
+						 lease:(MADVerifiedResultLease *)lease
+					generation:(NSString *)generation
+					   adapter:(MADVerifiedResultAdapter)adapter
+	 requestedSQLiteFilename:(NSString *)requestedSQLiteFilename
+			 sqliteFilename:(NSString *)sqliteFilename
+			   boundDatabaseURL:(NSURL *)boundDatabaseURL
+				   duplicateFD:(int)duplicateFD {
+	if (self = [super init]) {
+		_stateLock = [[NSLock alloc] init];
+		_handle = handle;
+		_lease = lease;
+		_generation = [generation copy];
+		_adapter = adapter;
+		_requestedSQLiteFilename = [requestedSQLiteFilename copy];
+		_sqliteFilename = [sqliteFilename copy];
+		_boundDatabaseURL = [boundDatabaseURL copy];
+		_duplicateFD = duplicateFD;
+	}
+	return self;
+}
+
+- (NSString *)sqliteFilename { return _sqliteFilename; }
+- (NSURL *)boundDatabaseURL { return _boundDatabaseURL; }
+
+- (BOOL)admissionValidateBeforeOpenWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	[_stateLock lock];
+	if (_finished || _opening) {
+		[_stateLock unlock];
+		if (error != NULL) {
+			*error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"admission_finished",
+				@"The verified connection admission is no longer usable.", nil, nil);
+		}
+		return NO;
+	}
+	_opening = YES;
+	MADVerifiedResult *handle = _handle;
+	MADVerifiedResultLease *lease = _lease;
+	NSString *filename = _requestedSQLiteFilename;
+	NSURL *boundURL = _boundDatabaseURL;
+	[_stateLock unlock];
+	NSError *validationError = nil;
+	BOOL valid = handle != nil && lease != nil &&
+		[handle validatePendingAdmissionForLease:lease sqliteFilename:filename boundDatabaseURL:boundURL includePathState:NO error:&validationError];
+	[_stateLock lock];
+	if (_finished) {
+		_opening = NO;
+		[_stateLock unlock];
+		return NO;
+	}
+	if (!valid) {
+		_finished = YES;
+		_opening = NO;
+		int duplicateFD = _duplicateFD;
+		_duplicateFD = -1;
+		_handle = nil;
+		_lease = nil;
+		[_stateLock unlock];
+		if (handle != nil && lease != nil) [handle admissionDidFinishForLease:lease wasOpen:NO];
+		if (duplicateFD >= 0) MADVerifiedCloseFD(&duplicateFD);
+		if (error != NULL) {
+			*error = validationError ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"admission_invalid",
+				@"The verified connection admission is no longer valid.", nil, nil);
+		}
+		return NO;
+	}
+	_opening = NO;
+	[_stateLock unlock];
+	return YES;
+}
+
+- (BOOL)admissionDidOpen {
+	[_stateLock lock];
+	if (_finished || _opening) {
+		[_stateLock unlock];
+		return NO;
+	}
+	_opening = YES;
+	MADVerifiedResult *handle = _handle;
+	MADVerifiedResultLease *lease = _lease;
+	NSString *filename = _requestedSQLiteFilename;
+	NSURL *boundURL = _boundDatabaseURL;
+	[_stateLock unlock];
+	NSError *validationError = nil;
+	BOOL valid = handle != nil && lease != nil &&
+		[handle validatePendingAdmissionForLease:lease sqliteFilename:filename boundDatabaseURL:boundURL includePathState:NO error:&validationError];
+	[_stateLock lock];
+	if (_finished) {
+		_opening = NO;
+		[_stateLock unlock];
+		return NO;
+	}
+	if (!valid) {
+		// SQLite already opened and attached this token as its lifetime tracker;
+		// keep the pending admission reserved until that handle is actually
+		// destroyed by the caller's close path.
+		_opening = NO;
+		_opened = NO;
+		[_stateLock unlock];
+		return NO;
+	}
+	BOOL accepted = [handle admissionDidOpenForLease:lease];
+	if (!accepted) {
+		_opening = NO;
+		_opened = NO;
+		[_stateLock unlock];
+		return NO;
+	}
+	_opened = YES;
+	_opening = NO;
+	[_stateLock unlock];
+	return YES;
+}
+
+- (void)finishAdmission {
+	[_stateLock lock];
+	if (_finished) {
+		[_stateLock unlock];
+		return;
+	}
+	_finished = YES;
+	BOOL wasOpen = _opened;
+	MADVerifiedResult *handle = _handle;
+	MADVerifiedResultLease *lease = _lease;
+	int duplicateFD = _duplicateFD;
+	_duplicateFD = -1;
+	_handle = nil;
+	_lease = nil;
+	[_stateLock unlock];
+	if (handle != nil && lease != nil) [handle admissionDidFinishForLease:lease wasOpen:wasOpen];
+	if (duplicateFD >= 0) MADVerifiedCloseFD(&duplicateFD);
+}
+
+- (void)dealloc {
+	[self finishAdmission];
+}
+
+- (void)admissionDidFail { [self finishAdmission]; }
+- (void)admissionDidDestroy { [self finishAdmission]; }
+
+@end
+
+#pragma mark - Verified table binding
+
+@interface MADVerifiedTableBindingObject : NSObject <MADVerifiedTableBinding>
+@property (nonatomic, strong, readonly) MADVerifiedResult *handle;
+@property (nonatomic, strong, readonly) MADVerifiedEntryState *entryState;
+@property (nonatomic, copy, readonly) NSString *entryGeneration;
+@property (nonatomic, copy, readonly) NSURL *rowDatabaseURL;
+- (instancetype)initWithHandle:(MADVerifiedResult *)handle
+					entryState:(MADVerifiedEntryState *)entryState
+			   entryGeneration:(NSString *)generation
+				rowDatabaseURL:(NSURL *)rowURL;
+@end
+
+@implementation MADVerifiedTableBindingObject
+- (instancetype)initWithHandle:(MADVerifiedResult *)handle
+					entryState:(MADVerifiedEntryState *)entryState
+			   entryGeneration:(NSString *)generation
+				rowDatabaseURL:(NSURL *)rowURL {
+	if (self = [super init]) {
+		_handle = handle;
+		_entryState = entryState;
+		_entryGeneration = [generation copy];
+		_rowDatabaseURL = [rowURL copy];
+	}
+	return self;
+}
+- (nullable NSData *)columnMapData {
+	MADVerifiedResult *handle = self.handle;
+	if (handle == nil) return nil;
+	return [handle entryForGeneration:self.entryGeneration].verifiedColumnMapData;
+}
+- (nullable id<MADVerifiedRowLease>)newLeaseWithFreshContentVerification:(BOOL)fresh
+																	error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	return [self.handle leaseForEntryState:self.entryState fresh:fresh error:error];
 }
 @end
 
@@ -1289,7 +1757,12 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 - (NSArray<NSString *> *)warnings { return _warnings; }
 - (MADReceiptV3CheckedFacts)checkedFacts { return _checkedFacts; }
 - (MADVerifiedResultAdapter)adapterUsed { return _adapterUsed; }
-- (NSURL *)snapshotDirectoryURL { return _snapshotDirectoryURL; }
+- (NSURL *)snapshotDirectoryURL {
+	[_lock lock];
+	NSURL *url = _snapshotDirectoryURL;
+	[_lock unlock];
+	return url;
+}
 
 - (MADReceiptV3VerificationState)verificationState {
 	[_lock lock];
@@ -1323,6 +1796,20 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	return value;
 }
 
+- (uint64_t)retainedMapBytes {
+	[_lock lock];
+	uint64_t value = _reservedMapBytes;
+	[_lock unlock];
+	return value;
+}
+
+- (uint64_t)peakRetainedMapBytes {
+	[_lock lock];
+	uint64_t value = _peakReservedMapBytes;
+	[_lock unlock];
+	return value;
+}
+
 - (NSUInteger)activeLeaseCount {
 	[_lock lock];
 	NSUInteger count = _activeLeases.count;
@@ -1333,6 +1820,13 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 - (NSUInteger)leasedConnectionCount {
 	[_lock lock];
 	NSUInteger count = _openConnectionCount;
+	[_lock unlock];
+	return count;
+}
+
+- (NSUInteger)pendingConnectionCount {
+	[_lock lock];
+	NSUInteger count = _pendingConnectionCount;
 	[_lock unlock];
 	return count;
 }
@@ -1400,53 +1894,204 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	return result;
 }
 
-- (void)connectionDidOpen:(MADVerifiedResultLease *)lease {
-	(void)lease;
-	[_lock lock];
-	_openConnectionCount += 1;
-	[_lock unlock];
-}
-
-- (void)connectionDidClose:(MADVerifiedResultLease *)lease {
-	(void)lease;
-	[_lock lock];
-	if (_openConnectionCount > 0) _openConnectionCount -= 1;
-	[_lock unlock];
-}
-
 - (void)leaseDidEnd:(MADVerifiedResultLease *)lease {
 	[_lock lock];
 	[_activeLeases removeObject:lease];
-	BOOL shouldCleanup = (_invalidated || _closing) && _activeLeases.count == 0;
+	BOOL shouldCleanup = (_invalidated || _closing) && _activeLeases.count == 0 &&
+		_activeVerifications == 0 && _pendingConnectionCount == 0;
 	[_lock unlock];
 	if (shouldCleanup) [self cleanupResources];
 }
 
-- (void)invalidateEntry:(MADVerifiedEntryState *)state error:(NSError *)error {
+- (void)markEntryInvalid:(MADVerifiedEntryState *)state
+				   error:(NSError *)error
+				 actions:(MADVerifiedPendingActions *)actions {
 	if (state == nil) return;
-	BOOL contentFailure = YES;
+	NSMutableArray<MADVerifiedResultLease *> *leases = [NSMutableArray array];
 	[_lock lock];
 	if (state.invalidError == nil) state.invalidError = [error copy];
 	state.invalid = YES;
 	state.rowContentVerified = NO;
 	_verificationState = MADReceiptV3VerificationStateContentInvalid;
-	[_lock unlock];
-	NSArray<MADVerifiedResultLease *> *leases = [self snapshotLeasesForEntry:state];
-	for (MADVerifiedResultLease *lease in leases) {
-		[lease invalidateWithError:error];
+	for (MADVerifiedResultLease *lease in _activeLeases) {
+		if (lease.verifiedEntryState == state) [leases addObject:lease];
 	}
-	if (contentFailure) {
-		(void)error;
+	[_lock unlock];
+	for (MADVerifiedResultLease *lease in leases) {
+		void (^handler)(void) = [lease markInvalidWithError:error];
+		if (handler != nil) [actions addBlock:handler];
 	}
 }
 
-- (void)invalidateAllLeasesWithError:(NSError *)error {
+- (void)markAllLeasesInvalidWithError:(NSError *)error
+							  actions:(MADVerifiedPendingActions *)actions {
 	[_lock lock];
 	NSArray<MADVerifiedResultLease *> *leases = [_activeLeases allObjects];
 	[_lock unlock];
 	for (MADVerifiedResultLease *lease in leases) {
-		[lease invalidateWithError:error];
+		void (^handler)(void) = [lease markInvalidWithError:error];
+		if (handler != nil) [actions addBlock:handler];
 	}
+}
+
+- (void)markHandleCancelledWithError:(NSError *)error
+							 actions:(MADVerifiedPendingActions *)actions {
+	NSMutableArray<MADVerifiedResultLease *> *leases = [NSMutableArray array];
+	[_lock lock];
+	if (_invalidated || _closed) {
+		[_lock unlock];
+		return;
+	}
+	_invalidated = YES;
+	_failureError = [error copy];
+	_verificationState = MADReceiptV3VerificationStateCancelled;
+	for (MADVerifiedResultLease *lease in _activeLeases) [leases addObject:lease];
+	[_lock unlock];
+	for (MADVerifiedResultLease *lease in leases) {
+		void (^handler)(void) = [lease markInvalidWithError:error];
+		if (handler != nil) [actions addBlock:handler];
+	}
+	__weak MADVerifiedResult *weakSelf = self;
+	[actions addBlock:^{
+		MADVerifiedResult *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		[strongSelf->_lock lock];
+		BOOL shouldCleanup = (strongSelf->_invalidated || strongSelf->_closing) &&
+			strongSelf->_activeLeases.count == 0 && strongSelf->_activeVerifications == 0 &&
+			strongSelf->_pendingConnectionCount == 0;
+		[strongSelf->_lock unlock];
+		if (shouldCleanup) [strongSelf cleanupResources];
+	}];
+}
+
+- (void)invalidateEntry:(MADVerifiedEntryState *)state error:(NSError *)error {
+	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+	[self markEntryInvalid:state error:error actions:actions];
+	MADVerifiedActionScopeEnd(actions);
+}
+
+- (void)invalidateAllLeasesWithError:(NSError *)error {
+	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+	[self markAllLeasesInvalidWithError:error actions:actions];
+	MADVerifiedActionScopeEnd(actions);
+}
+
+- (BOOL)reserveMapBytes:(uint64_t)bytes error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	uint64_t maximum = MADVerifiedMaximumRetainedMapBytesValue();
+	[_lock lock];
+	BOOL ok = (bytes <= maximum) && (_reservedMapBytes <= maximum - bytes);
+	if (ok) {
+		_reservedMapBytes += bytes;
+		if (_reservedMapBytes > _peakReservedMapBytes) _peakReservedMapBytes = _reservedMapBytes;
+	}
+	[_lock unlock];
+	if (!ok) {
+		if (error != NULL) {
+			*error = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"retained_map_bytes_exceeded",
+				@"The publication's retained maps exceed this build's memory limit.", nil, nil);
+		}
+		return NO;
+	}
+	return YES;
+}
+
+- (void)releaseMapBytes:(uint64_t)bytes {
+	[_lock lock];
+	if (bytes >= _reservedMapBytes) _reservedMapBytes = 0;
+	else _reservedMapBytes -= bytes;
+	[_lock unlock];
+}
+
+- (BOOL)revalidateEntryStateLocked:(MADVerifiedEntryState *)state
+							 fresh:(BOOL)fresh
+					  actionsSlot:(MADVerifiedPendingActions * __strong *)actionsSlot
+							 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	[_lock lock];
+	BOOL handleClosed = _closed || _closing || _invalidated;
+	NSError *handleFailure = [_failureError copy];
+	BOOL (^cancellation)(void) = _cancellation;
+	BOOL entryInvalid = state.invalid;
+	NSError *entryFailure = [state.invalidError copy];
+	BOOL verified = state.rowContentVerified;
+	int rowFD = state.rowFD;
+	int snapshotFD = state.snapshotFD;
+	MADVerifiedFileIdentity rowIdentity = state.rowIdentity;
+	MADVerifiedFileIdentity snapshotIdentity = state.snapshotIdentity;
+	MADVerifiedResultAdapter adapter = state.rowAdapter;
+	[_lock unlock];
+	if (handleClosed) {
+		if (error != NULL) *error = handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+			@"The verified result handle is closed or invalidated.", state.generation, nil);
+		return NO;
+	}
+	if (MADVerifiedCancellationRequested(cancellation)) {
+		NSError *cancelled = MADVerifiedCancelledError();
+		[self markHandleCancelledWithError:cancelled actions:MADVerifiedEnsureActionScope(actionsSlot)];
+		if (error != NULL) *error = cancelled;
+		return NO;
+	}
+	if (entryInvalid) {
+		if (error != NULL) *error = entryFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+			@"The verified result entry is no longer valid.", state.generation, nil);
+		return NO;
+	}
+	if (!verified) {
+		NSError *notVerified = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_row_not_verified",
+			@"The result entry's row content has not been verified.", state.generation, nil);
+		if (error != NULL) *error = notVerified;
+		return NO;
+	}
+	int fd = (adapter == MADVerifiedResultAdapterDescriptorPath) ? rowFD : snapshotFD;
+	MADVerifiedFileIdentity expected = (adapter == MADVerifiedResultAdapterDescriptorPath) ? rowIdentity : snapshotIdentity;
+	if (fd < 0) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_descriptor_closed",
+			@"The verified result descriptor is no longer open.", state.generation, nil);
+		return NO;
+	}
+	MADVerifiedFileIdentity current = MADVerifiedIdentityFromFD(fd);
+	if (!MADVerifiedFileIdentityEqual(&expected, &current)) {
+		NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_identity_changed",
+			@"The verified row database changed after verification.", state.generation, nil);
+		[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(actionsSlot)];
+		if (error != NULL) *error = changed;
+		return NO;
+	}
+	if (fresh) {
+		if (![self validatePathStateLockedForEntryState:state actionsSlot:actionsSlot error:error]) return NO;
+		NSError *hashError = nil;
+		if (!MADVerifiedHashDescriptor(fd, state.receiptEntry.integrity.rowFileBytes,
+									   state.receiptEntry.integrity.rowFileSha256, cancellation, NULL, &hashError)) {
+			MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(fd);
+			BOOL cancelledCause = MADVerifiedErrorIsCancellation(hashError);
+			if (hashError == nil) {
+				hashError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"row_file_hash_failed",
+					@"The verified row database could not be hashed to the recorded length.", state.generation, nil);
+			}
+			if (!MADVerifiedFileIdentityEqual(&expected, &after) && !cancelledCause) {
+				hashError = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
+					@"The verified row database changed during verification.", state.generation, hashError);
+			}
+			if (cancelledCause) {
+				[self markHandleCancelledWithError:hashError actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			} else {
+				[self markEntryInvalid:state error:hashError actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			}
+			if (error != NULL) *error = hashError;
+			return NO;
+		}
+		MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(fd);
+		if (!MADVerifiedFileIdentityEqual(&expected, &after)) {
+			NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
+				@"The verified row database changed during verification.", state.generation, nil);
+			[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			if (error != NULL) *error = changed;
+			return NO;
+		}
+		[_lock lock];
+		_totalRowBytesVerified += state.receiptEntry.integrity.rowFileBytes;
+		[_lock unlock];
+	}
+	return YES;
 }
 
 - (BOOL)revalidateEntryState:(MADVerifiedEntryState *)state
@@ -1457,160 +2102,92 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 			@"The requested result entry is not part of this verified publication.", nil, nil);
 		return NO;
 	}
+	MADVerifiedPendingActions *actions = nil;
+	BOOL result = NO;
 	[state.verificationLock lock];
 	@try {
-		[_lock lock];
-		BOOL handleClosed = _closed || _closing || _invalidated;
-		NSError *handleFailure = [_failureError copy];
-		BOOL (^cancellation)(void) = _cancellation;
-		BOOL entryInvalid = state.invalid;
-		NSError *entryFailure = [state.invalidError copy];
-		BOOL verified = state.rowContentVerified;
-		int rowFD = state.rowFD;
-		int snapshotFD = state.snapshotFD;
-		MADVerifiedFileIdentity rowIdentity = state.rowIdentity;
-		MADVerifiedFileIdentity snapshotIdentity = state.snapshotIdentity;
-		MADVerifiedResultAdapter adapter = state.rowAdapter;
-		[_lock unlock];
-		if (handleClosed) {
-			if (error != NULL) *error = handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
-				@"The verified result handle is closed or invalidated.", state.generation, nil);
-			return NO;
-		}
-		if (MADVerifiedCancellationRequested(cancellation)) {
-			NSError *cancelled = MADVerifiedCancelledError();
-			[self cancelWithError:cancelled];
-			if (error != NULL) *error = cancelled;
-			return NO;
-		}
-		if (entryInvalid) {
-			if (error != NULL) *error = entryFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
-				@"The verified result entry is no longer valid.", state.generation, nil);
-			return NO;
-		}
-		if (!verified) {
-			NSError *notVerified = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_row_not_verified",
-				@"The result entry's row content has not been verified.", state.generation, nil);
-			if (error != NULL) *error = notVerified;
-			return NO;
-		}
-		int fd = (adapter == MADVerifiedResultAdapterDescriptorPath) ? rowFD : snapshotFD;
-		MADVerifiedFileIdentity expected = (adapter == MADVerifiedResultAdapterDescriptorPath) ? rowIdentity : snapshotIdentity;
-		if (fd < 0) {
-			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_descriptor_closed",
-				@"The verified result descriptor is no longer open.", state.generation, nil);
-			return NO;
-		}
-		MADVerifiedFileIdentity current = MADVerifiedIdentityFromFD(fd);
-		if (!MADVerifiedFileIdentityEqual(&expected, &current)) {
-			NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_identity_changed",
-				@"The verified row database changed after verification.", state.generation, nil);
-			[self invalidateEntry:state error:changed];
-			if (error != NULL) *error = changed;
-			return NO;
-		}
-		if (fresh) {
-			// Pathname/sidecar/privacy checks are operation-boundary checks; a
-			// connection already holds the verified descriptor or snapshot and must
-			// not repeat full path validation for every row.
-			if (![self validatePathStateForEntryState:state error:error]) return NO;
-			NSError *hashError = nil;
-			if (!MADVerifiedHashDescriptor(fd, state.receiptEntry.integrity.rowFileBytes,
-										   state.receiptEntry.integrity.rowFileSha256, cancellation, NULL, &hashError)) {
-				MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(fd);
-				if (!MADVerifiedFileIdentityEqual(&expected, &after) && hashError != nil &&
-					![hashError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"cancelled"]) {
-					hashError = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
-						@"The verified row database changed during verification.", state.generation, hashError);
-				}
-				if (hashError != nil && [hashError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"cancelled"]) {
-					[self cancelWithError:hashError];
-				} else {
-					[self invalidateEntry:state error:hashError];
-				}
-				if (error != NULL) *error = hashError;
-				return NO;
-			}
-			MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(fd);
-			if (!MADVerifiedFileIdentityEqual(&expected, &after)) {
-				NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
-					@"The verified row database changed during verification.", state.generation, nil);
-				[self invalidateEntry:state error:changed];
-				if (error != NULL) *error = changed;
-				return NO;
-			}
-			[_lock lock];
-			_totalRowBytesVerified += state.receiptEntry.integrity.rowFileBytes;
-			[_lock unlock];
-		}
-		return YES;
+		result = [self revalidateEntryStateLocked:state fresh:fresh actionsSlot:&actions error:error];
 	} @finally {
 		[state.verificationLock unlock];
 	}
+	if (actions != nil) MADVerifiedActionScopeEnd(actions);
+	return result;
+}
+
+- (BOOL)validatePathStateLockedForEntryState:(MADVerifiedEntryState *)state
+								 actionsSlot:(MADVerifiedPendingActions * __strong *)actionsSlot
+									   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	[_lock lock];
+	BOOL handleBad = _closed || _closing || _invalidated;
+	BOOL entryInvalid = state.invalid;
+	NSError *failure = [state.invalidError copy];
+	MADVerifiedResultAdapter adapter = state.rowAdapter;
+	NSURL *rowURL = state.rowURL;
+	MADVerifiedFileIdentity rowIdentity = state.rowIdentity;
+	NSURL *snapshotURL = state.snapshotURL;
+	MADVerifiedFileIdentity snapshotIdentity = state.snapshotIdentity;
+	[_lock unlock];
+	if (handleBad) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+			@"The verified result handle is closed or invalidated.", state.generation, nil);
+		return NO;
+	}
+	if (entryInvalid) {
+		if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+			@"The verified result entry is no longer valid.", state.generation, nil);
+		return NO;
+	}
+	if (adapter == MADVerifiedResultAdapterDescriptorPath) {
+#if !defined(_WIN32)
+		struct stat pathStat;
+		if (stat(rowURL.path.fileSystemRepresentation, &pathStat) == 0 &&
+			(uint64_t)pathStat.st_dev == rowIdentity.dev && (uint64_t)pathStat.st_ino == rowIdentity.ino) {
+			NSError *sidecarError = nil;
+			if (!MADVerifiedCheckNoSidecars(rowURL.path, @"row_file", state.generation, &sidecarError)) {
+				[self markEntryInvalid:state error:sidecarError actions:MADVerifiedEnsureActionScope(actionsSlot)];
+				if (error != NULL) *error = sidecarError;
+				return NO;
+			}
+		}
+#endif
+	} else if (snapshotURL != nil) {
+		NSError *storageError = nil;
+		if (![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError]) {
+			NSError *snapshotFailure = MADVerifiedErrorForStorage(storageError, @"snapshot_unavailable",
+				@"The verified snapshot is no longer available.");
+			[self markEntryInvalid:state error:snapshotFailure actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			if (error != NULL) *error = snapshotFailure;
+			return NO;
+		}
+		MADVerifiedFileIdentity pathIdentity = MADVerifiedIdentityFromPath(snapshotURL.path);
+		if (!MADVerifiedFileIdentityEqual(&snapshotIdentity, &pathIdentity)) {
+			NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_path_changed",
+				@"The verified snapshot changed after verification.", state.generation, nil);
+			[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			if (error != NULL) *error = changed;
+			return NO;
+		}
+	}
+	return YES;
 }
 
 - (BOOL)validatePathStateForEntryState:(MADVerifiedEntryState *)state
 								 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (state == nil) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
+			@"The requested result entry is not part of this verified publication.", nil, nil);
+		return NO;
+	}
+	MADVerifiedPendingActions *actions = nil;
+	BOOL result = NO;
 	[state.verificationLock lock];
 	@try {
-		[_lock lock];
-		BOOL handleBad = _closed || _closing || _invalidated;
-		BOOL entryInvalid = state.invalid;
-		NSError *failure = [state.invalidError copy];
-		MADVerifiedResultAdapter adapter = state.rowAdapter;
-		NSURL *rowURL = state.rowURL;
-		MADVerifiedFileIdentity rowIdentity = state.rowIdentity;
-		NSURL *snapshotURL = state.snapshotURL;
-		MADVerifiedFileIdentity snapshotIdentity = state.snapshotIdentity;
-		[_lock unlock];
-		if (handleBad) {
-			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
-				@"The verified result handle is closed or invalidated.", state.generation, nil);
-			return NO;
-		}
-		if (entryInvalid) {
-			if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
-				@"The verified result entry is no longer valid.", state.generation, nil);
-			return NO;
-		}
-		if (adapter == MADVerifiedResultAdapterDescriptorPath) {
-			// If the pathname still names the verified inode, any sidecar would make
-			// the published bytes unfinalized; a replacement pathname does not divert
-			// the descriptor-bound connection.
-	#if !defined(_WIN32)
-			struct stat pathStat;
-			if (stat(rowURL.path.fileSystemRepresentation, &pathStat) == 0 &&
-				(uint64_t)pathStat.st_dev == rowIdentity.dev && (uint64_t)pathStat.st_ino == rowIdentity.ino) {
-				NSError *sidecarError = nil;
-				if (!MADVerifiedCheckNoSidecars(rowURL.path, @"row_file", state.generation, &sidecarError)) {
-					[self invalidateEntry:state error:sidecarError];
-					if (error != NULL) *error = sidecarError;
-					return NO;
-				}
-			}
-	#endif
-		} else if (snapshotURL != nil) {
-			NSError *storageError = nil;
-			if (![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError]) {
-				NSError *snapshotFailure = MADVerifiedErrorForStorage(storageError, @"snapshot_unavailable",
-					@"The verified snapshot is no longer available.");
-				[self invalidateEntry:state error:snapshotFailure];
-				if (error != NULL) *error = snapshotFailure;
-				return NO;
-			}
-			MADVerifiedFileIdentity pathIdentity = MADVerifiedIdentityFromPath(snapshotURL.path);
-			if (!MADVerifiedFileIdentityEqual(&snapshotIdentity, &pathIdentity)) {
-				NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_path_changed",
-					@"The verified snapshot changed after verification.", state.generation, nil);
-				[self invalidateEntry:state error:changed];
-				if (error != NULL) *error = changed;
-				return NO;
-			}
-		}
-		return YES;
+		result = [self validatePathStateLockedForEntryState:state actionsSlot:&actions error:error];
 	} @finally {
 		[state.verificationLock unlock];
 	}
+	if (actions != nil) MADVerifiedActionScopeEnd(actions);
+	return result;
 }
 
 - (BOOL)revalidateEntryForQueryIdentifier:(NSString *)queryIdentifier
@@ -1635,23 +2212,393 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 }
 
 - (MADDatabaseConnection *)newConnectionForLease:(MADVerifiedResultLease *)lease
-										   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+											   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	MADVerifiedEntryState *state = lease.verifiedEntryState;
-	if (![self revalidateEntryState:state fresh:NO error:error]) return nil;
-	if (![self validatePathStateForEntryState:state error:error]) return nil;
+	if (state == nil) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
+			@"The requested result entry is not part of this verified publication.", nil, nil);
+		return nil;
+	}
+	[state.verificationLock lock];
 	[_lock lock];
-	BOOL usable = !_closed && !_closing && !_invalidated && !state.invalid && state.rowContentVerified;
+	BOOL usable = !_closed && !_closing && !_invalidated && !state.invalid &&
+		state.rowContentVerified && state.mapData != nil &&
+		state.sqliteFilename.length > 0 && state.boundDatabaseURL != nil;
 	NSString *sqliteFilename = [state.sqliteFilename copy];
 	NSURL *boundURL = state.boundDatabaseURL;
+	NSString *generation = state.generation;
 	[_lock unlock];
-	if (!usable || sqliteFilename.length == 0 || boundURL == nil) {
+	[state.verificationLock unlock];
+	if (!usable) {
 		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_refused",
-			@"The verified result cannot supply a connection.", state.generation, nil);
+			@"The verified result cannot supply a connection.", generation, nil);
 		return nil;
 	}
 	return [[MADDatabaseConnectionSqlite3 alloc] initWithVerifiedSQLiteFilename:sqliteFilename
 															   boundDatabaseURL:boundURL
 																  verifiedLease:lease];
+}
+
+- (nullable id<MADVerifiedConnectionAdmission>)admitConnectionForLease:(MADVerifiedResultLease *)lease
+													   sqliteFilename:(NSString *)sqliteFilename
+													 boundDatabaseURL:(NSURL *)boundDatabaseURL
+																 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	MADVerifiedEntryState *state = lease.verifiedEntryState;
+	if (state == nil) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
+			@"The requested result entry is not part of this verified publication.", nil, nil);
+		return nil;
+	}
+	MADVerifiedPendingActions *actions = nil;
+	id<MADVerifiedConnectionAdmission> token = nil;
+	[state.verificationLock lock];
+	@try {
+		[_lock lock];
+		BOOL handleBad = _closed || _closing || _invalidated;
+		NSError *handleFailure = [_failureError copy];
+		BOOL (^cancellation)(void) = _cancellation;
+		BOOL entryBad = state.invalid || !state.rowContentVerified;
+		NSError *entryFailure = [state.invalidError copy];
+		NSString *currentFilename = [state.sqliteFilename copy];
+		NSURL *currentURL = state.boundDatabaseURL;
+		MADVerifiedResultAdapter adapter = state.rowAdapter;
+		MADVerifiedFileIdentity rowIdentity = state.rowIdentity;
+		MADVerifiedFileIdentity snapshotIdentity = state.snapshotIdentity;
+		int rowFD = state.rowFD;
+		int snapshotFD = state.snapshotFD;
+		NSURL *snapshotURL = state.snapshotURL;
+		NSURL *rowURL = state.rowURL;
+		NSData *mapData = state.mapData;
+		MADReceiptV3ResultEntry *receiptEntry = state.receiptEntry;
+		NSString *descriptorPrefix = [self descriptorPathPrefixLocked];
+		[_lock unlock];
+		if (handleBad) {
+			if (error != NULL) *error = handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+				@"The verified result handle is closed or invalidated.", state.generation, nil);
+			return nil;
+		}
+		if (entryBad) {
+			if (error != NULL) *error = entryFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+				@"The verified result entry is no longer valid.", state.generation, nil);
+			return nil;
+		}
+		if (currentFilename.length == 0 || currentURL == nil || mapData == nil ||
+			![sqliteFilename isEqualToString:currentFilename] || ![boundDatabaseURL isEqual:currentURL]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_configuration_stale",
+				@"The verified result connection configuration is stale or substituted.", state.generation, nil);
+			return nil;
+		}
+		if ((uint64_t)mapData.length != receiptEntry.integrity.columnMapBytes ||
+			state.observedColumnMapSha256 == nil ||
+			![state.observedColumnMapSha256 isEqualToString:receiptEntry.integrity.columnMapSha256]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorReceiptInvalid, @"inconsistent_metadata", @"map_binding_mismatch",
+				@"The verified connection does not match the entry's retained map.", state.generation, nil);
+			return nil;
+		}
+		if (MADVerifiedCancellationRequested(cancellation)) {
+			NSError *cancelled = MADVerifiedCancelledError();
+			[self markHandleCancelledWithError:cancelled actions:MADVerifiedEnsureActionScope(&actions)];
+			if (error != NULL) *error = cancelled;
+			return nil;
+		}
+		MADVerifiedFileIdentity expected = (adapter == MADVerifiedResultAdapterDescriptorPath) ? rowIdentity : snapshotIdentity;
+		int fd = (adapter == MADVerifiedResultAdapterDescriptorPath) ? rowFD : snapshotFD;
+		if (adapter != MADVerifiedResultAdapterDescriptorPath && adapter != MADVerifiedResultAdapterPrivateSnapshot) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_configuration_stale",
+				@"The verified result connection configuration is stale or substituted.", state.generation, nil);
+			return nil;
+		}
+		MADVerifiedFileIdentity currentIdentity;
+		memset(&currentIdentity, 0, sizeof(currentIdentity));
+		if (fd >= 0) currentIdentity = MADVerifiedIdentityFromFD(fd);
+		if (fd < 0 || !MADVerifiedFileIdentityEqual(&expected, &currentIdentity)) {
+			NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"connection_identity_changed",
+				@"The verified row database changed after verification.", state.generation, nil);
+			[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(&actions)];
+			if (error != NULL) *error = changed;
+			return nil;
+		}
+		if (adapter == MADVerifiedResultAdapterDescriptorPath) {
+#if !defined(_WIN32)
+			struct stat pathStat;
+			if (rowURL != nil && stat(rowURL.path.fileSystemRepresentation, &pathStat) == 0 &&
+				(uint64_t)pathStat.st_dev == rowIdentity.dev && (uint64_t)pathStat.st_ino == rowIdentity.ino) {
+				NSError *sidecarError = nil;
+				if (!MADVerifiedCheckNoSidecars(rowURL.path, @"row_file", state.generation, &sidecarError)) {
+					[self markEntryInvalid:state error:sidecarError actions:MADVerifiedEnsureActionScope(&actions)];
+					if (error != NULL) *error = sidecarError;
+					return nil;
+				}
+			}
+#endif
+		} else {
+			NSError *storageError = nil;
+			if (snapshotURL == nil || ![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError]) {
+				NSError *snapshotFailure = MADVerifiedErrorForStorage(storageError, @"snapshot_unavailable",
+					@"The verified snapshot is no longer available.");
+				[self markEntryInvalid:state error:snapshotFailure actions:MADVerifiedEnsureActionScope(&actions)];
+				if (error != NULL) *error = snapshotFailure;
+				return nil;
+			}
+			MADVerifiedFileIdentity pathIdentity = MADVerifiedIdentityFromPath(snapshotURL.path);
+			if (!MADVerifiedFileIdentityEqual(&snapshotIdentity, &pathIdentity)) {
+				NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_path_changed",
+					@"The verified snapshot changed after verification.", state.generation, nil);
+				[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(&actions)];
+				if (error != NULL) *error = changed;
+				return nil;
+			}
+			// The finalized snapshot was fully hashed and length-checked against the
+			// receipt when it was accepted.  Subsequent admissions bind SQLite to
+			// that verified object: the descriptor URI uses snapshotFD on POSIX and
+			// the read-only share-denying handle prevents modification/replacement on
+			// Windows.  Identity checks below are cheap metadata/size checks; no
+			// whole-file hash or pathname scan is repeated per connection.
+			MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(snapshotFD);
+			MADVerifiedFileIdentity afterPath = MADVerifiedIdentityFromPath(snapshotURL.path);
+			if (!MADVerifiedFileIdentityEqual(&snapshotIdentity, &after) ||
+				!MADVerifiedFileIdentityEqual(&snapshotIdentity, &afterPath)) {
+				NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_changed_after_verification",
+					@"The verified snapshot changed after verification.", state.generation, nil);
+				[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(&actions)];
+				if (error != NULL) *error = changed;
+				return nil;
+			}
+		}
+		int duplicateFD = -1;
+		NSString *authoritativeFilename = currentFilename;
+		if (adapter == MADVerifiedResultAdapterDescriptorPath) {
+#if defined(_WIN32)
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorAdapterUnavailable, @"unsupported_publication", @"descriptor_path_unavailable",
+				@"Descriptor-bound verified connections are not available on this platform.", state.generation, nil);
+			return nil;
+#else
+			// Every connection gets its own descriptor number so concurrent
+			// pathname stat/open operations in SQLite and integrity checks never
+			// target the same /dev/fd/N node (macOS races on shared /dev/fd paths).
+			duplicateFD = MADVerifiedDuplicateDescriptor(rowFD);
+			MADVerifiedFileIdentity duplicateIdentity;
+			memset(&duplicateIdentity, 0, sizeof(duplicateIdentity));
+			if (duplicateFD >= 0) duplicateIdentity = MADVerifiedIdentityFromFD(duplicateFD);
+			if (duplicateFD < 0 || !MADVerifiedFileIdentityEqual(&rowIdentity, &duplicateIdentity)) {
+				if (duplicateFD >= 0) MADVerifiedCloseFD(&duplicateFD);
+				if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"descriptor_duplicate_failed",
+					@"The verified row descriptor could not be duplicated for the connection.", state.generation, nil);
+				return nil;
+			}
+			authoritativeFilename = [NSString stringWithFormat:@"file:%@%d?mode=ro&immutable=1", descriptorPrefix ?: @"", duplicateFD];
+#endif
+		}
+		[_lock lock];
+		BOOL stillLive = !_closed && !_closing && !_invalidated && !state.invalid &&
+			state.rowContentVerified && [currentFilename isEqualToString:state.sqliteFilename] &&
+			[currentURL isEqual:state.boundDatabaseURL];
+		if (!stillLive) {
+			[_lock unlock];
+			if (duplicateFD >= 0) MADVerifiedCloseFD(&duplicateFD);
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_refused",
+				@"The verified result cannot supply a connection.", state.generation, nil);
+			return nil;
+		}
+		if (![lease tryReserveAdmission]) {
+			[_lock unlock];
+			if (duplicateFD >= 0) MADVerifiedCloseFD(&duplicateFD);
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"lease_invalid",
+				@"The verified result lease is no longer valid.", state.generation, nil);
+			return nil;
+		}
+		_pendingConnectionCount += 1;
+		MADVerifiedConnectionAdmissionToken *admission =
+			[[MADVerifiedConnectionAdmissionToken alloc] initWithHandle:self
+																 lease:lease
+															generation:state.generation
+															   adapter:adapter
+											 requestedSQLiteFilename:currentFilename
+													 sqliteFilename:authoritativeFilename
+												   boundDatabaseURL:currentURL
+														   duplicateFD:duplicateFD];
+		if (admission == nil) {
+			if (_pendingConnectionCount > 0) _pendingConnectionCount -= 1;
+			[_lock unlock];
+			if (duplicateFD >= 0) MADVerifiedCloseFD(&duplicateFD);
+			[lease releaseAdmissionCount];
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"admission_alloc_failed",
+				@"The verified result admission could not be allocated.", state.generation, nil);
+			return nil;
+		}
+		token = admission;
+		[_lock unlock];
+	} @finally {
+		[state.verificationLock unlock];
+		if (actions != nil) MADVerifiedActionScopeEnd(actions);
+	}
+	return token;
+}
+
+- (BOOL)validatePendingAdmissionForLease:(MADVerifiedResultLease *)lease
+						   sqliteFilename:(NSString *)sqliteFilename
+						 boundDatabaseURL:(NSURL *)boundDatabaseURL
+						  includePathState:(BOOL)includePathState
+									  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	MADVerifiedEntryState *state = lease.verifiedEntryState;
+	if (state == nil) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
+			@"The requested result entry is not part of this verified publication.", nil, nil);
+		return NO;
+	}
+	MADVerifiedPendingActions *actions = nil;
+	BOOL valid = NO;
+	[state.verificationLock lock];
+	@try {
+		[_lock lock];
+		if (_closed || _closing || _invalidated) {
+			NSError *failure = [_failureError copy];
+			[_lock unlock];
+			if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+				@"The verified result handle is closed or invalidated.", state.generation, nil);
+			return NO;
+		}
+		if (![lease isValid]) {
+			NSError *failure = [lease failureError];
+			[_lock unlock];
+			if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"lease_invalid",
+				@"The verified result lease is no longer valid.", state.generation, nil);
+			return NO;
+		}
+		if (state.invalid || !state.rowContentVerified) {
+			NSError *failure = [state.invalidError copy];
+			[_lock unlock];
+			if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+				@"The verified result entry is no longer valid.", state.generation, nil);
+			return NO;
+		}
+		NSString *currentFilename = state.sqliteFilename;
+		NSURL *currentURL = state.boundDatabaseURL;
+		NSData *mapData = state.mapData;
+		MADReceiptV3ResultEntry *receiptEntry = state.receiptEntry;
+		if (currentFilename.length == 0 || currentURL == nil || mapData == nil ||
+			![sqliteFilename isEqualToString:currentFilename] || ![boundDatabaseURL isEqual:currentURL]) {
+			[_lock unlock];
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_configuration_stale",
+				@"The verified result connection configuration is stale or substituted.", state.generation, nil);
+			return NO;
+		}
+		if ((uint64_t)mapData.length != receiptEntry.integrity.columnMapBytes ||
+			state.observedColumnMapSha256 == nil ||
+			![state.observedColumnMapSha256 isEqualToString:receiptEntry.integrity.columnMapSha256]) {
+			[_lock unlock];
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorReceiptInvalid, @"inconsistent_metadata", @"map_binding_mismatch",
+				@"The verified connection does not match the entry's retained map.", state.generation, nil);
+			return NO;
+		}
+		MADVerifiedResultAdapter adapter = state.rowAdapter;
+		if (adapter != MADVerifiedResultAdapterDescriptorPath &&
+			adapter != MADVerifiedResultAdapterPrivateSnapshot) {
+			[_lock unlock];
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_configuration_stale",
+				@"The verified result connection configuration is stale or substituted.", state.generation, nil);
+			return NO;
+		}
+		MADVerifiedFileIdentity expected = (adapter == MADVerifiedResultAdapterDescriptorPath) ? state.rowIdentity : state.snapshotIdentity;
+		int fd = (adapter == MADVerifiedResultAdapterDescriptorPath) ? state.rowFD : state.snapshotFD;
+		BOOL (^cancellation)(void) = _cancellation;
+		[_lock unlock];
+		if (MADVerifiedCancellationRequested(cancellation)) {
+			NSError *cancelled = MADVerifiedCancelledError();
+			[self markHandleCancelledWithError:cancelled actions:MADVerifiedEnsureActionScope(&actions)];
+			if (error != NULL) *error = cancelled;
+			return NO;
+		}
+		MADVerifiedFileIdentity currentIdentity;
+		memset(&currentIdentity, 0, sizeof(currentIdentity));
+		if (fd >= 0) currentIdentity = MADVerifiedIdentityFromFD(fd);
+		if (fd < 0 || !MADVerifiedFileIdentityEqual(&expected, &currentIdentity)) {
+			NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"connection_identity_changed",
+				@"The verified row database changed after verification.", state.generation, nil);
+			[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(&actions)];
+			if (error != NULL) *error = changed;
+			return NO;
+		}
+		if (includePathState) {
+			if (adapter == MADVerifiedResultAdapterPrivateSnapshot) {
+				NSURL *snapshotURL = state.snapshotURL;
+				MADVerifiedFileIdentity snapshotIdentity = state.snapshotIdentity;
+				NSError *storageError = nil;
+				MADVerifiedFileIdentity pathIdentity;
+				memset(&pathIdentity, 0, sizeof(pathIdentity));
+				if (snapshotURL != nil) pathIdentity = MADVerifiedIdentityFromPath(snapshotURL.path);
+				if (snapshotURL == nil ||
+					![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError] ||
+					!MADVerifiedFileIdentityEqual(&snapshotIdentity, &pathIdentity)) {
+					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_path_changed",
+						@"The verified snapshot changed after verification.", state.generation, storageError);
+					[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(&actions)];
+					if (error != NULL) *error = changed;
+					return NO;
+				}
+			} else {
+#if !defined(_WIN32)
+				NSURL *rowURL = state.rowURL;
+				struct stat pathStat;
+				if (rowURL != nil && stat(rowURL.path.fileSystemRepresentation, &pathStat) == 0 &&
+					(uint64_t)pathStat.st_dev == expected.dev && (uint64_t)pathStat.st_ino == expected.ino) {
+					NSError *sidecarError = nil;
+					if (!MADVerifiedCheckNoSidecars(rowURL.path, @"row_file", state.generation, &sidecarError)) {
+						[self markEntryInvalid:state error:sidecarError actions:MADVerifiedEnsureActionScope(&actions)];
+						if (error != NULL) *error = sidecarError;
+						return NO;
+					}
+				}
+#endif
+			}
+		}
+		[_lock lock];
+		BOOL stillValid = !_closed && !_closing && !_invalidated && !state.invalid &&
+			state.rowContentVerified && [lease isValid] &&
+			[currentFilename isEqualToString:state.sqliteFilename] &&
+			[currentURL isEqual:state.boundDatabaseURL];
+		[_lock unlock];
+		if (!stillValid) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"connection_refused",
+				@"The verified result cannot supply a connection.", state.generation, nil);
+			return NO;
+		}
+		valid = YES;
+	} @finally {
+		[state.verificationLock unlock];
+		if (actions != nil) MADVerifiedActionScopeEnd(actions);
+	}
+	return valid;
+}
+
+- (BOOL)admissionDidOpenForLease:(MADVerifiedResultLease *)lease {
+	[_lock lock];
+	BOOL live = !_closed && !_closing && !_invalidated;
+	BOOL leaseValid = live ? [lease isValid] : NO;
+	if (!leaseValid) {
+		[_lock unlock];
+		return NO;
+	}
+	if (_pendingConnectionCount > 0) _pendingConnectionCount -= 1;
+	_openConnectionCount += 1;
+	[_lock unlock];
+	return YES;
+}
+
+- (void)admissionDidFinishForLease:(MADVerifiedResultLease *)lease wasOpen:(BOOL)wasOpen {
+	[_lock lock];
+	if (wasOpen) {
+		if (_openConnectionCount > 0) _openConnectionCount -= 1;
+	} else {
+		if (_pendingConnectionCount > 0) _pendingConnectionCount -= 1;
+	}
+	[_lock unlock];
+	[lease releaseAdmissionCount];
+	[_lock lock];
+	BOOL shouldCleanup = (_invalidated || _closing) && _activeLeases.count == 0 &&
+		_activeVerifications == 0 && _pendingConnectionCount == 0;
+	[_lock unlock];
+	if (shouldCleanup) [self cleanupResources];
 }
 
 - (MADVerifiedResultLease *)leaseForEntryState:(MADVerifiedEntryState *)state
@@ -1714,10 +2661,17 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 			@"The requested result entry is not part of this verified publication.", nil, nil);
 		return NO;
 	}
+	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+	BOOL result = NO;
+	BOOL countedVerification = NO;
 	[state.verificationLock lock];
 	@try {
 		[_lock lock];
 		BOOL handleBad = _closed || _closing || _invalidated;
+		if (!handleBad) {
+			_activeVerifications += 1;
+			countedVerification = YES;
+		}
 		NSError *handleFailure = [_failureError copy];
 		BOOL (^cancellation)(void) = _cancellation;
 		BOOL hasOpenVerifiedDescriptor = (state.rowAdapter == MADVerifiedResultAdapterDescriptorPath)
@@ -1736,44 +2690,54 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 		}
 		if (MADVerifiedCancellationRequested(cancellation)) {
 			NSError *cancelled = MADVerifiedCancelledError();
-			[self cancelWithError:cancelled];
+			[self markHandleCancelledWithError:cancelled actions:actions];
 			if (error != NULL) *error = cancelled;
 			return NO;
 		}
-		// Map bytes for an entry whose row was not previously verified.
-		if (needMap) {
-			if (state.mapData == nil) {
-				NSData *mapData = nil;
-				MADReceiptV3MapObservation *observation = nil;
-				uint64_t mapBytes = 0;
-				if (!MADVerifiedVerifyMapFile(mapURL, receiptEntry, cancellation, &mapData, &observation, &mapBytes, error)) {
-					if (error != NULL && *error != nil && [(*error).userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"cancelled"]) {
-						[self cancelWithError:*error];
-					} else {
-						[self invalidateEntry:state error:(error != NULL ? *error : nil)];
-					}
-					return NO;
-				}
-				[_lock lock];
-				uint64_t retained = 0;
-				for (MADVerifiedEntryState *other in _orderedEntries) {
-					if (other.mapData != nil) retained += other.mapData.length;
-				}
-				if (retained + mapData.length > MADVerifiedMaximumRetainedMapBytes) {
-					[_lock unlock];
-					NSError *tooLarge = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"retained_map_bytes_exceeded",
-						@"The publication's retained maps exceed this build's memory limit.", state.generation, nil);
-					if (error != NULL) *error = tooLarge;
-					return NO;
-				}
-				state.mapData = mapData;
-				state.observedColumnMapSha256 = observation.observedColumnMapSha256;
-				state.observedColumnMapBytes = (uint64_t)observation.observedColumnMapBytes.unsignedLongLongValue;
-				_totalMapBytesVerified += mapBytes;
-				[_lock unlock];
+		// Map bytes for an entry whose map was not already retained.
+		if (needMap && state.mapData == nil) {
+			uint64_t declaredMapBytes = receiptEntry.integrity.columnMapBytes;
+			if (declaredMapBytes > MADVerifiedMaximumColumnMapBytesValue()) {
+				NSError *tooLarge = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
+					@"The retained column map is too large for this build.", state.generation, nil);
+				[self markEntryInvalid:state error:tooLarge actions:actions];
+				if (error != NULL) *error = tooLarge;
+				return NO;
 			}
+			NSError *budgetError = nil;
+			if (![self reserveMapBytes:declaredMapBytes error:&budgetError]) {
+				if (error != NULL) *error = budgetError;
+				return NO;
+			}
+			NSData *mapData = nil;
+			MADReceiptV3MapObservation *observation = nil;
+			uint64_t mapBytes = 0;
+			NSError *mapError = nil;
+			if (!MADVerifiedVerifyMapFile(mapURL, receiptEntry, cancellation, &mapData, &observation, &mapBytes, &mapError)) {
+				[self releaseMapBytes:declaredMapBytes];
+				if (mapError == nil) {
+					mapError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"column_map_verify_failed",
+						@"The retained column map could not be verified.", state.generation, nil);
+				}
+				if (MADVerifiedErrorIsCancellation(mapError)) {
+					[self markHandleCancelledWithError:mapError actions:actions];
+				} else {
+					[self markEntryInvalid:state error:mapError actions:actions];
+				}
+				if (error != NULL) *error = mapError;
+				return NO;
+			}
+			[_lock lock];
+			state.mapData = mapData;
+			state.observedColumnMapSha256 = observation.observedColumnMapSha256;
+			state.observedColumnMapBytes = (uint64_t)observation.observedColumnMapBytes.unsignedLongLongValue;
+			_totalMapBytesVerified += mapBytes;
+			[_lock unlock];
 		}
-		if (!needsRow) return YES;
+		if (!needsRow) {
+			result = YES;
+			return YES;
+		}
 		BOOL mustOpen = !hasOpenVerifiedDescriptor;
 		MADVerifiedResultAdapter adapter = MADVerifiedResultAdapterAutomatic;
 		if (mustOpen) {
@@ -1796,17 +2760,21 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				adapter = MADVerifiedResultAdapterPrivateSnapshot;
 			}
 			NSString *rowPath = rowURL.path;
-			if (!MADVerifiedCheckNoSidecars(rowPath, @"row_file", state.generation, error)) return NO;
+			NSError *sidecarError = nil;
+			if (!MADVerifiedCheckNoSidecars(rowPath, @"row_file", state.generation, &sidecarError)) {
+				if (error != NULL) *error = sidecarError;
+				return NO;
+			}
 			NSError *storageError = nil;
 			if (![MADPrivateStorage validateManagedFileAtURL:rowURL error:&storageError]) {
-				if (error) *error = MADVerifiedErrorForStorage(storageError, @"row_file_unavailable",
+				if (error != NULL) *error = MADVerifiedErrorForStorage(storageError, @"row_file_unavailable",
 					@"The published row database is missing or not owner-private.");
 				return NO;
 			}
 			NSError *claimError = nil;
 			MADPrivateVerifiedReaderClaim *claim = [MADPrivateStorage acquireVerifiedReaderClaimAtURL:rowURL error:&claimError];
 			if (claim == nil) {
-				if (error) {
+				if (error != NULL) {
 					if (claimError != nil && [claimError.domain isEqualToString:MADPrivateStorageErrorDomain] &&
 						claimError.code == MADPrivateStorageErrorDatabaseInUse) {
 						*error = MADVerifiedError(MADVerifiedResultErrorDatabaseInUse, nil, @"database_in_use",
@@ -1821,22 +2789,26 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 			state.readerClaim = claim;
 			MADVerifiedFileIdentity identity;
 			int sourceFD = -1;
-			if (!MADVerifiedOpenVerifiedFileReadOnly(rowURL, @"row_file", &identity, &sourceFD, error)) {
+			NSError *openError = nil;
+			if (!MADVerifiedOpenVerifiedFileReadOnly(rowURL, @"row_file", &identity, &sourceFD, &openError)) {
 				[claim releaseClaim];
 				state.readerClaim = nil;
+				if (error != NULL) *error = openError;
 				return NO;
 			}
-			if (!MADVerifiedCheckNoSidecars(rowPath, @"row_file", state.generation, error)) {
+			NSError *sidecarError2 = nil;
+			if (!MADVerifiedCheckNoSidecars(rowPath, @"row_file", state.generation, &sidecarError2)) {
 				MADVerifiedCloseFD(&sourceFD);
 				[claim releaseClaim];
 				state.readerClaim = nil;
+				if (error != NULL) *error = sidecarError2;
 				return NO;
 			}
 			if (identity.size != receiptEntry.integrity.rowFileBytes) {
 				MADVerifiedCloseFD(&sourceFD);
 				[claim releaseClaim];
 				state.readerClaim = nil;
-				if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_length_mismatch",
+				if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_length_mismatch",
 					@"The verified row database length disagrees with the receipt.", state.generation, nil);
 				return NO;
 			}
@@ -1849,10 +2821,16 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 					MADVerifiedCloseFD(&sourceFD);
 					[claim releaseClaim];
 					state.readerClaim = nil;
-					if (hashError != nil && [hashError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"cancelled"]) {
-						[self cancelWithError:hashError];
+					if (hashError == nil) {
+						hashError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"row_file_hash_failed",
+							@"The verified row database could not be hashed to the recorded length.", state.generation, nil);
 					}
-					if (error) *error = hashError;
+					if (MADVerifiedErrorIsCancellation(hashError)) {
+						[self markHandleCancelledWithError:hashError actions:actions];
+					} else {
+						[self markEntryInvalid:state error:hashError actions:actions];
+					}
+					if (error != NULL) *error = hashError;
 					return NO;
 				}
 				MADVerifiedFileIdentity after = MADVerifiedIdentityFromFD(sourceFD);
@@ -1860,12 +2838,24 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 					MADVerifiedCloseFD(&sourceFD);
 					[claim releaseClaim];
 					state.readerClaim = nil;
-					if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
+					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
 						@"The verified row database changed during verification.", state.generation, nil);
+					[self markEntryInvalid:state error:changed actions:actions];
+					if (error != NULL) *error = changed;
 					return NO;
 				}
 				MADVerifiedRunInterlock(@"row_hashed_before_store");
 				[_lock lock];
+				BOOL live = !_closed && !_closing && !_invalidated && !state.invalid;
+				if (!live) {
+					[_lock unlock];
+					MADVerifiedCloseFD(&sourceFD);
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+						@"The verified result handle is closed or invalidated.", state.generation, nil);
+					return NO;
+				}
 				NSString *prefixLocked = [self descriptorPathPrefixLocked];
 				NSString *uri = [NSString stringWithFormat:@"file:%@%d?mode=ro&immutable=1", prefixLocked, sourceFD];
 				NSURL *boundURL = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%@%d", prefixLocked, sourceFD]];
@@ -1881,28 +2871,34 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				_adapterUsed = MADVerifiedResultAdapterDescriptorPath;
 				[_lock unlock];
 			} else {
-				// Owner-private verified snapshot: copy and hash the exact bytes that
-				// SQLite will consume, then open SQLite against the verified snapshot.
+				// Owner-private verified snapshot: synchronize first directory creation
+				// under the handle lock, copy/hash the source, verify the finalized
+				// snapshot bytes, and bind SQLite to that verified object.
 				NSURL *snapshotDirectory = nil;
+				NSError *dirError = nil;
 				[_lock lock];
-				snapshotDirectory = _snapshotDirectoryURL;
-				[_lock unlock];
-				if (snapshotDirectory == nil) {
+				BOOL live = !_closed && !_closing && !_invalidated;
+				if (live && _snapshotDirectoryURL == nil) {
 					NSString *dirName = [NSString stringWithFormat:@"mad-verified-%@", NSUUID.UUID.UUIDString.lowercaseString];
 					NSURL *dirURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:dirName] isDirectory:YES];
-					NSError *dirError = nil;
-					if (![MADPrivateStorage prepareManagedDirectoryAtURL:dirURL createIfMissing:YES error:&dirError]) {
-						MADVerifiedCloseFD(&sourceFD);
-						[claim releaseClaim];
-						state.readerClaim = nil;
-						if (error) *error = MADVerifiedErrorForStorage(dirError, @"snapshot_directory_failed",
-							@"The verified snapshot directory could not be created.");
-						return NO;
+					if ([MADPrivateStorage prepareManagedDirectoryAtURL:dirURL createIfMissing:YES error:&dirError]) {
+						_snapshotDirectoryURL = dirURL;
+					} else {
+						live = NO;
 					}
-					[_lock lock];
-					if (_snapshotDirectoryURL == nil) _snapshotDirectoryURL = dirURL;
-					snapshotDirectory = _snapshotDirectoryURL;
-					[_lock unlock];
+				}
+				snapshotDirectory = _snapshotDirectoryURL;
+				[_lock unlock];
+				if (!live || snapshotDirectory == nil) {
+					MADVerifiedCloseFD(&sourceFD);
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					if (error != NULL) *error = live
+						? MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"snapshot_directory_failed",
+							@"The verified snapshot directory could not be created.", state.generation, nil)
+						: MADVerifiedErrorForStorage(dirError, @"snapshot_directory_failed",
+							@"The verified snapshot directory could not be created.");
+					return NO;
 				}
 				NSURL *snapshotURL = [snapshotDirectory URLByAppendingPathComponent:
 					[NSString stringWithFormat:@"%@.maddb", state.generation]];
@@ -1921,27 +2917,36 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				if (!wrote) {
 					[claim releaseClaim];
 					state.readerClaim = nil;
-					if (copyError != nil && [copyError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"cancelled"]) {
-						[self cancelWithError:copyError];
+					if (copyError == nil) {
+						copyError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_create_failed",
+							@"The verified snapshot could not be created.", state.generation, nil);
 					}
-					if (error) *error = copyError ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_create_failed",
-						@"The verified snapshot could not be created.", state.generation, nil);
+					if (MADVerifiedErrorIsCancellation(copyError)) {
+						[self markHandleCancelledWithError:copyError actions:actions];
+					}
+					if (error != NULL) *error = copyError;
 					return NO;
 				}
 				if (!MADVerifiedFileIdentityEqual(&identity, &afterCopy)) {
 					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
 					[claim releaseClaim];
 					state.readerClaim = nil;
-					if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
+					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"row_file_changed_during_verification",
 						@"The verified row database changed during verification.", state.generation, nil);
+					[self markEntryInvalid:state error:changed actions:actions];
+					if (error != NULL) *error = changed;
 					return NO;
 				}
+				MADVerifiedRunInterlock(@"row_hashed_before_store");
 				MADVerifiedFileIdentity snapshotIdentity;
 				int snapshotFD = -1;
-				if (!MADVerifiedOpenVerifiedFileReadOnly(snapshotURL, @"snapshot", &snapshotIdentity, &snapshotFD, error)) {
+				NSError *snapshotOpenError = nil;
+				if (!MADVerifiedOpenVerifiedFileReadOnly(snapshotURL, @"snapshot", &snapshotIdentity, &snapshotFD, &snapshotOpenError)) {
 					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
 					[claim releaseClaim];
 					state.readerClaim = nil;
+					if (error != NULL) *error = snapshotOpenError ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_open_failed",
+						@"The verified snapshot could not be opened.", state.generation, nil);
 					return NO;
 				}
 				if (snapshotIdentity.size != receiptEntry.integrity.rowFileBytes) {
@@ -1949,13 +2954,73 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
 					[claim releaseClaim];
 					state.readerClaim = nil;
-					if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_length_mismatch",
+					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_length_mismatch",
 						@"The verified snapshot length disagrees with the receipt.", state.generation, nil);
+					[self markEntryInvalid:state error:changed actions:actions];
+					if (error != NULL) *error = changed;
 					return NO;
 				}
-				MADVerifiedRunInterlock(@"row_hashed_before_store");
-				NSString *uri = [NSString stringWithFormat:@"%@?mode=ro&immutable=1", snapshotURL.absoluteString];
+				NSError *snapshotHashError = nil;
+				if (!MADVerifiedHashDescriptor(snapshotFD, receiptEntry.integrity.rowFileBytes,
+											   receiptEntry.integrity.rowFileSha256, cancellation, NULL, &snapshotHashError)) {
+					MADVerifiedCloseFD(&snapshotFD);
+					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					if (snapshotHashError == nil) {
+						snapshotHashError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"snapshot_hash_failed",
+							@"The verified snapshot could not be hashed.", state.generation, nil);
+					}
+					if (MADVerifiedErrorIsCancellation(snapshotHashError)) {
+						[self markHandleCancelledWithError:snapshotHashError actions:actions];
+					} else {
+						[self markEntryInvalid:state error:snapshotHashError actions:actions];
+					}
+					if (error != NULL) *error = snapshotHashError;
+					return NO;
+				}
+				MADVerifiedFileIdentity afterHash = MADVerifiedIdentityFromFD(snapshotFD);
+				MADVerifiedFileIdentity afterHashPath = MADVerifiedIdentityFromPath(snapshotURL.path);
+				if (!MADVerifiedFileIdentityEqual(&snapshotIdentity, &afterHash) ||
+					!MADVerifiedFileIdentityEqual(&snapshotIdentity, &afterHashPath)) {
+					MADVerifiedCloseFD(&snapshotFD);
+					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_changed_during_verification",
+						@"The verified snapshot changed during verification.", state.generation, nil);
+					[self markEntryInvalid:state error:changed actions:actions];
+					if (error != NULL) *error = changed;
+					return NO;
+				}
+				if (MADVerifiedCancellationRequested(cancellation)) {
+					MADVerifiedCloseFD(&snapshotFD);
+					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					NSError *cancelled = MADVerifiedCancelledError();
+					[self markHandleCancelledWithError:cancelled actions:actions];
+					if (error != NULL) *error = cancelled;
+					return NO;
+				}
+				NSString *uri = nil;
+				if (prefix.length > 0) {
+					uri = [NSString stringWithFormat:@"file:%@%d?mode=ro&immutable=1", prefix, snapshotFD];
+				} else {
+					uri = [NSString stringWithFormat:@"%@?mode=ro&immutable=1", snapshotURL.absoluteString];
+				}
 				[_lock lock];
+				BOOL liveStore = !_closed && !_closing && !_invalidated && !state.invalid;
+				if (!liveStore) {
+					[_lock unlock];
+					MADVerifiedCloseFD(&snapshotFD);
+					[[NSFileManager defaultManager] removeItemAtURL:snapshotURL error:NULL];
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+						@"The verified result handle is closed or invalidated.", state.generation, nil);
+					return NO;
+				}
 				state.snapshotURL = snapshotURL;
 				state.snapshotFD = snapshotFD;
 				state.snapshotIdentity = snapshotIdentity;
@@ -1966,18 +3031,31 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 				state.observedRowFileSha256 = receiptEntry.integrity.rowFileSha256;
 				state.observedRowFileBytes = receiptEntry.integrity.rowFileBytes;
 				state.rowContentVerified = YES;
-				_totalRowBytesVerified += receiptEntry.integrity.rowFileBytes;
+				_totalRowBytesVerified += receiptEntry.integrity.rowFileBytes * 2ULL;
 				_totalSnapshotBytesCopied += copied;
 				_adapterUsed = MADVerifiedResultAdapterPrivateSnapshot;
 				[_lock unlock];
 			}
+			result = YES;
 			return YES;
 		}
-		// Re-verify an already-open verified descriptor/snapshot (fresh operation
-		// boundary); never reopens the cache pathname.
-		return [self revalidateEntryState:state fresh:fresh error:error];
+		result = [self revalidateEntryStateLocked:state fresh:fresh actionsSlot:&actions error:error];
+		return result;
 	} @finally {
 		[state.verificationLock unlock];
+		if (countedVerification) {
+			[_lock lock];
+			if (_activeVerifications > 0) _activeVerifications -= 1;
+			[_lock unlock];
+		}
+		MADVerifiedActionScopeEnd(actions);
+		if (countedVerification) {
+			[_lock lock];
+			BOOL shouldCleanup = (_invalidated || _closing) && _activeLeases.count == 0 &&
+				_activeVerifications == 0 && _pendingConnectionCount == 0;
+			[_lock unlock];
+			if (shouldCleanup) [self cleanupResources];
+		}
 	}
 }
 
@@ -2049,6 +3127,33 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	return table;
 }
 
+- (nullable id<MADVerifiedTableBinding>)verifiedTableBindingWithMapData:(NSData *)mapData
+														 entryGeneration:(NSString *)entryGeneration
+														  rowDatabaseURL:(NSURL *)rowDatabaseURL
+																   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (mapData == nil || entryGeneration == nil || rowDatabaseURL == nil) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"missing_table_binding",
+			@"The verified table binding inputs are incomplete.", nil, nil);
+		return nil;
+	}
+	[_lock lock];
+	MADVerifiedEntryState *state = _entriesByGeneration[entryGeneration];
+	BOOL usable = state != nil && !_closed && !_closing && !_invalidated && !state.invalid &&
+		state.rowContentVerified && state.mapData != nil && [state.generation isEqualToString:entryGeneration] &&
+		[state.mapData isEqualToData:mapData] && [state.rowURL isEqual:rowDatabaseURL];
+	NSURL *rowURL = state.rowURL;
+	[_lock unlock];
+	if (!usable) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"table_binding_mismatch",
+			@"The verified table binding does not match the verified entry and retained map.", entryGeneration, nil);
+		return nil;
+	}
+	return [[MADVerifiedTableBindingObject alloc] initWithHandle:self
+													entryState:state
+											   entryGeneration:entryGeneration
+												rowDatabaseURL:rowURL];
+}
+
 - (MADReportExportSource *)newVerifiedExportSourceForQueryIdentifier:(NSString *)queryIdentifier
 															   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	MADDataTableFast *table = [self newVerifiedTableForQueryIdentifier:queryIdentifier freshContentVerification:NO error:error];
@@ -2061,38 +3166,37 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 #pragma mark - Cancellation, invalidation and release
 
 - (void)cancelWithError:(NSError *)error {
-	[_lock lock];
-	if (_invalidated || _closed) {
-		[_lock unlock];
-		return;
-	}
-	_invalidated = YES;
-	_failureError = [error copy];
-	_verificationState = MADReceiptV3VerificationStateCancelled;
-	[_lock unlock];
-	[self invalidateAllLeasesWithError:error];
-	[_lock lock];
-	BOOL shouldCleanup = _activeLeases.count == 0;
-	[_lock unlock];
-	if (shouldCleanup) [self cleanupResources];
+	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+	[self markHandleCancelledWithError:error actions:actions];
+	MADVerifiedActionScopeEnd(actions);
 }
 
 - (void)invalidateWithReason:(NSString *)reason {
 	NSError *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, reason ?: @"invalidated",
 		@"The verified result was invalidated.", nil, nil);
+	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
 	[_lock lock];
 	if (_invalidated || _closed) {
 		[_lock unlock];
+		MADVerifiedActionScopeEnd(actions);
 		return;
 	}
 	_invalidated = YES;
 	_failureError = error;
 	[_lock unlock];
-	[self invalidateAllLeasesWithError:error];
-	[_lock lock];
-	BOOL shouldCleanup = _activeLeases.count == 0;
-	[_lock unlock];
-	if (shouldCleanup) [self cleanupResources];
+	[self markAllLeasesInvalidWithError:error actions:actions];
+	__weak MADVerifiedResult *weakSelf = self;
+	[actions addBlock:^{
+		MADVerifiedResult *strongSelf = weakSelf;
+		if (strongSelf == nil) return;
+		[strongSelf->_lock lock];
+		BOOL shouldCleanup = (strongSelf->_invalidated || strongSelf->_closing) &&
+			strongSelf->_activeLeases.count == 0 && strongSelf->_activeVerifications == 0 &&
+			strongSelf->_pendingConnectionCount == 0;
+		[strongSelf->_lock unlock];
+		if (shouldCleanup) [strongSelf cleanupResources];
+	}];
+	MADVerifiedActionScopeEnd(actions);
 }
 
 - (BOOL)closeWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
@@ -2109,14 +3213,24 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	NSError *failure = _failureError;
 	[_lock unlock];
 	if (alreadyFinished) return YES;
+	MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
 	if (!alreadyClosing) {
-		NSError *invalidation = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"closed",
-			@"The verified result handle was closed.", nil, nil);
+		BOOL shouldInvalidate = NO;
 		[_lock lock];
-		if (_failureError == nil && !_invalidated) _failureError = invalidation;
+		if (_failureError == nil && !_invalidated) {
+			NSError *invalidation = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"closed",
+				@"The verified result handle was closed.", nil, nil);
+			_failureError = invalidation;
+			failure = invalidation;
+			shouldInvalidate = YES;
+		}
 		[_lock unlock];
-		[self invalidateAllLeasesWithError:(failure ?: invalidation)];
+		if (shouldInvalidate) {
+			[self markAllLeasesInvalidWithError:(failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"closed",
+				@"The verified result handle was closed.", nil, nil)) actions:actions];
+		}
 	}
+	MADVerifiedActionScopeEnd(actions);
 	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(timeout > 0 ? timeout : 0)];
 	for (;;) {
 		if (cancellation != NULL && cancellation()) {
@@ -2125,8 +3239,12 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 		}
 		[_lock lock];
 		NSUInteger remaining = _activeLeases.count;
+		NSUInteger verifications = _activeVerifications;
+		NSUInteger pending = _pendingConnectionCount;
+		BOOL finished = _cleanupFinished;
 		[_lock unlock];
-		if (remaining == 0) break;
+		if (finished) return YES;
+		if (remaining == 0 && verifications == 0 && pending == 0) break;
 		if ([deadline timeIntervalSinceNow] <= 0) {
 			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorCloseTimedOut, nil, @"close_timed_out",
 				@"The verified result could not close because dependent readers remain active.", nil, nil);
@@ -2139,46 +3257,61 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 }
 
 - (void)cleanupResources {
-	[_lock lock];
-	if (_cleanupStarted) {
-		[_lock unlock];
-		return;
-	}
-	_cleanupStarted = YES;
-	NSArray<MADVerifiedEntryState *> *entries = _orderedEntries;
-	NSArray<MADPublicationPin *> *pins = [_pins copy];
-	[_pins removeAllObjects];
-	NSURL *snapshotDirectory = _snapshotDirectoryURL;
-	_snapshotDirectoryURL = nil;
-	[_lock unlock];
-	for (MADVerifiedEntryState *state in entries) {
-		[state.verificationLock lock];
-		int rowFD = state.rowFD;
-		MADVerifiedCloseFD(&rowFD);
-		state.rowFD = rowFD;
-		int snapshotFD = state.snapshotFD;
-		MADVerifiedCloseFD(&snapshotFD);
-		state.snapshotFD = snapshotFD;
-		MADPrivateVerifiedReaderClaim *claim = state.readerClaim;
-		state.readerClaim = nil;
-		[claim releaseClaim];
-		[state.verificationLock unlock];
-	}
-	if (snapshotDirectory != nil) {
-		NSFileManager *fileManager = [NSFileManager defaultManager];
-		NSArray<NSURL *> *contents = [fileManager contentsOfDirectoryAtURL:snapshotDirectory includingPropertiesForKeys:nil options:0 error:NULL];
-		for (NSURL *url in contents) {
-			[fileManager removeItemAtURL:url error:NULL];
+	BOOL owner = NO;
+	for (;;) {
+		[_lock lock];
+		if (_cleanupFinished) {
+			[_lock unlock];
+			return;
 		}
-		[fileManager removeItemAtURL:snapshotDirectory error:NULL];
+		if (!_cleanupStarted) {
+			_cleanupStarted = YES;
+			owner = YES;
+			NSArray<MADVerifiedEntryState *> *entries = _orderedEntries;
+			NSArray<MADPublicationPin *> *pins = [_pins copy];
+			[_pins removeAllObjects];
+			NSURL *snapshotDirectory = _snapshotDirectoryURL;
+			_snapshotDirectoryURL = nil;
+			_reservedMapBytes = 0;
+			_peakReservedMapBytes = 0;
+			[_lock unlock];
+			for (MADVerifiedEntryState *state in entries) {
+				[state.verificationLock lock];
+				int rowFD = state.rowFD;
+				MADVerifiedCloseFD(&rowFD);
+				state.rowFD = rowFD;
+				int snapshotFD = state.snapshotFD;
+				MADVerifiedCloseFD(&snapshotFD);
+				state.snapshotFD = snapshotFD;
+				state.mapData = nil;
+				state.sqliteFilename = nil;
+				state.boundDatabaseURL = nil;
+				MADPrivateVerifiedReaderClaim *claim = state.readerClaim;
+				state.readerClaim = nil;
+				[claim releaseClaim];
+				[state.verificationLock unlock];
+			}
+			if (snapshotDirectory != nil) {
+				NSFileManager *fileManager = [NSFileManager defaultManager];
+				NSArray<NSURL *> *contents = [fileManager contentsOfDirectoryAtURL:snapshotDirectory includingPropertiesForKeys:nil options:0 error:NULL];
+				for (NSURL *url in contents) {
+					[fileManager removeItemAtURL:url error:NULL];
+				}
+				[fileManager removeItemAtURL:snapshotDirectory error:NULL];
+			}
+			for (MADPublicationPin *pin in pins) {
+				[pin releasePin];
+			}
+			[_lock lock];
+			_cleanupFinished = YES;
+			_closed = YES;
+			[_lock unlock];
+			return;
+		}
+		[_lock unlock];
+		(void)owner;
+		[NSThread sleepForTimeInterval:0.001];
 	}
-	for (MADPublicationPin *pin in pins) {
-		[pin releasePin];
-	}
-	[_lock lock];
-	_cleanupFinished = YES;
-	_closed = YES;
-	[_lock unlock];
 }
 
 #pragma mark - Open
@@ -2414,48 +3547,55 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 	}
 	// ---- Expensive verification outside the publication lock ----
 	// Verify every retained map exactly (small, bounded) from safe descriptors.
+	// Reserve checked map-budget bytes before allocation/retention; unselected
+	// entries are verified transiently and their buffers released immediately.
 	NSMutableDictionary<NSString *, MADReceiptV3MapObservation *> *observations = [NSMutableDictionary dictionary];
 	uint64_t mapBytesVerified = 0;
+	NSArray<NSString *> *selectedIdentifiers = [handle->_selectedQueryIdentifiers allObjects];
+	NSSet<NSString *> *selectedSet = [NSSet setWithArray:(selectedIdentifiers ?: @[])];
 	for (MADVerifiedEntryState *state in entries) {
 		if (MADVerifiedCancellationRequested(cancel)) {
 			openError = MADVerifiedCancelledError();
 			break;
 		}
-		NSData *mapData = nil;
-		MADReceiptV3MapObservation *observation = nil;
-		if (!MADVerifiedVerifyMapFile(state.mapURL, state.receiptEntry, cancel, &mapData, &observation, &mapBytesVerified, &openError)) {
-			if (openError != nil && [openError.userInfo[MADVerifiedResultReasonErrorKey] isEqualToString:@"cancelled"]) {
-				openError = MADVerifiedCancelledError();
-			}
+		uint64_t declaredMapBytes = state.receiptEntry.integrity.columnMapBytes;
+		if (declaredMapBytes > MADVerifiedMaximumColumnMapBytesValue()) {
+			openError = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
+				@"The retained column map is too large for this build.", state.generation, nil);
 			break;
 		}
-		observations[state.generation] = observation;
-		state.mapData = mapData;
-		state.observedColumnMapSha256 = observation.observedColumnMapSha256;
-		state.observedColumnMapBytes = (uint64_t)observation.observedColumnMapBytes.unsignedLongLongValue;
-	}
-	if (openError == nil) {
-		uint64_t retained = 0;
-		for (MADVerifiedEntryState *state in entries) retained += state.mapData.length;
-		if (retained > MADVerifiedMaximumRetainedMapBytes) {
-			openError = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"retained_map_bytes_exceeded",
-				@"The publication's retained maps exceed this build's memory limit.", nil, nil);
+		NSError *budgetError = nil;
+		if (![handle reserveMapBytes:declaredMapBytes error:&budgetError]) {
+			openError = budgetError;
+			break;
 		}
-	}
-	if (openError == nil) {
-		// Keep only selected entries' map bytes; other entries retain verified
-		// metadata and re-verify their map if a row is later requested.
-		for (MADVerifiedEntryState *state in entries) {
-			if (![handle->_selectedQueryIdentifiers containsObject:state.queryIdentifier] &&
-				state.mapData != nil && state.mapData.length > MADVerifiedMaximumColumnMapBytes) {
-				// overly defensive; bounded above
+		BOOL keepMap = [selectedSet containsObject:state.queryIdentifier];
+		BOOL verifiedOK = NO;
+		@autoreleasepool {
+			NSData *mapData = nil;
+			MADReceiptV3MapObservation *observation = nil;
+			NSError *mapError = nil;
+			if (MADVerifiedVerifyMapFile(state.mapURL, state.receiptEntry, cancel, &mapData, &observation, &mapBytesVerified, &mapError)) {
+				observations[state.generation] = observation;
+				state.observedColumnMapSha256 = observation.observedColumnMapSha256;
+				state.observedColumnMapBytes = (uint64_t)observation.observedColumnMapBytes.unsignedLongLongValue;
+				if (keepMap) state.mapData = mapData;
+				verifiedOK = YES;
+			} else {
+				openError = mapError ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"column_map_verify_failed",
+					@"The retained column map could not be verified.", state.generation, nil);
+				if (MADVerifiedErrorIsCancellation(openError)) openError = MADVerifiedCancelledError();
 			}
 		}
-		for (MADVerifiedEntryState *state in entries) {
-			if (![handle->_selectedQueryIdentifiers containsObject:state.queryIdentifier]) {
-				state.mapData = nil;
-			}
+		if (!verifiedOK) {
+			[handle releaseMapBytes:declaredMapBytes];
+			break;
 		}
+		if (!keepMap) {
+			[handle releaseMapBytes:declaredMapBytes];
+		}
+	}
+	if (openError == nil) {
 		MADReceiptV3Expectations *expectations = [[MADReceiptV3Expectations alloc]
 			initWithExecutionDefinitionDigest:evidence.executionDefinitionDigest
 						executionContextKeyId:evidence.executionContextKeyId

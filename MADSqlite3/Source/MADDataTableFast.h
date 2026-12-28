@@ -121,12 +121,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// the reader otherwise stays open for the table's whole lifetime.  Idempotent.
 - (void)closeConnections;
 
-/// Engine-internal verified-result attach (R1.0D2B).  Parses the retained
-/// column map from the supplied verified map buffer only, then acquires every
-/// SQLite connection and enumerator through `verifiedSource` for
-/// `entryGeneration`.  The verified bytes are consumed through the source's
-/// leased connection factory, never through a pathname reopen; an ordinary
-/// pathname load clears verified state and can never inherit it.
+/// Engine-internal verified-result attach (R1.0D2B).  Asks `verifiedSource`, as
+/// the live owner, to issue a binding for the exact retained map buffer,
+/// `entryGeneration` and `rowDatabaseURL`; a mismatched map/source combination
+/// is refused.  The map is parsed only from the owner-issued binding and every
+/// SQLite connection and enumerator is acquired through that binding's leased
+/// connection factory, never through a pathname reopen.  An ordinary pathname
+/// load clears verified state and can never inherit it.
 - (BOOL)loadVerifiedMapData:(NSData *)mapData
 			entryGeneration:(NSString *)entryGeneration
 			 rowDatabaseURL:(NSURL *)rowDatabaseURL

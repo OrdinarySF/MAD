@@ -45,7 +45,9 @@
 - (void)lockVerifiedIfNeeded;
 - (void)unlockVerifiedIfNeeded;
 - (void)handleVerifiedLeaseInvalidation;
-- (BOOL)revalidateVerifiedLeaseWithFreshContent:(BOOL)fresh error:(NSError **)failureOut;
+- (void)markVerifiedInvalidWithError:(NSError *)failure;
+- (BOOL)revalidateVerifiedLeaseOutsideReaderLock:(id<MADVerifiedRowLease>)lease
+										   error:(NSError **)failureOut;
 - (NSUInteger)countByEnumeratingUnlockedWithState:(NSFastEnumerationState *)state
 										  objects:(id __unsafe_unretained *)stackbuf
 											count:(NSUInteger)len;
@@ -91,29 +93,36 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 	if (_verifiedLock != nil) [_verifiedLock unlock];
 }
 
-- (void)handleVerifiedLeaseInvalidation {
+- (void)markVerifiedInvalidWithError:(NSError *)failure {
 	[self lockVerifiedIfNeeded];
-	NSError *failure = _verifiedLease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated while reading rows.");
-	if (self.error == nil) self.error = failure;
+	if (self.error == nil) self.error = failure ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated while reading rows.");
 	_empty = YES;
 	_broken = YES;
 	_exhausted = YES;
-	[self close];
 	[self unlockVerifiedIfNeeded];
 }
 
-- (BOOL)revalidateVerifiedLeaseWithFreshContent:(BOOL)fresh error:(NSError **)failureOut {
+// Same lock order as MADDataTableObjectEnumerator: core locks are acquired only
+// outside the reader lock, and invalidation callbacks run after core locks are
+// released, so they can acquire the reader lock without inversion.
+- (void)handleVerifiedLeaseInvalidation {
+	MADVerifiedRowAccessRunTestInterlock(@"enumerator_invalidation_callback");
+	[_verifiedLock lock];
 	id<MADVerifiedRowLease> lease = _verifiedLease;
+	[_verifiedLock unlock];
+	NSError *failure = lease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated while reading rows.");
+	[self markVerifiedInvalidWithError:failure];
+	[self close];
+}
+
+- (BOOL)revalidateVerifiedLeaseOutsideReaderLock:(id<MADVerifiedRowLease>)lease error:(NSError **)failureOut {
 	if (lease == nil) return YES;
 	NSError *leaseError = nil;
-	if (!lease.isValid || ![lease revalidateWithFreshContentVerification:fresh error:&leaseError]) {
+	if (!lease.isValid || ![lease revalidateWithFreshContentVerification:NO error:&leaseError]) {
 		NSError *failure = leaseError ?: lease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result is no longer valid.");
-		if (self.error == nil) self.error = failure;
-		if (failureOut != NULL) *failureOut = failure;
-		_empty = YES;
-		_broken = YES;
-		_exhausted = YES;
+		[self markVerifiedInvalidWithError:failure];
 		[self close];
+		if (failureOut != NULL) *failureOut = failure;
 		return NO;
 	}
 	return YES;
@@ -167,9 +176,9 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 		_broken = NO;
 		_exhausted = NO;
 		_empty = columnKeys.count == 0;
+		if (_verifiedLock == nil) _verifiedLock = [[NSRecursiveLock alloc] init];
 		if (lease != nil) {
 			_verifiedLease = lease;
-			_verifiedLock = [[NSRecursiveLock alloc] init];
 		}
 
 		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
@@ -275,6 +284,7 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 
 - (instancetype)initWithError:(NSError *)failure {
 	if (self = [super init]) {
+		_verifiedLock = [[NSRecursiveLock alloc] init];
 		_fastEnumerationObjects = [[NSMutableArray alloc] init];
 		self.error = [failure copy];
 		_statement = NULL;
@@ -286,25 +296,36 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 }
 
 - (void)close {
-	[self lockVerifiedIfNeeded];
-	if (_statement != NULL) {
-		sqlite3_stmt *statement = _statement;
-		_statement = NULL;
+	[_verifiedLock lock];
+	sqlite3_stmt *statement = _statement;
+	_statement = NULL;
+	MADDatabaseSqlite3 *database = self.databaseForQuery;
+	self.databaseForQuery = nil;
+	id<MADVerifiedRowLease> lease = _verifiedLease;
+	_verifiedLease = nil;
+	[_verifiedLock unlock];
+	NSError *finalizeError = nil;
+	if (statement != NULL) {
 		int finalizeResult = sqlite3_finalize(statement);
-		if (finalizeResult != SQLITE_OK && self.error == nil) {
-			const char *detail = self.databaseForQuery != nil
-				? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
-			self.error = [self errorForCode:finalizeResult
+		if (finalizeResult != SQLITE_OK) {
+			const char *detail = (database != nil && database->_database != NULL)
+				? sqlite3_errmsg(database->_database) : sqlite3_errstr(finalizeResult);
+			finalizeError = [self errorForCode:finalizeResult
 				message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(finalizeResult)]];
 		}
 	}
-	MADDatabaseSqlite3 *database = self.databaseForQuery;
 	if (database != nil) {
 		[database closeDatabaseConnectionIfOpen];
-		self.databaseForQuery = nil;
 	}
-	[self releaseVerifiedLeaseIfNeeded];
-	[self unlockVerifiedIfNeeded];
+	if (lease != nil) {
+		[lease setCancellationHandler:nil];
+		[lease releaseLease];
+	}
+	if (finalizeError != nil) {
+		[_verifiedLock lock];
+		if (self.error == nil) self.error = finalizeError;
+		[_verifiedLock unlock];
+	}
 }
 
 - (NSArray *)allObjects {
@@ -319,10 +340,27 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 }
 
 - (id)nextObject {
-	[self lockVerifiedIfNeeded];
+	id<MADVerifiedRowLease> lease = nil;
+	[_verifiedLock lock];
+	if (_empty || _broken || _exhausted || _statement == NULL) {
+		[_verifiedLock unlock];
+		return nil;
+	}
+	lease = _verifiedLease;
+	[_verifiedLock unlock];
+	if (lease != nil && ![self revalidateVerifiedLeaseOutsideReaderLock:lease error:NULL]) {
+		return nil;
+	}
+	[_verifiedLock lock];
 	@try {
 		if (_empty || _broken || _exhausted || _statement == NULL) return nil;
-		if (_verifiedLease != nil && ![self revalidateVerifiedLeaseWithFreshContent:NO error:NULL]) return nil;
+		if (lease != nil && (_verifiedLease != lease || !lease.isValid)) return nil;
+		MADVerifiedRowAccessRunTestInterlock(@"enumerator_next_locked");
+		if (lease != nil && (_verifiedLease != lease || !lease.isValid)) {
+			NSError *failure = lease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated while reading rows.");
+			[self markVerifiedInvalidWithError:failure];
+			return nil;
+		}
 		int stepResult = sqlite3_step(_statement);
 		if (stepResult == SQLITE_ROW) {
 			NSError *rowError = nil;
@@ -344,24 +382,35 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 		}
 		return nil;
 	} @finally {
-		[self unlockVerifiedIfNeeded];
+		[_verifiedLock unlock];
 	}
 }
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
 								  objects:(id __unsafe_unretained *)stackbuf
 									count:(NSUInteger)len {
-	[self lockVerifiedIfNeeded];
+	[_verifiedLock lock];
+	id<MADVerifiedRowLease> lease = _verifiedLease;
+	[_verifiedLock unlock];
+	if (lease != nil && state->state != 2) {
+		if (![self revalidateVerifiedLeaseOutsideReaderLock:lease error:NULL]) {
+			state->state = 2;
+			return 0;
+		}
+	}
+	[_verifiedLock lock];
 	@try {
-		if (_verifiedLease != nil && state->state != 2) {
-			if (![self revalidateVerifiedLeaseWithFreshContent:NO error:NULL]) {
-				state->state = 2;
-				return 0;
-			}
+		if (_empty || _broken) {
+			state->state = 2;
+			return 0;
+		}
+		if (lease != nil && (_verifiedLease != lease || !lease.isValid)) {
+			state->state = 2;
+			return 0;
 		}
 		return [self countByEnumeratingUnlockedWithState:state objects:stackbuf count:len];
 	} @finally {
-		[self unlockVerifiedIfNeeded];
+		[_verifiedLock unlock];
 	}
 }
 
@@ -371,6 +420,10 @@ static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *
 	NSUInteger i = 0;
 	int stepResult;
 
+	if (_statement == NULL || _empty || _broken) {
+		state->state = 2;
+		return 0;
+	}
 	if (state->state == 0) {
 		state->state = 1;
 		state->mutationsPtr = &state->extra[0];

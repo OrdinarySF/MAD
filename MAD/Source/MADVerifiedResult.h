@@ -183,9 +183,14 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 @property (nonatomic, readonly) uint64_t totalMapBytesVerified;
 @property (nonatomic, readonly) uint64_t totalRowBytesVerified;
 @property (nonatomic, readonly) uint64_t totalSnapshotBytesCopied;
+/// Current/peak retained map-budget usage for diagnostics; bounded by the
+/// configured retained-map limit and reset to zero after cleanup.
+@property (nonatomic, readonly) uint64_t retainedMapBytes;
+@property (nonatomic, readonly) uint64_t peakRetainedMapBytes;
 /// Number of outstanding consumer/connection leases and bound connections.
 @property (nonatomic, readonly) NSUInteger activeLeaseCount;
 @property (nonatomic, readonly) NSUInteger leasedConnectionCount;
+@property (nonatomic, readonly) NSUInteger pendingConnectionCount;
 @property (nonatomic, readonly) BOOL hasActivePins;
 
 /// Selects, pins, verifies and returns a handle for a receipt v3 publication.
@@ -253,6 +258,19 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 /// cannot grant verified status or alter results directly; it only coordinates
 /// timing.  Pass nil to clear.
 FOUNDATION_EXPORT void MADVerifiedResultSetTestInterlock(void (^ _Nullable block)(NSString *stage));
+
+/// Test-only map-limit override (pass 0 for both to restore production defaults
+/// of 64 MiB per map and 256 MiB retained in aggregate).  Production never calls
+/// this; tests use reduced bounds to exercise boundary success/overflow refusal
+/// and bounded peak retention.
+FOUNDATION_EXPORT void MADVerifiedResultSetTestMapLimits(uint64_t maximumColumnMapBytes,
+														  uint64_t maximumRetainedMapBytes);
+
+/// Test-only deterministic snapshot finalization fault injection: when enabled,
+/// the next successful snapshot file close reports failure after the descriptor
+/// is actually closed exactly once.  Used to exercise write/finalization error
+/// rollback and cleanup.  Production never calls this.
+FOUNDATION_EXPORT void MADVerifiedResultSetTestSnapshotCloseFailure(BOOL failNextClose);
 
 NS_ASSUME_NONNULL_END
 

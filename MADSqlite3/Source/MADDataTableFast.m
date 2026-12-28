@@ -100,12 +100,11 @@ static os_log_t mlog;
 
 @property (nonatomic, readwrite, strong) MADDatabaseSqlite3 *databaseForInserts;
 @property (nonatomic, readwrite, strong) MADDatabaseSqlite3 *databaseForSelects;
-// Engine-internal verified-result state (R1.0D2B).  When verifiedSource is
-// non-nil every SQLite connection and enumerator is acquired from it for the
-// named entry; no cache pathname is opened for this table's row database.
-@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedRowSource> verifiedSource;
-@property (nonatomic, readwrite, copy, nullable) NSString *verifiedEntryGeneration;
-@property (nonatomic, readwrite, strong, nullable) NSURL *verifiedRowDatabaseURL;
+// Engine-internal verified-result state (R1.0D2B).  When verifiedBinding is
+// non-nil it was issued by the live verified-result owner for this exact entry,
+// map and row URL; every SQLite connection and enumerator is acquired through
+// that binding and no cache pathname is opened for this table's row database.
+@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedTableBinding> verifiedBinding;
 @property (nonatomic, readwrite, strong, nullable) id<MADVerifiedRowLease> verifiedTableLease;
 @property (nonatomic, readwrite, strong, nullable) NSRecursiveLock *verifiedOperationLock;
 @property (nonatomic, readwrite, copy, nullable) NSError *storageError;
@@ -145,8 +144,9 @@ static os_log_t mlog;
 - (void)clearVerifiedState;
 - (void)handleVerifiedLeaseInvalidation;
 - (BOOL)reopenVerifiedConnectionWithError:(NSError * _Nullable __autoreleasing * _Nullable)outError;
-- (BOOL)validateVerifiedAccessWithFreshContentVerification:(BOOL)fresh
-													 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)prepareVerifiedAccessWithFreshContentVerification:(BOOL)fresh
+													error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)canReadVerifiedLockedWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (BOOL)loadPlistInternal:(nonnull NSDictionary *)plist
 					error:(NSError * _Nullable __autoreleasing * _Nullable)outError;
 - (nullable id<MADVerifiedRowLease>)newVerifiedLeaseWithFreshContentVerification:(BOOL)fresh
@@ -500,7 +500,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)dealloc {
-	if (_verifiedSource != nil) {
+	if (_verifiedBinding != nil) {
 		[self detachConnections];
 	}
 	if (_statementInsert) {
@@ -640,7 +640,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (BOOL)lockForVerifiedOperation {
-	if (self.verifiedSource == nil) return NO;
+	if (self.verifiedBinding == nil) return NO;
 	[self.verifiedOperationLock lock];
 	return YES;
 }
@@ -674,20 +674,22 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (BOOL)isVerifiedResult {
-	return self.verifiedSource != nil;
+	return self.verifiedBinding != nil;
 }
 
 - (void)clearVerifiedState {
 	[self detachConnections];
-	self.verifiedSource = nil;
-	self.verifiedEntryGeneration = nil;
-	self.verifiedRowDatabaseURL = nil;
+	self.verifiedBinding = nil;
 }
 
+// Called from the lease invalidation callback after the owner released its
+// internal locks.  Acquire only the table reader lock to publish failure and
+// detach the selects connection; never call lease validation under this lock.
 - (void)handleVerifiedLeaseInvalidation {
-	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	if (![self lockForVerifiedOperation]) return;
 	@try {
-		NSError *failure = self.verifiedTableLease.failureError;
+		id<MADVerifiedRowLease> lease = self.verifiedTableLease;
+		NSError *failure = lease.failureError;
 		if (failure != nil) [self recordStorageFailure: failure];
 		[self invalidateSelectStatementCache];
 		// Close the verified SQLite connection without releasing the lease a second
@@ -698,32 +700,67 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 			self.databaseForSelects = nil;
 		}
 	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+		[self unlockVerifiedOperation:YES];
 	}
 }
 
-- (BOOL)validateVerifiedAccessWithFreshContentVerification:(BOOL)fresh
-													 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
-	if (self.verifiedSource == nil) return YES;
-	BOOL verifiedLocked = [self lockForVerifiedOperation];
-	@try {
-		id<MADVerifiedRowLease> lease = self.verifiedTableLease;
-		if (lease == nil) {
-			NSError *failure = self.storageError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
-			if (error != NULL) *error = failure;
-			return NO;
-		}
-		NSError *leaseError = nil;
-		if (!lease.isValid || ![lease revalidateWithFreshContentVerification:fresh error:&leaseError]) {
-			NSError *failure = leaseError ?: lease.failureError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
-			[self recordStorageFailure: failure];
-			if (error != NULL) *error = failure;
-			return NO;
-		}
-		return YES;
-	} @finally {
-		[self unlockVerifiedOperation:verifiedLocked];
+// Lock order for the table:
+//   lease validation/core locks (state.verificationLock -> handle._lock -> lease._leaseLock)
+//   verifiedOperationLock -> SQLite connections/statement cache only.
+// Never hold verifiedOperationLock while revalidating/admitting/opening; the
+// reader lock is not revalidated under itself and invalidation callbacks can
+// always acquire it without waiting on a thread that waits for a core lock.
+- (BOOL)prepareVerifiedAccessWithFreshContentVerification:(BOOL)fresh
+													error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (self.verifiedBinding == nil) return YES;
+	id<MADVerifiedRowLease> lease = nil;
+	BOOL locked = [self lockForVerifiedOperation];
+	if (locked) {
+		lease = self.verifiedTableLease;
+		[self unlockVerifiedOperation:YES];
 	}
+	if (lease == nil) {
+		NSError *failure = self.storageError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	NSError *leaseError = nil;
+	if (!lease.isValid || ![lease revalidateWithFreshContentVerification:fresh error:&leaseError]) {
+		NSError *failure = leaseError ?: lease.failureError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
+		BOOL tableLocked = [self lockForVerifiedOperation];
+		if (tableLocked) {
+			[self recordStorageFailure: failure];
+			[self invalidateSelectStatementCache];
+			MADDatabaseSqlite3 *selects = self.databaseForSelects;
+			if (selects != nil) {
+				[selects closeDatabaseConnectionIfOpen];
+				self.databaseForSelects = nil;
+			}
+			[self unlockVerifiedOperation:YES];
+		}
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
+// Called while verifiedOperationLock is held.  Checks the published state
+// without taking any core lock; a lease invalidated between prepare and the
+// reader lock is refused here before SQLite is touched.
+- (BOOL)canReadVerifiedLockedWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (self.verifiedBinding == nil) return YES;
+	id<MADVerifiedRowLease> lease = self.verifiedTableLease;
+	if (lease != nil && lease.isValid) return YES;
+	NSError *failure = lease.failureError ?: self.storageError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
+	[self recordStorageFailure: failure];
+	[self invalidateSelectStatementCache];
+	MADDatabaseSqlite3 *selects = self.databaseForSelects;
+	if (selects != nil) {
+		[selects closeDatabaseConnectionIfOpen];
+		self.databaseForSelects = nil;
+	}
+	if (error != NULL) *error = failure;
+	return NO;
 }
 
 - (BOOL)reportStorageError:(NSError * __autoreleasing *)error {
@@ -856,9 +893,27 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	}
 	[self clearVerifiedState];
 	self.storageError = nil;
-	NSError *plistError = nil;
+	// The live owner must issue the binding itself: it accepts only its exact
+	// retained map bytes, entry generation and row URL.  A caller cannot label
+	// unrelated map or source combinations as verified.
+	NSError *bindingError = nil;
+	id<MADVerifiedTableBinding> binding = [verifiedSource verifiedTableBindingWithMapData:mapData
+																	   entryGeneration:entryGeneration
+																		rowDatabaseURL:rowDatabaseURL
+																				error:&bindingError];
+	if (binding == nil ||
+		![binding.entryGeneration isEqualToString:entryGeneration] ||
+		![binding.columnMapData isEqualToData:mapData] ||
+		![binding.rowDatabaseURL isEqual:rowDatabaseURL]) {
+		NSError *failure = bindingError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed,
+			@"The verified table binding does not match the entry and retained map.");
+		[self recordStorageFailure: failure];
+		if (error != NULL) *error = failure;
+		return NO;
+	}
 	NSPropertyListFormat format = 0;
-	id plist = [NSPropertyListSerialization propertyListWithData: mapData
+	NSError *plistError = nil;
+	id plist = [NSPropertyListSerialization propertyListWithData: binding.columnMapData
 														 options: NSPropertyListImmutable
 														  format: &format
 														   error: &plistError];
@@ -874,9 +929,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		if (error != NULL) *error = failure;
 		return NO;
 	}
-	self.verifiedSource = verifiedSource;
-	self.verifiedEntryGeneration = [entryGeneration copy];
-	self.verifiedRowDatabaseURL = [rowDatabaseURL copy];
+	self.verifiedBinding = binding;
 	NSError *loadError = nil;
 	if (![self loadPlistInternal:(NSDictionary *)plist error:&loadError]) {
 		[self clearVerifiedState];
@@ -926,7 +979,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	}
 	BOOL resolvedStoredCache = NO;
 	BOOL storedIsAbsolute = NO;
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		// Verified mode never resolves or reopens a pathname.  The retained map's
 		// row file name was already cross-checked against the receipt by the
 		// verified handle; the bound connection reads the verified bytes.
@@ -941,9 +994,9 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			if (outError != NULL) *outError = failure;
 			return NO;
 		}
-		self.urlFastCache = self.verifiedRowDatabaseURL;
+		self.urlFastCache = self.verifiedBinding.rowDatabaseURL;
 		self.historicalAbsoluteRowURL = NO;
-		resolvedStoredCache = (self.verifiedRowDatabaseURL != nil);
+		resolvedStoredCache = (self.verifiedBinding.rowDatabaseURL != nil);
 	} else if (storedCache.length > 0) {
 		NSURL *parsedStored = [NSURL URLWithString: storedCache];
 		storedIsAbsolute = parsedStored.scheme.length > 0;
@@ -1014,7 +1067,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 	self.readOnlyCache = YES;
 	NSUInteger recordedRowCount = self.rowCounter;
-	self.allowEmptyZeroRowRowFile = (self.verifiedSource == nil && recordedRowCount == 0 && resolvedStoredCache);
+	self.allowEmptyZeroRowRowFile = (self.verifiedBinding == nil && recordedRowCount == 0 && resolvedStoredCache);
 	NSError *openError = nil;
 	BOOL reopened = [self reopenDbConnectionWithError: &openError];
 	BOOL emptyZeroRowRowFile = (self.allowEmptyZeroRowRowFile && self.databaseForSelects == nil);
@@ -1276,24 +1329,17 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 - (nullable id<MADVerifiedRowLease>)newVerifiedLeaseWithFreshContentVerification:(BOOL)fresh
 																		   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
-	id<MADVerifiedRowSource> source = self.verifiedSource;
-	NSString *generation = self.verifiedEntryGeneration;
-	if (source == nil || generation == nil) return nil;
+	id<MADVerifiedTableBinding> binding = self.verifiedBinding;
+	if (binding == nil) return nil;
 	NSError *leaseError = nil;
-	id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:generation
-													 freshContentVerification:fresh
-																		   error:&leaseError];
+	id<MADVerifiedRowLease> lease = [binding newLeaseWithFreshContentVerification:fresh error:&leaseError];
 	if (lease == nil && error != NULL) *error = leaseError;
 	return lease;
 }
 
 - (BOOL)reopenVerifiedConnectionWithError:(NSError * _Nullable __autoreleasing * _Nullable)outError {
-	id<MADVerifiedRowSource> source = self.verifiedSource;
-	NSString *generation = self.verifiedEntryGeneration;
 	NSError *leaseError = nil;
-	id<MADVerifiedRowLease> lease = [source newLeaseForEntryGeneration:generation
-												freshContentVerification:NO
-																  error:&leaseError];
+	id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:NO error:&leaseError];
 	if (lease == nil) {
 		NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result could not be opened.");
 		[self recordStorageFailure: failure];
@@ -1356,7 +1402,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	// the new identity.
 	[self detachConnections];
 	self.storageError = nil;
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		return [self reopenVerifiedConnectionWithError:outError];
 	}
 	NSURL *urlFastCache = self.urlFastCache;
@@ -2076,10 +2122,12 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (NSDictionary *)dataForRow:(NSUInteger)rowID
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return nil;
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
 		if ([self reportStorageError:error]) return nil;
-	if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
+		if (![self canReadVerifiedLockedWithError:error]) return nil;
 		NSString *columnName = [self columnNameForIdentifier:columnKey];
 		if (![self.columnKeys containsObject:columnName]) {
 			os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu column:%@] Column not found", self, (unsigned long)rowID, columnKey);
@@ -2214,9 +2262,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (void)beginReadTransaction {
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
-		if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
+		if (![self canReadVerifiedLockedWithError:NULL]) return;
 		// A table with no cache directory or delegate has no selects connection at all;
 		// there is nothing to begin, so the pair is a no-op rather than a crash.
 		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
@@ -2237,9 +2286,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (void)commitReadTransaction {
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
-		if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
+		if (![self canReadVerifiedLockedWithError:NULL]) return;
 		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
 		if (databaseForSelects == nil) {
 			return;
@@ -2266,10 +2316,12 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
  */
 - (NSDictionary <NSString *, MADResult *> *)dataForRow:(NSUInteger)cacheId
 												 error:(NSError * __autoreleasing *)outError {
+	if ([self reportStorageError:outError]) return nil;
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:outError]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
 		if ([self reportStorageError:outError]) return nil;
-	if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:outError]) return nil;
+		if (![self canReadVerifiedLockedWithError:outError]) return nil;
 		if (self.lastDataForCacheId != nil) {
 			if (cacheId == self.lastDataForCacheId.index) {
 				id cached = self.lastDataForCacheId.object;
@@ -2465,10 +2517,12 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 - (NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
 													 error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return nil;
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
 		if ([self reportStorageError:error]) return nil;
-	if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
+		if (![self canReadVerifiedLockedWithError:error]) return nil;
 		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_calls);
 		NSArray *whereClause = [[self whereClauseForGroupKeys:groupKeys] copy];
 
@@ -2621,9 +2675,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 // FIXME: Return error handler... remove credentals
 - (NSArray *)objectAtRow:(NSUInteger)row limit:(NSUInteger)limit {
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return @[];
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
-		if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:NULL]) return @[];
+		if (![self canReadVerifiedLockedWithError:NULL]) return @[];
 		MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys: self.columnKeys
 																		   tableName: [self tableName]
 																	 sortDescriptors: self.sortDescriptors
@@ -2732,7 +2787,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																		  offset:queryOffset
 																	   dropRowID:NO
 																		 columns:self.columns];
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		BOOL fresh = (limit == NSNotFound);
 		NSError *leaseError = nil;
 		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
@@ -2777,7 +2832,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	
 	NSDictionary <__kindof NSString *, __kindof MADDataColumn *> *columns = [[NSDictionary alloc] initWithObjectsAndKeys: rowid, MADIdentifierROWID, nil];
 	NSArray <__kindof NSString *> *columnKeys = [[NSArray alloc] initWithObjects: MADIdentifierROWID, nil];
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
 		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
 		if (lease == nil) {
@@ -2819,7 +2874,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																		  offset:NSNotFound
 																	   dropRowID:NO
 																		 columns:self.columns];
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
 		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
 		if (lease == nil) {
@@ -2852,7 +2907,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																	   dropRowID:NO
 																		 columns:self.columns];
 	
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
 		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
 		if (lease == nil) {
@@ -2911,10 +2966,12 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 - (NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query
 												   error:(NSError * __autoreleasing *)error {
+	if ([self reportStorageError:error]) return nil;
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
 		if ([self reportStorageError:error]) return nil;
-	if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
+		if (![self canReadVerifiedLockedWithError:error]) return nil;
 		sqlite3_stmt *statement = NULL;
 		NSError *sqlError = nil;
 		NSString *sql = [[query getSql:&sqlError] copy];
@@ -3243,7 +3300,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 															  tableName:[self tableName]
 														sortDescriptors:self.sortDescriptors
 																columns:self.columns];
-	if (self.verifiedSource != nil) {
+	if (self.verifiedBinding != nil) {
 		NSError *leaseError = nil;
 		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
 		if (lease == nil) {
@@ -3327,12 +3384,13 @@ static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int le
 - (BOOL)containsNonFiniteNumericValueWithDetail:(NSString * _Nullable * _Nullable)detail
 									 incomplete:(BOOL * _Nullable)incomplete
 										handled:(BOOL * _Nullable)handled {
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return NO;
 	BOOL verifiedLocked = [self lockForVerifiedOperation];
 	@try {
 		if (incomplete != NULL) *incomplete = NO;
 		if (handled != NULL) *handled = NO;
 		if (self.storageError != nil) return NO;
-		if (self.verifiedSource != nil && ![self validateVerifiedAccessWithFreshContentVerification:NO error:NULL]) return NO;
+		if (![self canReadVerifiedLockedWithError:NULL]) return NO;
 		NSUInteger rows = [self numberOfRows];
 		if (rows == 0) {
 			if (handled != NULL) *handled = YES;
