@@ -53,6 +53,15 @@ NS_ASSUME_NONNULL_BEGIN
 					  query:(nullable RptqQuery *)query
 					  error:(NSError * _Nullable __autoreleasing *)error;
 
+/// Engine-internal verified-result export source (R1.0D2B): rows, columns and
+/// row count come exclusively from a verified-mode table attached to an
+/// engine-owned verified result handle.  No document query, independent
+/// publication pin or pathname lookup is consulted; a reader's full row stream
+/// performs a fresh whole-entry verification through the handle.  Returns nil
+/// and fills `error` when `table` is not a verified table.
++ (nullable instancetype)verifiedSourceWithTable:(MADDataTableFast *)table
+										   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
 /// The error every node-scoped read/export returns when the node has no committed
 /// result (it has not been refreshed).  Shared so the data exporters and the render
 /// exporters refuse an unrefreshed node the same way.

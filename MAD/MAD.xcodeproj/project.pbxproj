@@ -410,7 +410,10 @@
 		4C4D53000000000000000014 /* MADReceiptV3.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000004 /* MADReceiptV3.m */; };
 		4C4D53000000000000000015 /* MADReceiptV3JSON.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000005 /* MADReceiptV3JSON.m */; };
 		4C4D53000000000000000016 /* MADReceiptV3Validation.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000006 /* MADReceiptV3Validation.m */; };
+		4C4D54000000000000000011 /* MADVerifiedResult.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D54000000000000000001 /* MADVerifiedResult.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D54000000000000000012 /* MADVerifiedResult.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D54000000000000000002 /* MADVerifiedResult.m */; };
 		4C4D53000000000000000017 /* MADReceiptV3Tests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000007 /* MADReceiptV3Tests.m */; };
+		4C4D54000000000000000021 /* MADVerifiedResultTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D54000000000000000022 /* MADVerifiedResultTests.m */; };
 		4C0DF1000000000000000004 /* MADDocumentRecoveryStore.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C0DF1000000000000000003 /* MADDocumentRecoveryStore.m */; };
 		4C0DF1000000000000000002 /* MADDocumentRecoveryStore.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DF1000000000000000001 /* MADDocumentRecoveryStore.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C0DB0A1000000000000E008 /* MADHeadlessDocument.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C0DB0A1000000000000E004 /* MADHeadlessDocument.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -1071,7 +1074,10 @@
 		4C4D53000000000000000004 /* MADReceiptV3.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReceiptV3.m; sourceTree = "<group>"; };
 		4C4D53000000000000000005 /* MADReceiptV3JSON.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReceiptV3JSON.m; sourceTree = "<group>"; };
 		4C4D53000000000000000006 /* MADReceiptV3Validation.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADReceiptV3Validation.m; sourceTree = "<group>"; };
+		4C4D54000000000000000001 /* MADVerifiedResult.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADVerifiedResult.h; sourceTree = "<group>"; };
+		4C4D54000000000000000002 /* MADVerifiedResult.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADVerifiedResult.m; sourceTree = "<group>"; };
 		4C4D53000000000000000007 /* MADReceiptV3Tests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADReceiptV3Tests.m; sourceTree = "<group>"; };
+		4C4D54000000000000000022 /* MADVerifiedResultTests.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MADVerifiedResultTests.m; sourceTree = "<group>"; };
 		4C0DF1000000000000000001 /* MADDocumentRecoveryStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDocumentRecoveryStore.h; sourceTree = "<group>"; };
 		4C0DF1000000000000000003 /* MADDocumentRecoveryStore.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADDocumentRecoveryStore.m; sourceTree = "<group>"; };
 		4C0DB0A1000000000000E004 /* MADHeadlessDocument.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADHeadlessDocument.h; sourceTree = "<group>"; };
@@ -1700,6 +1706,8 @@
 				4C4D53000000000000000004 /* MADReceiptV3.m */,
 				4C4D53000000000000000005 /* MADReceiptV3JSON.m */,
 				4C4D53000000000000000006 /* MADReceiptV3Validation.m */,
+				4C4D54000000000000000001 /* MADVerifiedResult.h */,
+				4C4D54000000000000000002 /* MADVerifiedResult.m */,
 				4C0DF1000000000000000001 /* MADDocumentRecoveryStore.h */,
 				4C0DF1000000000000000003 /* MADDocumentRecoveryStore.m */,
 				4C0DB0A1000000000000E004 /* MADHeadlessDocument.h */,
@@ -2037,6 +2045,7 @@
 				4C0DB0A100000000000000F301 /* MADCorrectnessOracleTests.m */,
 				4C4D52110000000000000001 /* MADPublicationIntegrityTests.m */,
 				4C4D53000000000000000007 /* MADReceiptV3Tests.m */,
+				4C4D54000000000000000022 /* MADVerifiedResultTests.m */,
 				4CDA7A1300000000000000B1 /* MADQueryFullTests.m */,
 				4CDA7A1500000000000000B1 /* MADQueryTestTests.m */,
 				4CDA7A1600000000000000B1 /* MADQuerySampleDataTests.m */,
@@ -2327,6 +2336,7 @@
 				4C4D51F10000000000000003 /* MADPublicationReceipt.h in Headers */,
 				4C4D53000000000000000011 /* MADReceiptV3.h in Headers */,
 				4C4D53000000000000000012 /* MADReceiptV3JSON.h in Headers */,
+				4C4D54000000000000000011 /* MADVerifiedResult.h in Headers */,
 				4C0DB0A1000000000000E008 /* MADHeadlessDocument.h in Headers */,
 				4C0DB0A1000000000000F101 /* MADReportExporting.h in Headers */,
 				4C0DB0A1000000000000F102 /* MADReportExporterRegistry.h in Headers */,
@@ -2600,6 +2610,7 @@
 				4C4D53000000000000000014 /* MADReceiptV3.m in Sources */,
 				4C4D53000000000000000015 /* MADReceiptV3JSON.m in Sources */,
 				4C4D53000000000000000016 /* MADReceiptV3Validation.m in Sources */,
+				4C4D54000000000000000012 /* MADVerifiedResult.m in Sources */,
 				4C0DF1000000000000000004 /* MADDocumentRecoveryStore.m in Sources */,
 				4C0DB0A1000000000000E00A /* MADHeadlessDocument.m in Sources */,
 				4C0DB0A1000000000000F108 /* MADReportExporterRegistry.m in Sources */,
@@ -2841,6 +2852,7 @@
 				4C0DB0A100000000000000F302 /* MADCorrectnessOracleTests.m in Sources */,
 				4C4D52110000000000000002 /* MADPublicationIntegrityTests.m in Sources */,
 				4C4D53000000000000000017 /* MADReceiptV3Tests.m in Sources */,
+				4C4D54000000000000000021 /* MADVerifiedResultTests.m in Sources */,
 				4CDA7A1300000000000000A1 /* MADQueryFullTests.m in Sources */,
 				4CDA7A1500000000000000A1 /* MADQueryTestTests.m in Sources */,
 				4CDA7A1600000000000000A1 /* MADQuerySampleDataTests.m in Sources */,

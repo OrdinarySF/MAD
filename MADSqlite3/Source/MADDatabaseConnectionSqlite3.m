@@ -12,6 +12,7 @@
 
 #import "MADDatabaseConnectionSqlite3.h"
 #import "MADDatabaseSqlite3.h"
+#import "MADVerifiedRowAccess.h"
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSCoder.h>
 #import <Foundation/NSDictionary.h>
@@ -56,6 +57,11 @@ static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
 	return [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID:groupID];
 #endif
 }
+
+@interface MADDatabaseConnectionSqlite3 ()
+@property (nonatomic, readwrite, copy, nullable) NSString *verifiedSQLiteFilename;
+@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedRowLease> verifiedLease;
+@end
 
 @implementation MADDatabaseConnectionSqlite3
 
@@ -194,7 +200,24 @@ static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
 	return self;
 }
 
+- (instancetype)initWithVerifiedSQLiteFilename:(NSString *)sqliteFilename
+							  boundDatabaseURL:(NSURL *)boundDatabaseURL
+								 verifiedLease:(id<MADVerifiedRowLease>)lease {
+	if (self = [super init]) {
+		_databaseUrl = [boundDatabaseURL copy];
+		_databaseType = MADDatabaseTypeSqlite3;
+		_verifiedSQLiteFilename = [sqliteFilename copy];
+		_verifiedLease = lease;
+	}
+	return self;
+}
+
 - (instancetype)copyWithZone:(NSZone *)zone {
+	if (self.verifiedSQLiteFilename != nil) {
+		return [[[self class] allocWithZone:zone] initWithVerifiedSQLiteFilename:self.verifiedSQLiteFilename
+																boundDatabaseURL:self.databaseUrl
+																   verifiedLease:self.verifiedLease];
+	}
 	id copy = [[[self class] allocWithZone:zone] initWithUrl:self.databaseUrl];
 	return copy;
 }

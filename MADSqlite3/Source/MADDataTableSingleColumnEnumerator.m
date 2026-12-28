@@ -28,6 +28,7 @@
 
 #import <MADSqlite3/sqlite3.h>
 #import <MADSqlite3/MADDatabaseSqlite3.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
 
 #import <MADFoundation/madlog.h>
 
@@ -39,14 +40,36 @@
 @property (nonatomic, strong, nullable) MADDatabaseSqlite3 *databaseForQuery;
 @property (nonatomic, strong) NSMutableArray *fastEnumerationObjects;
 @property (nonatomic, readwrite, copy, nullable) NSError *error;
+- (void)close;
+- (void)releaseVerifiedLeaseIfNeeded;
+- (void)lockVerifiedIfNeeded;
+- (void)unlockVerifiedIfNeeded;
+- (void)handleVerifiedLeaseInvalidation;
+- (BOOL)revalidateVerifiedLeaseWithFreshContent:(BOOL)fresh error:(NSError **)failureOut;
+- (NSUInteger)countByEnumeratingUnlockedWithState:(NSFastEnumerationState *)state
+										  objects:(id __unsafe_unretained *)stackbuf
+											count:(NSUInteger)len;
+- (instancetype)initInternalWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
+										   columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+										columnKeys:(NSArray <NSString *> *)columnKeys
+											 query:(MADQuery *)query
+									 verifiedLease:(nullable id<MADVerifiedRowLease>)lease;
 
 @end
+
+static NSError *MADVerifiedEnumeratorError(Class cls, NSInteger code, NSString *message) {
+	return [NSError errorWithDomain:NSStringFromClass(cls)
+							   code:code
+						   userInfo:@{ NSLocalizedDescriptionKey: message }];
+}
 
 @implementation MADDataTableSingleColumnEnumerator {
 	sqlite3_stmt *_statement;
 	BOOL _empty;
 	BOOL _broken;
 	BOOL _exhausted;
+	id<MADVerifiedRowLease> _verifiedLease;
+	NSRecursiveLock *_verifiedLock;
 }
 
 - (void)dealloc {
@@ -60,16 +83,94 @@
 						   userInfo:@{ NSLocalizedDescriptionKey: message ?: @"The cached row could not be read." }];
 }
 
+- (void)lockVerifiedIfNeeded {
+	if (_verifiedLock != nil) [_verifiedLock lock];
+}
+
+- (void)unlockVerifiedIfNeeded {
+	if (_verifiedLock != nil) [_verifiedLock unlock];
+}
+
+- (void)handleVerifiedLeaseInvalidation {
+	[self lockVerifiedIfNeeded];
+	NSError *failure = _verifiedLease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated while reading rows.");
+	if (self.error == nil) self.error = failure;
+	_empty = YES;
+	_broken = YES;
+	_exhausted = YES;
+	[self close];
+	[self unlockVerifiedIfNeeded];
+}
+
+- (BOOL)revalidateVerifiedLeaseWithFreshContent:(BOOL)fresh error:(NSError **)failureOut {
+	id<MADVerifiedRowLease> lease = _verifiedLease;
+	if (lease == nil) return YES;
+	NSError *leaseError = nil;
+	if (!lease.isValid || ![lease revalidateWithFreshContentVerification:fresh error:&leaseError]) {
+		NSError *failure = leaseError ?: lease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result is no longer valid.");
+		if (self.error == nil) self.error = failure;
+		if (failureOut != NULL) *failureOut = failure;
+		_empty = YES;
+		_broken = YES;
+		_exhausted = YES;
+		[self close];
+		return NO;
+	}
+	return YES;
+}
+
+- (instancetype)initWithVerifiedLease:(id<MADVerifiedRowLease>)lease
+							  columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+						   columnKeys:(NSArray <NSString *> *)columnKeys
+								query:(MADQuery *)query {
+	NSError *connectionError = nil;
+	MADDatabaseConnection *databaseConnection = [lease newReadOnlyConnectionWithError:&connectionError];
+	if (databaseConnection == nil) {
+		if (!(self = [super init])) return nil;
+		self.fastEnumerationObjects = [[NSMutableArray alloc] init];
+		_verifiedLease = lease;
+		_verifiedLock = [[NSRecursiveLock alloc] init];
+		self.error = connectionError ?: MADVerifiedEnumeratorError([self class], -783, @"The verified row database could not be opened.");
+		_statement = NULL;
+		_empty = YES;
+		_broken = YES;
+		_exhausted = YES;
+		[lease releaseLease];
+		return self;
+	}
+	return [self initInternalWithDatabaseConnection:databaseConnection
+											columns:columns
+										 columnKeys:columnKeys
+											  query:query
+									  verifiedLease:lease];
+}
+
 - (instancetype)initWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
 								   columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
 								columnKeys:(NSArray <NSString *> *)columnKeys
 									 query:(MADQuery *)query {
+	return [self initInternalWithDatabaseConnection:databaseConnection
+											columns:columns
+										 columnKeys:columnKeys
+											  query:query
+									  verifiedLease:nil];
+}
+
+- (instancetype)initInternalWithDatabaseConnection:(MADDatabaseConnection *)databaseConnection
+										   columns:(NSDictionary <NSString *, MADDataColumn *> *)columns
+										columnKeys:(NSArray <NSString *> *)columnKeys
+											 query:(MADQuery *)query
+									 verifiedLease:(nullable id<MADVerifiedRowLease>)lease {
 	if (self = [super init]) {
 		NSMutableArray *fastEnumerationObjects = [[NSMutableArray alloc] init];
 		self.fastEnumerationObjects = fastEnumerationObjects;
 		_broken = NO;
 		_exhausted = NO;
 		_empty = columnKeys.count == 0;
+		if (lease != nil) {
+			_verifiedLease = lease;
+			_verifiedLock = [[NSRecursiveLock alloc] init];
+		}
 
 		MADDatabaseSqlite3 *database = [[MADDatabaseSqlite3 alloc] init];
 		[database setDatabaseConnection:databaseConnection];
@@ -79,6 +180,7 @@
 			self.databaseForQuery = nil;
 			_broken = YES;
 			_empty = YES;
+			[self releaseVerifiedLeaseIfNeeded];
 			return self;
 		}
 		self.databaseForQuery = database;
@@ -136,8 +238,39 @@
 
 		NSDictionary *retainedColumns = [[NSDictionary alloc] initWithDictionary:columns];
 		self.columns = retainedColumns;
+
+		if (_verifiedLease != nil) {
+			if (!_verifiedLease.isValid) {
+				self.error = _verifiedLease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated before enumeration began.");
+				_broken = YES;
+				_empty = YES;
+				[self close];
+				return self;
+			}
+			__weak MADDataTableSingleColumnEnumerator *weakSelf = self;
+			[_verifiedLease setCancellationHandler:^{
+				MADDataTableSingleColumnEnumerator *strongSelf = weakSelf;
+				if (strongSelf != nil) [strongSelf handleVerifiedLeaseInvalidation];
+			}];
+			if (!_verifiedLease.isValid) {
+				self.error = _verifiedLease.failureError ?: MADVerifiedEnumeratorError([self class], -790, @"The verified result was invalidated before enumeration began.");
+				_broken = YES;
+				_empty = YES;
+				[self close];
+				return self;
+			}
+		}
 	}
 	return self;
+}
+
+- (void)releaseVerifiedLeaseIfNeeded {
+	id<MADVerifiedRowLease> lease = _verifiedLease;
+	_verifiedLease = nil;
+	if (lease != nil) {
+		[lease setCancellationHandler:nil];
+		[lease releaseLease];
+	}
 }
 
 - (instancetype)initWithError:(NSError *)failure {
@@ -153,6 +286,7 @@
 }
 
 - (void)close {
+	[self lockVerifiedIfNeeded];
 	if (_statement != NULL) {
 		sqlite3_stmt *statement = _statement;
 		_statement = NULL;
@@ -169,6 +303,8 @@
 		[database closeDatabaseConnectionIfOpen];
 		self.databaseForQuery = nil;
 	}
+	[self releaseVerifiedLeaseIfNeeded];
+	[self unlockVerifiedIfNeeded];
 }
 
 - (NSArray *)allObjects {
@@ -183,32 +319,55 @@
 }
 
 - (id)nextObject {
-	if (_empty || _broken || _exhausted || _statement == NULL) return nil;
-	int stepResult = sqlite3_step(_statement);
-	if (stepResult == SQLITE_ROW) {
-		NSError *rowError = nil;
-		id object = [self currentObjectWithError:&rowError];
-		if (object == nil) {
-			self.error = rowError ?: [self errorForCode:-784 message:NSLocalizedString(@"The cached row could not be read.", @"Error when a cached row cannot be converted.")];
-			_exhausted = YES;
-			sqlite3_reset(_statement);
-			return nil;
+	[self lockVerifiedIfNeeded];
+	@try {
+		if (_empty || _broken || _exhausted || _statement == NULL) return nil;
+		if (_verifiedLease != nil && ![self revalidateVerifiedLeaseWithFreshContent:NO error:NULL]) return nil;
+		int stepResult = sqlite3_step(_statement);
+		if (stepResult == SQLITE_ROW) {
+			NSError *rowError = nil;
+			id object = [self currentObjectWithError:&rowError];
+			if (object == nil) {
+				self.error = rowError ?: [self errorForCode:-784 message:NSLocalizedString(@"The cached row could not be read.", @"Error when a cached row cannot be converted.")];
+				_exhausted = YES;
+				sqlite3_reset(_statement);
+				return nil;
+			}
+			return object;
 		}
-		return object;
+		_exhausted = YES;
+		if (stepResult != SQLITE_DONE) {
+			const char *detail = self.databaseForQuery != nil
+				? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
+			self.error = [self errorForCode:stepResult
+				message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(stepResult)]];
+		}
+		return nil;
+	} @finally {
+		[self unlockVerifiedIfNeeded];
 	}
-	_exhausted = YES;
-	if (stepResult != SQLITE_DONE) {
-		const char *detail = self.databaseForQuery != nil
-			? sqlite3_errmsg(self.databaseForQuery->_database) : NULL;
-		self.error = [self errorForCode:stepResult
-			message:[NSString stringWithFormat:@"The cached row could not be read: %s", detail ?: sqlite3_errstr(stepResult)]];
-	}
-	return nil;
 }
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
 								  objects:(id __unsafe_unretained *)stackbuf
 									count:(NSUInteger)len {
+	[self lockVerifiedIfNeeded];
+	@try {
+		if (_verifiedLease != nil && state->state != 2) {
+			if (![self revalidateVerifiedLeaseWithFreshContent:NO error:NULL]) {
+				state->state = 2;
+				return 0;
+			}
+		}
+		return [self countByEnumeratingUnlockedWithState:state objects:stackbuf count:len];
+	} @finally {
+		[self unlockVerifiedIfNeeded];
+	}
+}
+
+- (NSUInteger)countByEnumeratingUnlockedWithState:(NSFastEnumerationState *)state
+										  objects:(id __unsafe_unretained *)stackbuf
+											count:(NSUInteger)len {
 	NSUInteger i = 0;
 	int stepResult;
 

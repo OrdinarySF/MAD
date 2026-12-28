@@ -659,6 +659,35 @@ static void MADRecordQuerySchemaField(NSMutableDictionary<NSString *, RptqDataba
 	return source;
 }
 
++ (nullable instancetype)verifiedSourceWithTable:(MADDataTableFast *)table
+										   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (table == nil || !table.isVerifiedResult) {
+		if (error != NULL) {
+			NSString *message = @"The export source requires a verified result table.";
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 7
+									 userInfo: @{ NSLocalizedDescriptionKey: message }];
+		}
+		return nil;
+	}
+	MADReportExportSource *source = [[MADReportExportSource alloc] init];
+	// No document query or independent pin is consulted for verified rows.
+	source.document = (id <MADDocumentDataProtocol>)[NSNull null];
+	source.result = nil;
+	source.fallbackTable = table;
+	source.fallbackRowCount = table.numberOfRows;
+	source.driverName = @"";
+	source.sql = @"<verified>";
+	NSMutableArray <NSString *> *columnKeys = [NSMutableArray arrayWithCapacity: table.columnKeys.count];
+	for (NSString *tableColumnKey in table.columnKeys) {
+		MADDataColumn *column = table.columns[tableColumnKey];
+		[columnKeys addObject: column.identifier ?: tableColumnKey];
+	}
+	source.columnKeys = columnKeys;
+	source.schemaFields = @{};
+	return source;
+}
+
 + (NSString *)driverNameForDocument:(id <MADDocumentDataProtocol>)document {
 	for (RptqDatabase *schema in document.activeDocumentModel.hasDatabaseSchemas) {
 		if (schema.databaseDriverType.length > 0) {

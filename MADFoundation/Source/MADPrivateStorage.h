@@ -93,6 +93,19 @@ typedef NS_ENUM(NSInteger, MADPrivateStorageErrorCode) {
 	MADPrivateStorageErrorUnexpectedHardLink,
 };
 
+/// A process-local verified-reader claim on one existing database file.  While
+/// one or more claims are held the privacy helpers refuse path-based access and
+/// +registerActiveDatabaseAtURL:error: refuses new path-based SQLite connections
+/// for that file; several verified readers may hold concurrent claims.
+/// Releasing every claim restores ordinary behavior.  Keep the claim for the
+/// lifetime of the verified descriptor/snapshot and its leased connections so
+/// no descriptor is opened or closed independently while they are alive.
+@interface MADPrivateVerifiedReaderClaim : NSObject
+@property (nonatomic, readonly, copy) NSURL *databaseURL;
+/// Releases this claim exactly once; idempotent.  -dealloc also releases it.
+- (void)releaseClaim;
+@end
+
 @interface MADPrivateStorage : NSObject
 
 /// Prepares a MAD-managed result directory for use.
@@ -141,6 +154,26 @@ typedef NS_ENUM(NSInteger, MADPrivateStorageErrorCode) {
 /// lifecycle coordination, not serialization or authorization.
 + (void)registerActiveDatabaseAtURL:(NSURL *)databaseURL;
 + (void)unregisterActiveDatabaseAtURL:(NSURL *)databaseURL;
+
+/// Checked form of +registerActiveDatabaseAtURL:.  Fails with
+/// MADPrivateStorageErrorDatabaseInUse (and registers nothing) while a verified
+/// reader claim is held for the same database path, sidecar or file identity,
+/// so a pathname-based SQLite connection cannot race an engine-owned verified
+/// result over the same inode.  The void form registers only when allowed.
++ (BOOL)registerActiveDatabaseAtURL:(NSURL *)databaseURL
+							  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Acquires a verified-reader claim for the existing database at `databaseURL`.
+/// Fails with MADPrivateStorageErrorDatabaseInUse when an active SQLite
+/// connection (including one whose wrapper closed while a stepped statement or
+/// blob still holds the SQLite handle) is registered for the same path, sidecar
+/// or file identity.  `error` may be NULL.
++ (nullable MADPrivateVerifiedReaderClaim *)acquireVerifiedReaderClaimAtURL:(NSURL *)databaseURL
+																	 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// YES when any active SQLite connection registration or verified-reader claim
+/// covers `databaseURL` (or its sidecars/file identity).
++ (BOOL)databaseIsActiveOrClaimedAtURL:(NSURL *)databaseURL;
 
 /// Writer callback for +writePrivateFileAtURL:durable:error:writer:.  It receives
 /// the URL of an owner-private temporary sibling already created in the managed
