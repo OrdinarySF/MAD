@@ -51,6 +51,14 @@
 
 #pragma mark - Small shared helpers
 
+static void MADVRSleepMilliseconds(unsigned milliseconds) {
+#if defined(_WIN32)
+	Sleep(milliseconds);
+#else
+	usleep(milliseconds * 1000);
+#endif
+}
+
 static NSString *MADVRHex64(unichar digit, NSUInteger count) {
 	NSMutableString *s = [NSMutableString stringWithCapacity:count];
 	for (NSUInteger i = 0; i < count; i++) [s appendFormat:@"%C", digit];
@@ -3090,7 +3098,7 @@ static void testVerifiedLockOrderingBarriersAndConcurrentClose(void) {
 			long callbackWait = dispatch_semaphore_wait(callbackEntered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
 			MAD_PASS(callbackWait == 0 && sawCallbackStage,
 					 "invalidation callback reached enumerator while reader lock held");
-			usleep(20000);
+			MADVRSleepMilliseconds(20);
 			MAD_PASS(handle.isInvalidated, "invalidation published terminal handle state while callback waits");
 			dispatch_semaphore_signal(releaseReader);
 			long groupWait = dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
@@ -3181,7 +3189,7 @@ static void testVerifiedLockOrderingBarriersAndConcurrentClose(void) {
 				long callbackWait = dispatch_semaphore_wait(callbackEntered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
 				MAD_PASS(callbackWait == 0 && sawCallbackStage,
 						 "mismatch detection callback reached stalled reader enumerator");
-				usleep(20000);
+				MADVRSleepMilliseconds(20);
 				MADVerifiedResultEntry *mismatchEntry = [handle entryForQueryIdentifier:@"0"];
 				MAD_PASS(mismatchEntry.rowContentVerified == NO,
 						 "mismatch published invalid entry state before callback completes");
