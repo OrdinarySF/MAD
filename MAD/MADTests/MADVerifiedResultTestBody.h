@@ -870,9 +870,42 @@ static BOOL MADVRDatabaseReadsCanonicalAmount(MADDatabaseSqlite3 *database, NSSt
 static BOOL MADVRWriteBytesInPlaceCapturingDenial(NSURL *url, NSData *bytes, int *outNativeError) {
 	if (outNativeError != NULL) *outNativeError = 0;
 #if defined(_WIN32)
-	NSError *writeError = nil;
-	BOOL ok = [bytes writeToFile:url.path options:0 error:&writeError];
-	if (!ok && outNativeError != NULL) *outNativeError = (int)writeError.code;
+	const char *pathUTF8 = url.path.UTF8String;
+	if (pathUTF8 == NULL) return NO;
+	int pathLength = MultiByteToWideChar(CP_UTF8, 0, pathUTF8, -1, NULL, 0);
+	if (pathLength <= 0) return NO;
+	wchar_t *wide = calloc((size_t)pathLength, sizeof(wchar_t));
+	if (wide == NULL) return NO;
+	MultiByteToWideChar(CP_UTF8, 0, pathUTF8, -1, wide, pathLength);
+	HANDLE handle = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+								NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	free(wide);
+	if (handle == INVALID_HANDLE_VALUE) {
+		if (outNativeError != NULL) *outNativeError = (int)GetLastError();
+		return NO;
+	}
+	const uint8_t *cursor = (const uint8_t *)bytes.bytes;
+	size_t remaining = bytes.length;
+	BOOL ok = YES;
+	while (remaining > 0) {
+		DWORD chunk = remaining > 0x40000000U ? 0x40000000U : (DWORD)remaining;
+		DWORD written = 0;
+		if (!WriteFile(handle, cursor, chunk, &written, NULL) || written == 0) {
+			if (outNativeError != NULL) *outNativeError = (int)GetLastError();
+			ok = NO;
+			break;
+		}
+		cursor += written;
+		remaining -= written;
+	}
+	if (ok && !SetEndOfFile(handle)) {
+		if (outNativeError != NULL) *outNativeError = (int)GetLastError();
+		ok = NO;
+	}
+	if (!CloseHandle(handle)) {
+		if (outNativeError != NULL && *outNativeError == 0) *outNativeError = (int)GetLastError();
+		ok = NO;
+	}
 	return ok;
 #else
 	int fd = open(url.path.fileSystemRepresentation, O_WRONLY | O_TRUNC | O_CLOEXEC);
