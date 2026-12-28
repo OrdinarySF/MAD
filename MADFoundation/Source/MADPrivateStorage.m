@@ -1994,13 +1994,11 @@ static BOOL MADPosixWriteDataPrivate(NSData *data, NSString *path, NSError **err
 			}
 			written += (NSUInteger)chunk;
 		}
-		if (ok && close(fd) != 0) {
+		if (close(fd) != 0 && ok) {
 			int code = errno;
-			fd = -1;
 			localError = MADPrivateSystemError(@"The MAD result cache file could not be closed.", path, code);
 			ok = NO;
 		}
-		if (fd >= 0) close(fd);
 		if (ok) {
 			@synchronized(MADPrivateRegistryLockObject()) {
 				if (MADPrivatePathIsActiveDatabaseLocked(path)) {
@@ -2443,13 +2441,11 @@ static BOOL MADPosixCopyFilePrivate(NSString *sourcePath, NSString *destinationP
 								localError = MADPrivateSystemError(@"The copied MAD result cache file could not be flushed durably.", destinationPath, code);
 								tempOK = NO;
 							}
-							if (tempOK && close(fd) != 0) {
+							if (close(fd) != 0 && tempOK) {
 								int code = errno;
-								fd = -1;
 								localError = MADPrivateSystemError(@"The copied MAD result cache file could not be closed.", destinationPath, code);
 								tempOK = NO;
 							}
-							if (fd >= 0) close(fd);
 							if (tempOK) {
 								struct stat currentStat;
 								BOOL stillSame = YES;

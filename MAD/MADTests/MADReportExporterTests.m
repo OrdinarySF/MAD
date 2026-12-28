@@ -8692,6 +8692,25 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 
 #pragma mark - Simultaneous viewers and exports
 
+static NSString *MADConcurrentErrorSummary(NSError * _Nullable error) {
+	if (error == nil) return @"no error";
+	NSMutableArray<NSString *> *parts = [NSMutableArray array];
+	NSError *current = error;
+	for (NSUInteger depth = 0; current != nil && depth < 6; depth++) {
+		NSMutableString *part = [NSMutableString stringWithFormat:@"%@/%ld",
+			current.domain ?: @"", (long)current.code];
+		NSString *diagnostic = current.userInfo[@"MADQLDiagnosticCode"];
+		NSString *reason = current.userInfo[@"MADQLReason"];
+		NSString *operation = current.userInfo[@"MADReportRenderOperation"];
+		if (diagnostic.length > 0) [part appendFormat:@"[%@]", diagnostic];
+		if (reason.length > 0) [part appendFormat:@":%@", reason];
+		if (operation.length > 0) [part appendFormat:@":%@", operation];
+		[parts addObject:part];
+		current = current.userInfo[NSUnderlyingErrorKey];
+	}
+	return parts.count > 0 ? [parts componentsJoinedByString:@" <- "] : @"unknown error";
+}
+
 - (void)testConcurrentOfflineExportsAndPageReadsShareOneCoherentPublication {
 	NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
 	[[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:NULL error:NULL];
@@ -8732,7 +8751,9 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 	dispatch_group_t group = dispatch_group_create();
 	dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
 	NSMutableArray<NSData *> *outputs = [NSMutableArray arrayWithCapacity:documents.count];
-	NSMutableArray<NSError *> *errors = [NSMutableArray array];
+	NSMutableArray<NSString *> *exportErrors = [NSMutableArray array];
+	NSMutableArray<NSString *> *readerDiagnostics = [NSMutableArray arrayWithCapacity:documents.count];
+	for (NSUInteger i = 0; i < documents.count; i++) [readerDiagnostics addObject:@""];
 	NSLock *resultLock = [[NSLock alloc] init];
 	__block NSUInteger completed = 0;
 	__block NSUInteger pageReadFailures = 0;
@@ -8743,27 +8764,80 @@ static MADHeadlessDocument *AppleElementFailureDocument(BOOL barcode, NSString *
 			@autoreleasepool {
 				NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:name]];
 				NSError *exportError = nil;
-				BOOL ok = [[[MADReportExporterJSONReport alloc] init] exportDocument:reader
-																			 toURL:url
-																		   options:MADReportExportOptionsDeterministic
-																			 error:&exportError];
-				NSData *data = ok ? [NSData dataWithContentsOfURL:url] : nil;
-				NSArray<NSString *> *snapshot = MADLayoutCachePageSnapshot(reader, &exportError);
-				BOOL pageOK = snapshot != nil && snapshot.count == reader.reportFormatter.numberOfPages;
+				BOOL exportOK = [[[MADReportExporterJSONReport alloc] init] exportDocument:reader
+																					  toURL:url
+																					options:MADReportExportOptionsDeterministic
+																					  error:&exportError];
+				NSError *capturedExportError = [exportError copy];
+				NSError *readError = nil;
+				NSData *data = nil;
+				if (exportOK) {
+					data = [NSData dataWithContentsOfURL:url options:0 error:&readError];
+				}
+				NSError *capturedReadError = [readError copy];
+				NSError *snapshotError = nil;
+				NSArray<NSString *> *snapshot = MADLayoutCachePageSnapshot(reader, &snapshotError);
+				NSError *capturedSnapshotError = [snapshotError copy];
+				NSUInteger numberOfPages = reader.reportFormatter.numberOfPages;
+				BOOL pageOK = snapshot != nil && snapshot.count == numberOfPages;
+				NSError *formatterError = [reader.reportFormatter.renderError copy];
+				NSMutableString *diagnostic = [NSMutableString stringWithFormat:@"reader=%lu", (unsigned long)i];
+				if (exportOK) {
+					[diagnostic appendString:@" export=ok"];
+				} else {
+					[diagnostic appendFormat:@" export=failed(%@)", MADConcurrentErrorSummary(capturedExportError)];
+				}
+				if (!exportOK) {
+					[diagnostic appendString:@" read=skipped"];
+				} else if (data == nil) {
+					[diagnostic appendFormat:@" read=failed(%@)", MADConcurrentErrorSummary(capturedReadError)];
+				} else {
+					[diagnostic appendFormat:@" read=ok(%lu bytes)", (unsigned long)data.length];
+				}
+				if (snapshot == nil) {
+					[diagnostic appendFormat:@" snapshot=failed(%@)", MADConcurrentErrorSummary(capturedSnapshotError)];
+				} else {
+					[diagnostic appendFormat:@" snapshot=%@(%lu/%lu)",
+						pageOK ? @"ok" : @"mismatch", (unsigned long)snapshot.count, (unsigned long)numberOfPages];
+				}
+				if (capturedSnapshotError != nil) {
+					[diagnostic appendFormat:@" snapshotError=%@", MADConcurrentErrorSummary(capturedSnapshotError)];
+				}
+				if (formatterError != nil) {
+					[diagnostic appendFormat:@" formatterError=%@", MADConcurrentErrorSummary(formatterError)];
+				}
 				[resultLock lock];
 				completed += 1;
-				if (!ok || data == nil) [errors addObject:exportError ?: [NSError errorWithDomain:@"ConcurrentExport" code:1 userInfo:nil]];
-				else [outputs addObject:data];
+				if (!exportOK || data == nil) {
+					[exportErrors addObject:[NSString stringWithFormat:@"reader=%lu %@ failed: %@",
+						(unsigned long)i, exportOK ? @"read" : @"export",
+						MADConcurrentErrorSummary(exportOK ? capturedReadError : capturedExportError)]];
+				} else {
+					[outputs addObject:data];
+				}
 				if (!pageOK) pageReadFailures += 1;
+				readerDiagnostics[i] = [diagnostic copy];
 				[resultLock unlock];
 			}
 		});
 	}
 	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+	NSString *concurrentDiagnostics = [NSString stringWithFormat:
+		@"completed=%lu/%lu exportErrors=%lu pageReadFailures=%lu outputs=%lu firstExportFailure=%@ readers=[%@]",
+		(unsigned long)completed, (unsigned long)documents.count,
+		(unsigned long)exportErrors.count, (unsigned long)pageReadFailures,
+		(unsigned long)outputs.count, exportErrors.firstObject ?: @"none",
+		[readerDiagnostics componentsJoinedByString:@" | "]];
+	NSString *exportErrorsMessage = [NSString stringWithFormat:@"no concurrent export errors: %@", concurrentDiagnostics];
+	NSString *pageReadsMessage = [NSString stringWithFormat:@"every concurrent reader validated all page records: %@", concurrentDiagnostics];
+	NSString *outputsMessage = [NSString stringWithFormat:@"every concurrent export produced output: %@", concurrentDiagnostics];
+	const char *exportErrorsUTF8 = exportErrorsMessage.UTF8String;
+	const char *pageReadsUTF8 = pageReadsMessage.UTF8String;
+	const char *outputsUTF8 = outputsMessage.UTF8String;
 	LC_EQUAL(@(completed), @(documents.count), "every concurrent export completed");
-	LC_EQUAL(@(errors.count), @0, errors.firstObject ? errors.firstObject.description.UTF8String : "no concurrent export errors");
-	LC_EQUAL(@(pageReadFailures), @0, "every concurrent reader validated all page records");
-	LC_EQUAL(@(outputs.count), @(documents.count), "every concurrent export produced output");
+	LC_EQUAL(@(exportErrors.count), @0, exportErrorsUTF8);
+	LC_EQUAL(@(pageReadFailures), @0, pageReadsUTF8);
+	LC_EQUAL(@(outputs.count), @(documents.count), outputsUTF8);
 	for (NSData *data in outputs) {
 		LC_EQUAL(data, baseline, "each concurrent export equals the single-writer baseline byte for byte");
 	}
