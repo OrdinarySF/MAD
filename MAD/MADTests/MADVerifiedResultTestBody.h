@@ -2449,6 +2449,8 @@ static void MADVRBenchOneFixture(NSString *name, MADVRPublication *pub, NSURL *d
 		   name.UTF8String, adapterName, metadataMs, MADVRMaxRSSKilobytes());
 
 	for (int iteration = 0; iteration < 3; iteration++) {
+		error = nil;
+		double openStart = MADVRNowMilliseconds();
 		MADVerifiedResult *handle = [MADVerifiedResult openVerifiedResultInCacheDirectory:directory
 																				 evidence:[pub evidenceWithNodeIdentifiers:@[]]
 																				  options:MADVROptions(adapter, nil)
@@ -2457,15 +2459,14 @@ static void MADVRBenchOneFixture(NSString *name, MADVRPublication *pub, NSURL *d
 			printf("MADVR-BENCH fixture=%s adapter=%s metric=open_failed error=%s\n", name.UTF8String, adapterName, [[error description] UTF8String]);
 			return;
 		}
-		uint64_t hashedFirst = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
-		uint64_t copiedFirst = handle.totalSnapshotBytesCopied;
-		double openStart = MADVRNowMilliseconds();
 		MADDataTableFast *table = [handle newVerifiedTableForQueryIdentifier:@"0" freshContentVerification:NO error:&error];
 		NSError *rowError = error;
 		MADDataTableObjectEnumerator *firstEnum = table != nil ? [table objectEnumeratorFromRow:0 limit:1 error:&rowError] : nil;
 		NSDictionary *firstRow = firstEnum != nil ? [firstEnum nextObject] : nil;
 		[firstEnum close];
 		double openMs = MADVRNowMilliseconds() - openStart;
+		uint64_t hashedFirst = handle.totalRowBytesVerified + handle.totalMapBytesVerified;
+		uint64_t copiedFirst = handle.totalSnapshotBytesCopied;
 		(void)firstRow;
 		printf("MADVR-BENCH fixture=%s adapter=%s iteration=%d metric=first_verified_access ms=%.3f bytes_hashed=%llu bytes_copied=%llu rss_kb=%llu table=%d error=%s\n",
 			   name.UTF8String, adapterName, iteration, openMs,
