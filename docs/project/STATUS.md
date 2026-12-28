@@ -5,8 +5,8 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-27. **Integrated master at this date:** `282a9b55e`
-(PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-28. **Integrated master at this date:** `154235ac0`
+(PR #147 merged the BUG-086 private-storage descriptor double-close correction; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -178,13 +178,15 @@ cooperative cancellation/test synchronization).
   Report definitions remain shareable; explicit exports are unchanged.
   Execution-context binding, explicit sharing and historical snapshots remain
   pending `DESIGN-017`/`DESIGN-016`; the fixed-bug record is in
-  `BUGS_FIXED.md`.
+  `BUGS_FIXED.md`. PR #147 merged BUG-086 at master `154235ac0`
+  (single-close `MADPrivateStorage` POSIX write/copy correction plus
+  publication-lock/pin diagnostics; `BUG-086` fixed and moved to
+  `BUGS_FIXED.md`).
 
 ## Candidates for upcoming work
 
 - **R1.0D2A receipt v3 metadata infrastructure (in review on branch
-  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`, not
-  merged).** Implements the Engineering Director-approved R1.0D2A metadata
+  `feat/r10d2a-receipt-v3-metadata`, implementation commit `20d42fafe`, independent-review correction commit `0e2c8a7bd`; integrated with merged master `154235ac07392a8debc919795fb6e3a9e65c85d5` for revalidation, not merged).** Implements the Engineering Director-approved R1.0D2A metadata
   portion of the receipt v3 revision-3 design in `MAD/Source/MADReceiptV3*.{h,m}`:
   strict UTF-8/JSON parsing with duplicate-key/Unicode/exact-integer rules,
   canonical JSON/`metadataSha256`/single-LF receipt framing, immutable receipt
@@ -246,7 +248,7 @@ cooperative cancellation/test synchronization).
   `3f1349302` (documentation/fixture-only, no capability change); BUG-083
   owner-private managed result storage merged in PR #145 at `282a9b55e`;
   R1.0D2A receipt v3 metadata infrastructure is in review on branch
-  `feat/r10d2a-receipt-v3-metadata` (metadata only; no writer/consumption/
+  `feat/r10d2a-receipt-v3-metadata` integrated with master `154235ac0` (metadata only; no writer/consumption/
   content verification); R1.0D2B verified-result ownership, content
   verification and SQLite lifetime integration; R1.0D3 consumer/delivery
   integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
