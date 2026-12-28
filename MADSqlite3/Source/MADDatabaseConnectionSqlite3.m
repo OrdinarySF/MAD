@@ -12,6 +12,7 @@
 
 #import "MADDatabaseConnectionSqlite3.h"
 #import "MADDatabaseSqlite3.h"
+#import "MADVerifiedRowAccess.h"
 #import <Foundation/NSBundle.h>
 #import <Foundation/NSCoder.h>
 #import <Foundation/NSDictionary.h>
@@ -56,6 +57,92 @@ static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
 	return [MADURLFactory newURLLocalApplicationSupportDirectoryForGroupID:groupID];
 #endif
 }
+
+@interface MADDatabaseConnectionSqlite3VerifiedBinding : NSObject <MADVerifiedConnectionBinding>
+@property (nonatomic, readwrite, copy, nullable) NSString *sqliteFilename;
+@property (nonatomic, readwrite, copy, nullable) NSURL *boundDatabaseURL;
+@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedRowLease> lease;
+@property (nonatomic, strong) NSLock *admissionLock;
+@property (nonatomic, assign) BOOL consumed;
+- (instancetype)initWithSQLiteFilename:(nullable NSString *)sqliteFilename
+					  boundDatabaseURL:(nullable NSURL *)boundDatabaseURL
+								 lease:(nullable id<MADVerifiedRowLease>)lease;
+@end
+
+@implementation MADDatabaseConnectionSqlite3VerifiedBinding
+- (instancetype)initWithSQLiteFilename:(nullable NSString *)sqliteFilename
+					  boundDatabaseURL:(nullable NSURL *)boundDatabaseURL
+								 lease:(nullable id<MADVerifiedRowLease>)lease {
+	if (self = [super init]) {
+		_sqliteFilename = [sqliteFilename copy];
+		_boundDatabaseURL = [boundDatabaseURL copy];
+		_lease = lease;
+		_admissionLock = [[NSLock alloc] init];
+	}
+	return self;
+}
+- (nullable id<MADVerifiedConnectionAdmission>)admitWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	[_admissionLock lock];
+	BOOL alreadyConsumed = _consumed;
+	if (!alreadyConsumed) _consumed = YES;
+	[_admissionLock unlock];
+	if (alreadyConsumed) {
+		if (error != NULL) {
+			NSString *reason = @"The verified connection configuration was already used or copied after admission.";
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorConnectFailed
+									 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+		}
+		return nil;
+	}
+	id<MADVerifiedRowLease> lease = self.lease;
+	NSString *filename = self.sqliteFilename;
+	NSURL *boundURL = self.boundDatabaseURL;
+	if (lease == nil || filename.length == 0 || boundURL == nil) {
+		if (error != NULL) {
+			NSString *reason = @"The verified connection configuration is incomplete.";
+			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+										 code:MADDatabaseSqlite3ErrorConnectFailed
+									 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+		}
+		return nil;
+	}
+	return [lease admitConnectionWithSQLiteFilename:filename boundDatabaseURL:boundURL error:error];
+}
+@end
+
+/// Decoded archive of a verified configuration cannot silently become an
+/// ordinary pathname connection; it always refuses admission.
+@interface MADDatabaseConnectionSqlite3ArchivedVerifiedBinding : NSObject <MADVerifiedConnectionBinding>
+@end
+@implementation MADDatabaseConnectionSqlite3ArchivedVerifiedBinding
+- (nullable NSString *)sqliteFilename { return nil; }
+- (nullable NSURL *)boundDatabaseURL { return nil; }
+- (nullable id<MADVerifiedConnectionAdmission>)admitWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (error != NULL) {
+		NSString *reason = @"An archived verified connection configuration cannot be restored.";
+		*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+									 code:MADDatabaseSqlite3ErrorConnectFailed
+								 userInfo:@{
+			NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+			NSLocalizedFailureReasonErrorKey: reason,
+		}];
+	}
+	return nil;
+}
+@end
+
+static NSString * const MADDatabaseConnectionSqlite3ArchivedVerifiedKey = @"MADDatabaseConnectionSqlite3ArchivedVerified";
+
+@interface MADDatabaseConnectionSqlite3 ()
+@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedConnectionBinding> verifiedBinding;
+@end
 
 @implementation MADDatabaseConnectionSqlite3
 
@@ -194,7 +281,43 @@ static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
 	return self;
 }
 
+- (instancetype)initWithVerifiedBinding:(id<MADVerifiedConnectionBinding>)binding {
+	if (self = [super init]) {
+		_databaseUrl = [binding.boundDatabaseURL copy];
+		_databaseType = MADDatabaseTypeSqlite3;
+		_verifiedBinding = binding;
+	}
+	return self;
+}
+
+- (instancetype)initWithVerifiedSQLiteFilename:(NSString *)sqliteFilename
+							  boundDatabaseURL:(NSURL *)boundDatabaseURL
+								 verifiedLease:(id<MADVerifiedRowLease>)lease {
+	MADDatabaseConnectionSqlite3VerifiedBinding *binding =
+		[[MADDatabaseConnectionSqlite3VerifiedBinding alloc] initWithSQLiteFilename:sqliteFilename
+																   boundDatabaseURL:boundDatabaseURL
+																			   lease:lease];
+	return [self initWithVerifiedBinding:binding];
+}
+
+- (nullable NSString *)verifiedSQLiteFilename {
+	return self.verifiedBinding.sqliteFilename;
+}
+
+- (nullable id<MADVerifiedRowLease>)verifiedLease {
+	id<MADVerifiedConnectionBinding> binding = self.verifiedBinding;
+	if ([binding isKindOfClass:[MADDatabaseConnectionSqlite3VerifiedBinding class]]) {
+		return ((MADDatabaseConnectionSqlite3VerifiedBinding *)binding).lease;
+	}
+	return nil;
+}
+
 - (instancetype)copyWithZone:(NSZone *)zone {
+	if (self.verifiedBinding != nil) {
+		// Copies share the one-use verified binding; only one copied configuration
+		// can ever obtain a live admission from the owner.
+		return [[[self class] allocWithZone:zone] initWithVerifiedBinding:self.verifiedBinding];
+	}
 	id copy = [[[self class] allocWithZone:zone] initWithUrl:self.databaseUrl];
 	return copy;
 }
@@ -202,12 +325,18 @@ static NSURL *MADSqliteDefaultApplicationSupportBaseDirectory(void) {
 - (void)encodeWithCoder:(NSCoder *)coder {
 	[super encodeWithCoder: coder];
 	[coder encodeObject:_databaseUrl forKey:NSStringFromSelector(@selector(databaseUrl))];
+	if (self.verifiedBinding != nil) {
+		[coder encodeBool:YES forKey:MADDatabaseConnectionSqlite3ArchivedVerifiedKey];
+	}
 }
 
 - (instancetype)initWithCoder:(NSCoder *)decoder {
 	if (self = [super initWithCoder: decoder]) {
 		_databaseUrl = [decoder decodeObjectOfClass:[NSURL class]
 											forKey:NSStringFromSelector(@selector(databaseUrl))];
+		if ([decoder decodeBoolForKey:MADDatabaseConnectionSqlite3ArchivedVerifiedKey]) {
+			_verifiedBinding = [[MADDatabaseConnectionSqlite3ArchivedVerifiedBinding alloc] init];
+		}
 	}
 	return self;
 }

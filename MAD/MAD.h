@@ -210,6 +210,7 @@ FOUNDATION_EXPORT const unsigned char MADVersionString[];
 #import <MAD/MADSortOrder.h>
 #import <MAD/MADTableFieldIdentifier.h>
 #import <MAD/MADTableFormatter.h>
+#import <MAD/MADVerifiedResult.h>
 #import <MAD/MADReportLineStyle.h>
 #import <MAD/MADReportPageBuilder.h>
 #import <MAD/MADDocumentRenderProtocol.h>

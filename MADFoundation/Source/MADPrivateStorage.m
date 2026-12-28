@@ -471,31 +471,71 @@ static NSMutableDictionary<NSString *, NSMutableDictionary *> *MADPrivateActiveD
 	return registry;
 }
 
-static BOOL MADPrivatePathIsActiveDatabaseLocked(NSString *path) {
+typedef NS_OPTIONS(NSUInteger, MADPrivateRegistryMatch) {
+	MADPrivateRegistryMatchNone = 0,
+	MADPrivateRegistryMatchActiveSqlite = 1 << 0,
+	MADPrivateRegistryMatchReaderClaims = 1 << 1,
+	MADPrivateRegistryMatchAny = MADPrivateRegistryMatchActiveSqlite | MADPrivateRegistryMatchReaderClaims,
+};
+
+static BOOL MADPrivateRegistryEntryMatchesLocked(NSDictionary *entry,
+												 NSString *normalized,
+												 NSString *mainPath,
+												 BOOL haveStat,
+												 uint64_t dev,
+												 uint64_t ino,
+												 MADPrivateRegistryMatch match) {
+	if (match == MADPrivateRegistryMatchNone) return NO;
+	NSUInteger active = [entry[@"count"] unsignedIntegerValue];
+	NSUInteger claims = [entry[@"claims"] unsignedIntegerValue];
+	BOOL qualifies = ((match & MADPrivateRegistryMatchActiveSqlite) && active > 0) ||
+		((match & MADPrivateRegistryMatchReaderClaims) && claims > 0);
+	if (!qualifies) return NO;
+	if ([normalized isEqualToString: mainPath]) return YES;
+	for (NSString *suffix in @[ @"-journal", @"-wal", @"-shm" ]) {
+		if ([normalized isEqualToString: [mainPath stringByAppendingString: suffix]]) return YES;
+	}
+#if !defined(_WIN32)
+	if (haveStat && [entry[@"hasIdentity"] boolValue] &&
+		dev == [entry[@"dev"] unsignedLongLongValue] &&
+		ino == [entry[@"ino"] unsignedLongLongValue]) {
+		return YES;
+	}
+#else
+	(void)haveStat;
+	(void)dev;
+	(void)ino;
+#endif
+	return NO;
+}
+
+static BOOL MADPrivateRegistryHasMatchingEntryLocked(NSString *path, MADPrivateRegistryMatch match) {
 	if (path.length == 0) return NO;
 	NSString *normalized = MADPrivateComparablePath(path);
 	NSMutableDictionary<NSString *, NSMutableDictionary *> *registry = MADPrivateActiveDatabaseRegistryLocked();
 	if (registry.count == 0) return NO;
 	struct stat st;
 	BOOL haveStat = NO;
+	uint64_t dev = 0;
+	uint64_t ino = 0;
 #if !defined(_WIN32)
-	if (stat(path.fileSystemRepresentation, &st) == 0) haveStat = YES;
+	if (stat(path.fileSystemRepresentation, &st) == 0) {
+		haveStat = YES;
+		dev = (uint64_t)st.st_dev;
+		ino = (uint64_t)st.st_ino;
+	}
 #endif
 	for (NSString *mainPath in registry) {
-		if ([normalized isEqualToString: mainPath]) return YES;
-		for (NSString *suffix in @[ @"-journal", @"-wal", @"-shm" ]) {
-			if ([normalized isEqualToString: [mainPath stringByAppendingString: suffix]]) return YES;
-		}
-#if !defined(_WIN32)
-		NSMutableDictionary *entry = registry[mainPath];
-		if (haveStat && [entry[@"hasIdentity"] boolValue] &&
-			(uint64_t)st.st_dev == [entry[@"dev"] unsignedLongLongValue] &&
-			(uint64_t)st.st_ino == [entry[@"ino"] unsignedLongLongValue]) {
+		if (MADPrivateRegistryEntryMatchesLocked(registry[mainPath], normalized, mainPath,
+												  haveStat, dev, ino, match)) {
 			return YES;
 		}
-#endif
 	}
 	return NO;
+}
+
+static BOOL MADPrivatePathIsActiveDatabaseLocked(NSString *path) {
+	return MADPrivateRegistryHasMatchingEntryLocked(path, MADPrivateRegistryMatchAny);
 }
 
 static BOOL MADPrivatePathIsActiveDatabase(NSString *path) {
@@ -509,30 +549,60 @@ static BOOL MADPrivateDatabasePathIsActive(NSString *path) {
 	return MADPrivatePathIsActiveDatabase(path);
 }
 
-static void MADPrivateRegisterActiveDatabase(NSString *path) {
-	if (path.length == 0) return;
-	NSString *normalized = MADPrivateComparablePath(path);
-	if (normalized.length == 0) return;
-	@synchronized(MADPrivateRegistryLockObject()) {
-		NSMutableDictionary *registry = MADPrivateActiveDatabaseRegistryLocked();
-		NSMutableDictionary *entry = registry[normalized];
-		if (entry == nil) {
-			entry = [NSMutableDictionary dictionaryWithObject: @1 forKey: @"count"];
+static NSMutableDictionary *MADPrivateRegistryEnsureEntryLocked(NSString *path,
+																NSString *normalized,
+																NSMutableDictionary *registry) {
+	NSMutableDictionary *entry = registry[normalized];
+	if (entry == nil) {
+		entry = [NSMutableDictionary dictionaryWithDictionary: @{ @"count": @0, @"claims": @0 }];
 #if !defined(_WIN32)
-			struct stat st;
-			if (stat(path.fileSystemRepresentation, &st) == 0) {
-				entry[@"hasIdentity"] = @YES;
-				entry[@"dev"] = @((unsigned long long)st.st_dev);
-				entry[@"ino"] = @((unsigned long long)st.st_ino);
-			} else {
-				entry[@"hasIdentity"] = @NO;
-			}
-#endif
-			registry[normalized] = entry;
+		struct stat st;
+		if (stat(path.fileSystemRepresentation, &st) == 0) {
+			entry[@"hasIdentity"] = @YES;
+			entry[@"dev"] = @((unsigned long long)st.st_dev);
+			entry[@"ino"] = @((unsigned long long)st.st_ino);
 		} else {
-			entry[@"count"] = @([entry[@"count"] unsignedIntegerValue] + 1);
+			entry[@"hasIdentity"] = @NO;
 		}
+#endif
+		registry[normalized] = entry;
 	}
+	return entry;
+}
+
+static void MADPrivateRegistryRemoveIfEmptyLocked(NSString *normalized, NSMutableDictionary *registry) {
+	NSMutableDictionary *entry = registry[normalized];
+	if (entry == nil) return;
+	if ([entry[@"count"] unsignedIntegerValue] == 0 && [entry[@"claims"] unsignedIntegerValue] == 0) {
+		[registry removeObjectForKey: normalized];
+	}
+}
+
+/// Registers an active SQLite connection unless a verified-reader claim covers
+/// the database.  Returns NO with DatabaseInUse and changes nothing on refusal.
+static BOOL MADPrivateRegisterActiveDatabase(NSString *path, NSError **error) {
+	if (path.length == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The active SQLite database path is empty.", nil, nil);
+		return NO;
+	}
+	NSString *normalized = MADPrivateComparablePath(path);
+	if (normalized.length == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The active SQLite database path is empty.", path, nil);
+		return NO;
+	}
+	@synchronized(MADPrivateRegistryLockObject()) {
+		if (MADPrivateRegistryHasMatchingEntryLocked(path, MADPrivateRegistryMatchReaderClaims)) {
+			if (error) *error = MADPrivateError(MADPrivateStorageErrorDatabaseInUse,
+				@"The MAD result database is owned by a verified result; a pathname-based SQLite connection was refused.", path, nil);
+			return NO;
+		}
+		NSMutableDictionary *registry = MADPrivateActiveDatabaseRegistryLocked();
+		NSMutableDictionary *entry = MADPrivateRegistryEnsureEntryLocked(path, normalized, registry);
+		entry[@"count"] = @([entry[@"count"] unsignedIntegerValue] + 1);
+	}
+	return YES;
 }
 
 static void MADPrivateUnregisterActiveDatabase(NSString *path) {
@@ -544,11 +614,49 @@ static void MADPrivateUnregisterActiveDatabase(NSString *path) {
 		NSMutableDictionary *entry = registry[normalized];
 		if (entry == nil) return;
 		NSUInteger count = [entry[@"count"] unsignedIntegerValue];
-		if (count <= 1) {
-			[registry removeObjectForKey: normalized];
-		} else {
-			entry[@"count"] = @(count - 1);
+		if (count > 0) entry[@"count"] = @(count - 1);
+		MADPrivateRegistryRemoveIfEmptyLocked(normalized, registry);
+	}
+}
+
+/// Acquires a verified-reader claim unless an active SQLite connection (or
+/// deferred-close handle with outstanding statements) covers the database.
+static BOOL MADPrivateAcquireReaderClaim(NSString *path, NSError **error) {
+	if (path.length == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The verified result database path is empty.", nil, nil);
+		return NO;
+	}
+	NSString *normalized = MADPrivateComparablePath(path);
+	if (normalized.length == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The verified result database path is empty.", path, nil);
+		return NO;
+	}
+	@synchronized(MADPrivateRegistryLockObject()) {
+		if (MADPrivateRegistryHasMatchingEntryLocked(path, MADPrivateRegistryMatchActiveSqlite)) {
+			if (error) *error = MADPrivateError(MADPrivateStorageErrorDatabaseInUse,
+				@"The MAD result database is in use by an active SQLite connection; a verified read cannot begin until that connection closes.", path, nil);
+			return NO;
 		}
+		NSMutableDictionary *registry = MADPrivateActiveDatabaseRegistryLocked();
+		NSMutableDictionary *entry = MADPrivateRegistryEnsureEntryLocked(path, normalized, registry);
+		entry[@"claims"] = @([entry[@"claims"] unsignedIntegerValue] + 1);
+	}
+	return YES;
+}
+
+static void MADPrivateReleaseReaderClaim(NSString *path) {
+	if (path.length == 0) return;
+	NSString *normalized = MADPrivateComparablePath(path);
+	if (normalized.length == 0) return;
+	@synchronized(MADPrivateRegistryLockObject()) {
+		NSMutableDictionary *registry = MADPrivateActiveDatabaseRegistryLocked();
+		NSMutableDictionary *entry = registry[normalized];
+		if (entry == nil) return;
+		NSUInteger claims = [entry[@"claims"] unsignedIntegerValue];
+		if (claims > 0) entry[@"claims"] = @(claims - 1);
+		MADPrivateRegistryRemoveIfEmptyLocked(normalized, registry);
 	}
 }
 
@@ -4531,6 +4639,12 @@ static BOOL MADWinDirectoryIsPrivate(NSString *path) {
 #endif
 #pragma mark - Public surface
 
+@interface MADPrivateVerifiedReaderClaim ()
+@property (nonatomic, readwrite, copy) NSURL *databaseURL;
+@property (nonatomic) BOOL released;
+- (instancetype)initWithDatabaseURL:(NSURL *)databaseURL;
+@end
+
 @implementation MADPrivateStorage
 
 + (BOOL)prepareManagedDirectoryAtURL:(NSURL *)directoryURL
@@ -4614,10 +4728,23 @@ static BOOL MADWinDirectoryIsPrivate(NSString *path) {
 }
 
 + (void)registerActiveDatabaseAtURL:(NSURL *)databaseURL {
-	if (databaseURL == nil || !databaseURL.isFileURL) return;
+	(void)[self registerActiveDatabaseAtURL: databaseURL error: NULL];
+}
+
++ (BOOL)registerActiveDatabaseAtURL:(NSURL *)databaseURL
+							  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (databaseURL == nil || !databaseURL.isFileURL) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The active SQLite database location is not a local file location.", nil, nil);
+		return NO;
+	}
 	NSString *path = databaseURL.path;
-	if (path.length == 0) return;
-	MADPrivateRegisterActiveDatabase(path.stringByStandardizingPath);
+	if (path.length == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The active SQLite database location has no path.", nil, nil);
+		return NO;
+	}
+	return MADPrivateRegisterActiveDatabase(path.stringByStandardizingPath, error);
 }
 
 + (void)unregisterActiveDatabaseAtURL:(NSURL *)databaseURL {
@@ -4625,6 +4752,38 @@ static BOOL MADWinDirectoryIsPrivate(NSString *path) {
 	NSString *path = databaseURL.path;
 	if (path.length == 0) return;
 	MADPrivateUnregisterActiveDatabase(path.stringByStandardizingPath);
+}
+
++ (nullable MADPrivateVerifiedReaderClaim *)acquireVerifiedReaderClaimAtURL:(NSURL *)databaseURL
+																	 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (databaseURL == nil || !databaseURL.isFileURL) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The verified result database location is not a local file location.", nil, nil);
+		return nil;
+	}
+	NSString *path = databaseURL.path;
+	if (path.length == 0) {
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorInvalidPath,
+			@"The verified result database location has no path.", nil, nil);
+		return nil;
+	}
+	NSString *standardized = path.stringByStandardizingPath;
+	if (!MADPrivateAcquireReaderClaim(standardized, error)) return nil;
+	MADPrivateVerifiedReaderClaim *claim = [[MADPrivateVerifiedReaderClaim alloc] initWithDatabaseURL: databaseURL];
+	if (claim == nil) {
+		MADPrivateReleaseReaderClaim(standardized);
+		if (error) *error = MADPrivateError(MADPrivateStorageErrorIO,
+			@"The verified reader claim could not be allocated.", path, nil);
+		return nil;
+	}
+	return claim;
+}
+
++ (BOOL)databaseIsActiveOrClaimedAtURL:(NSURL *)databaseURL {
+	if (databaseURL == nil || !databaseURL.isFileURL) return NO;
+	NSString *path = databaseURL.path;
+	if (path.length == 0) return NO;
+	return MADPrivatePathIsActiveDatabase(path.stringByStandardizingPath);
 }
 
 + (BOOL)writePrivateFileAtURL:(NSURL *)fileURL
@@ -4741,6 +4900,30 @@ static BOOL MADWinDirectoryIsPrivate(NSString *path) {
 
 + (BOOL)managedFileIsPrivateAtURL:(NSURL *)fileURL {
 	return [self validateManagedFileAtURL: fileURL error: NULL];
+}
+
+@end
+
+@implementation MADPrivateVerifiedReaderClaim
+
+- (instancetype)initWithDatabaseURL:(NSURL *)databaseURL {
+	if (self = [super init]) {
+		_databaseURL = [databaseURL copy];
+	}
+	return self;
+}
+
+- (void)releaseClaim {
+	@synchronized (self) {
+		if (_released) return;
+		_released = YES;
+	}
+	NSString *path = _databaseURL.path;
+	if (path.length > 0) MADPrivateReleaseReaderClaim(path.stringByStandardizingPath);
+}
+
+- (void)dealloc {
+	[self releaseClaim];
 }
 
 @end

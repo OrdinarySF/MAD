@@ -12,6 +12,7 @@
 #endif
 
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
 #include <math.h>
 #include <limits.h>
 #import <MADFoundation/madlib.h>
@@ -78,8 +79,20 @@
 #import <stdio.h>
 #include <string.h>
 
+static NSError *MADTableVerifiedFailure(NSInteger code, NSString *message) {
+	return [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+							   code:code
+						   userInfo:@{ NSLocalizedDescriptionKey: message }];
+}
+
 static const char * MADQueueBulkAdd = "com.everydayapps.mad.cache.fast";
 static os_log_t mlog;
+
+// Windows GNUstep Clang does not capture method self in outlined @finally
+// bodies; unlock through a captured lock local and a C helper.
+static void MADVerifiedUnlockOperationLock(NSRecursiveLock *lock) {
+	if (lock != nil) [lock unlock];
+}
 
 @interface MADDataTableFast () <MADQueryParametersStandardProtocol, MADQueryParametersColumnKeysProtocol, MADQueryParametersColumnMetaProtocol, MADQueryParametersColumnDataProtocol>
 
@@ -93,6 +106,13 @@ static os_log_t mlog;
 
 @property (nonatomic, readwrite, strong) MADDatabaseSqlite3 *databaseForInserts;
 @property (nonatomic, readwrite, strong) MADDatabaseSqlite3 *databaseForSelects;
+// Engine-internal verified-result state (R1.0D2B).  When verifiedBinding is
+// non-nil it was issued by the live verified-result owner for this exact entry,
+// map and row URL; every SQLite connection and enumerator is acquired through
+// that binding and no cache pathname is opened for this table's row database.
+@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedTableBinding> verifiedBinding;
+@property (nonatomic, readwrite, strong, nullable) id<MADVerifiedRowLease> verifiedTableLease;
+@property (nonatomic, readwrite, strong, nullable) NSRecursiveLock *verifiedOperationLock;
 @property (nonatomic, readwrite, copy, nullable) NSError *storageError;
 // YES when the cache plist carried a legacy absolute row database location.
 // Such a location is validated read-only and never tightened.
@@ -125,6 +145,18 @@ static os_log_t mlog;
 // not touch storageError.  Used by reopen/load before any state transition and
 // by public -closeConnections.
 - (void)detachConnections;
+- (BOOL)lockForVerifiedOperation;
+- (void)unlockVerifiedOperation:(BOOL)locked;
+- (void)clearVerifiedState;
+- (void)handleVerifiedLeaseInvalidation;
+- (BOOL)reopenVerifiedConnectionWithError:(NSError * _Nullable __autoreleasing * _Nullable)outError;
+- (BOOL)prepareVerifiedAccessWithFreshContentVerification:(BOOL)fresh
+													error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)canReadVerifiedLockedWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
+- (BOOL)loadPlistInternal:(nonnull NSDictionary *)plist
+					error:(NSError * _Nullable __autoreleasing * _Nullable)outError;
+- (nullable id<MADVerifiedRowLease>)newVerifiedLeaseWithFreshContentVerification:(BOOL)fresh
+																		   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 // YES (and fills error when supplied) when the table is in a stored failure
 // state; error-aware readers/writers call this before touching SQLite.
 - (BOOL)reportStorageError:(NSError * _Nullable __autoreleasing * _Nullable)error;
@@ -410,6 +442,7 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	// one prepare per column instead of one per cell.  Finalized on dealloc and
 	// dropped whenever the connection or the table is rebuilt.
 	NSMutableDictionary<NSString *, NSValue *> *_selectStatementsByColumn;
+	dispatch_once_t _verifiedOperationLockOnce;
 }
 
 - (void)prepareForReadOnlyCache {
@@ -473,6 +506,9 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 }
 
 - (void)dealloc {
+	if (_verifiedBinding != nil) {
+		[self detachConnections];
+	}
 	if (_statementInsert) {
 		sqlite3_finalize(_statementInsert);
 		_statementInsert = NULL;
@@ -602,17 +638,137 @@ static NSError *MADDataTableFastColumnReadError(NSError *underlying, NSString *c
 	return plist;
 }
 
+- (NSRecursiveLock *)verifiedOperationLock {
+	dispatch_once(&_verifiedOperationLockOnce, ^{
+		_verifiedOperationLock = [[NSRecursiveLock alloc] init];
+	});
+	return _verifiedOperationLock;
+}
+
+- (BOOL)lockForVerifiedOperation {
+	if (self.verifiedBinding == nil) return NO;
+	[self.verifiedOperationLock lock];
+	return YES;
+}
+
+- (void)unlockVerifiedOperation:(BOOL)locked {
+	if (locked) [self.verifiedOperationLock unlock];
+}
+
 - (void)detachConnections {
-	[self invalidateSelectStatementCache];
-	if (_statementInsert != NULL) {
-		sqlite3_finalize(_statementInsert);
-		_statementInsert = NULL;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		[self invalidateSelectStatementCache];
+		if (_statementInsert != NULL) {
+			sqlite3_finalize(_statementInsert);
+			_statementInsert = NULL;
+		}
+		_bulkInsertColumns = nil;
+		[self.databaseForInserts closeDatabaseConnectionIfOpen];
+		[self.databaseForSelects closeDatabaseConnectionIfOpen];
+		self.databaseForInserts = nil;
+		self.databaseForSelects = nil;
+		id<MADVerifiedRowLease> lease = _verifiedTableLease;
+		_verifiedTableLease = nil;
+		if (lease != nil) {
+			[lease setCancellationHandler:nil];
+			[lease releaseLease];
+		}
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
-	_bulkInsertColumns = nil;
-	[self.databaseForInserts closeDatabaseConnectionIfOpen];
-	[self.databaseForSelects closeDatabaseConnectionIfOpen];
-	self.databaseForInserts = nil;
-	self.databaseForSelects = nil;
+}
+
+- (BOOL)isVerifiedResult {
+	return self.verifiedBinding != nil;
+}
+
+- (void)clearVerifiedState {
+	[self detachConnections];
+	self.verifiedBinding = nil;
+}
+
+// Called from the lease invalidation callback after the owner released its
+// internal locks.  Acquire only the table reader lock to publish failure and
+// detach the selects connection; never call lease validation under this lock.
+- (void)handleVerifiedLeaseInvalidation {
+	if (![self lockForVerifiedOperation]) return;
+	NSRecursiveLock *verifiedOperationLock = self.verifiedOperationLock;
+	@try {
+		id<MADVerifiedRowLease> lease = self.verifiedTableLease;
+		NSError *failure = lease.failureError;
+		if (failure != nil) [self recordStorageFailure: failure];
+		[self invalidateSelectStatementCache];
+		// Close the verified SQLite connection without releasing the lease a second
+		// time from inside its own invalidation callback.
+		MADDatabaseSqlite3 *selects = self.databaseForSelects;
+		if (selects != nil) {
+			[selects closeDatabaseConnectionIfOpen];
+			self.databaseForSelects = nil;
+		}
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
+	}
+}
+
+// Lock order for the table:
+//   lease validation/core locks (state.verificationLock -> handle._lock -> lease._leaseLock)
+//   verifiedOperationLock -> SQLite connections/statement cache only.
+// Never hold verifiedOperationLock while revalidating/admitting/opening; the
+// reader lock is not revalidated under itself and invalidation callbacks can
+// always acquire it without waiting on a thread that waits for a core lock.
+- (BOOL)prepareVerifiedAccessWithFreshContentVerification:(BOOL)fresh
+													error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (self.verifiedBinding == nil) return YES;
+	id<MADVerifiedRowLease> lease = nil;
+	BOOL locked = [self lockForVerifiedOperation];
+	if (locked) {
+		lease = self.verifiedTableLease;
+		[self unlockVerifiedOperation:YES];
+	}
+	if (lease == nil) {
+		NSError *failure = self.storageError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	NSError *leaseError = nil;
+	if (!lease.isValid || ![lease revalidateWithFreshContentVerification:fresh error:&leaseError]) {
+		NSError *failure = leaseError ?: lease.failureError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
+		BOOL tableLocked = [self lockForVerifiedOperation];
+		if (tableLocked) {
+			[self recordStorageFailure: failure];
+			[self invalidateSelectStatementCache];
+			MADDatabaseSqlite3 *selects = self.databaseForSelects;
+			if (selects != nil) {
+				[selects closeDatabaseConnectionIfOpen];
+				self.databaseForSelects = nil;
+			}
+			[self unlockVerifiedOperation:YES];
+		}
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
+// Called while verifiedOperationLock is held.  Checks the published state
+// without taking any core lock; a lease invalidated between prepare and the
+// reader lock is refused here before SQLite is touched.
+- (BOOL)canReadVerifiedLockedWithError:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (self.verifiedBinding == nil) return YES;
+	id<MADVerifiedRowLease> lease = self.verifiedTableLease;
+	if (lease != nil && lease.isValid) return YES;
+	NSError *failure = lease.failureError ?: self.storageError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
+	[self recordStorageFailure: failure];
+	[self invalidateSelectStatementCache];
+	MADDatabaseSqlite3 *selects = self.databaseForSelects;
+	if (selects != nil) {
+		[selects closeDatabaseConnectionIfOpen];
+		self.databaseForSelects = nil;
+	}
+	if (error != NULL) *error = failure;
+	return NO;
 }
 
 - (BOOL)reportStorageError:(NSError * __autoreleasing *)error {
@@ -699,6 +855,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		// Preserve the base class's documented nil-URL contract.
 		return [super loadFromCacheWithUrl: url error: outError];
 	}
+	[self clearVerifiedState];
 	NSError *privacyError = nil;
 	if (![MADPrivateStorage prepareManagedFileAtURL: url createIfMissing: NO error: &privacyError]) {
 		[self detachConnections];
@@ -729,6 +886,69 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (BOOL)loadWithPlist:(nonnull NSDictionary *)plist error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
+	// An ordinary pathname load can never inherit verified status.
+	[self clearVerifiedState];
+	return [self loadPlistInternal:plist error:outError];
+}
+
+- (BOOL)loadVerifiedMapData:(NSData *)mapData
+			entryGeneration:(NSString *)entryGeneration
+			 rowDatabaseURL:(NSURL *)rowDatabaseURL
+			 verifiedSource:(id<MADVerifiedRowSource>)verifiedSource
+					  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (mapData == nil || entryGeneration == nil || rowDatabaseURL == nil || verifiedSource == nil) {
+		[NSException raise:NSInvalidArgumentException format:@"Verified map data, entry generation, row URL and source are required."];
+	}
+	[self clearVerifiedState];
+	self.storageError = nil;
+	// The live owner must issue the binding itself: it accepts only its exact
+	// retained map bytes, entry generation and row URL.  A caller cannot label
+	// unrelated map or source combinations as verified.
+	NSError *bindingError = nil;
+	id<MADVerifiedTableBinding> binding = [verifiedSource verifiedTableBindingWithMapData:mapData
+																	   entryGeneration:entryGeneration
+																		rowDatabaseURL:rowDatabaseURL
+																				error:&bindingError];
+	if (binding == nil ||
+		![binding.entryGeneration isEqualToString:entryGeneration] ||
+		![binding.columnMapData isEqualToData:mapData] ||
+		![binding.rowDatabaseURL isEqual:rowDatabaseURL]) {
+		NSError *failure = bindingError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed,
+			@"The verified table binding does not match the entry and retained map.");
+		[self recordStorageFailure: failure];
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	NSPropertyListFormat format = 0;
+	NSError *plistError = nil;
+	id plist = [NSPropertyListSerialization propertyListWithData: binding.columnMapData
+														 options: NSPropertyListImmutable
+														  format: &format
+														   error: &plistError];
+	if (![plist isKindOfClass:[NSDictionary class]] || format != NSPropertyListBinaryFormat_v1_0) {
+		NSString *message = @"The verified column map could not be read.";
+		NSError *failure = [NSError errorWithDomain: MADDatabaseSqlite3ErrorDomain
+											   code: MADDatabaseSqlite3ErrorRowDatabaseInvalid
+										   userInfo: @{
+			NSLocalizedDescriptionKey: message,
+			NSUnderlyingErrorKey: plistError ?: (id)[NSNull null],
+		}];
+		[self recordStorageFailure: failure];
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	self.verifiedBinding = binding;
+	NSError *loadError = nil;
+	if (![self loadPlistInternal:(NSDictionary *)plist error:&loadError]) {
+		[self clearVerifiedState];
+		NSError *failure = [self storageError] ?: loadError;
+		if (error != NULL) *error = failure;
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)loadPlistInternal:(nonnull NSDictionary *)plist error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
 	// A new load never reuses the previous cache's live connections or prepared
 	// statements.  If any step below fails the table stays detached with the
 	// failure recorded, so it cannot read or write the previous generation.
@@ -767,7 +987,25 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	}
 	BOOL resolvedStoredCache = NO;
 	BOOL storedIsAbsolute = NO;
-	if (storedCache.length > 0) {
+	if (self.verifiedBinding != nil) {
+		// Verified mode never resolves or reopens a pathname.  The retained map's
+		// row file name was already cross-checked against the receipt by the
+		// verified handle; the bound connection reads the verified bytes.
+		if (storedCache.length > 0 && ![storedCache isKindOfClass:[NSString class]]) {
+			NSError *failure = [NSError errorWithDomain:MADDataTableErrorDomain code:-8 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The saved result column metadata is invalid. Refresh the report to rebuild it.",
+					@"Error when a saved result's column map fails logical validation."),
+				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's row database name is not a string.",
+					@"Failure reason when a column map's urlFastCache is not a string."),
+			}];
+			[self recordStorageFailure: failure];
+			if (outError != NULL) *outError = failure;
+			return NO;
+		}
+		self.urlFastCache = self.verifiedBinding.rowDatabaseURL;
+		self.historicalAbsoluteRowURL = NO;
+		resolvedStoredCache = (self.verifiedBinding.rowDatabaseURL != nil);
+	} else if (storedCache.length > 0) {
 		NSURL *parsedStored = [NSURL URLWithString: storedCache];
 		storedIsAbsolute = parsedStored.scheme.length > 0;
 		NSURL *resolved = [self cacheUrlForStoredValue: storedCache];
@@ -837,7 +1075,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 	self.readOnlyCache = YES;
 	NSUInteger recordedRowCount = self.rowCounter;
-	self.allowEmptyZeroRowRowFile = (recordedRowCount == 0 && resolvedStoredCache);
+	self.allowEmptyZeroRowRowFile = (self.verifiedBinding == nil && recordedRowCount == 0 && resolvedStoredCache);
 	NSError *openError = nil;
 	BOOL reopened = [self reopenDbConnectionWithError: &openError];
 	BOOL emptyZeroRowRowFile = (self.allowEmptyZeroRowRowFile && self.databaseForSelects == nil);
@@ -942,8 +1180,12 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		}
 		return NO;
 	}
+	NSURL *integrityURL = nil;
+	if ([database.databaseConnection conformsToProtocol:@protocol(MADDatabaseConnectionsPropertiesURL)]) {
+		integrityURL = ((id <MADDatabaseConnectionsPropertiesURL>)database.databaseConnection).databaseUrl;
+	}
 	NSError *integrityError = nil;
-	if (![MADDatabaseSqlite3 verifyRowDatabaseFileIntegrity: handle url: self.urlFastCache error: &integrityError]) {
+	if (![MADDatabaseSqlite3 verifyRowDatabaseFileIntegrity: handle url: (integrityURL ?: self.urlFastCache) error: &integrityError]) {
 		if (error != NULL) {
 			*error = integrityError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
 				NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."), nil);
@@ -1093,6 +1335,74 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	[self reopenDbConnection];
 }
 
+- (nullable id<MADVerifiedRowLease>)newVerifiedLeaseWithFreshContentVerification:(BOOL)fresh
+																		   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	id<MADVerifiedTableBinding> binding = self.verifiedBinding;
+	if (binding == nil) return nil;
+	NSError *leaseError = nil;
+	id<MADVerifiedRowLease> lease = [binding newLeaseWithFreshContentVerification:fresh error:&leaseError];
+	if (lease == nil && error != NULL) *error = leaseError;
+	return lease;
+}
+
+- (BOOL)reopenVerifiedConnectionWithError:(NSError * _Nullable __autoreleasing * _Nullable)outError {
+	NSError *leaseError = nil;
+	id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:NO error:&leaseError];
+	if (lease == nil) {
+		NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result could not be opened.");
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
+		return NO;
+	}
+	MADDatabaseConnection *connection = [lease newReadOnlyConnectionWithError:&leaseError];
+	if (connection == nil) {
+		[lease releaseLease];
+		NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorConnectFailed, @"The verified row database could not be opened.");
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
+		return NO;
+	}
+	MADDatabaseSqlite3 *databaseSelect = [[MADDatabaseSqlite3 alloc] init];
+	[databaseSelect setDatabaseConnection:connection];
+	databaseSelect.delegate = (id<MADDatabaseResultsProtocol>)self.cacheDelegate;
+	NSError *selectError = nil;
+	if (![databaseSelect openDatabaseReadOnlyWithError:&selectError]) {
+		[databaseSelect closeDatabaseConnectionIfOpen];
+		[lease releaseLease];
+		NSError *failure = selectError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorConnectFailed, @"The verified row database could not be opened.");
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
+		return NO;
+	}
+	if (!lease.isValid) {
+		[databaseSelect closeDatabaseConnectionIfOpen];
+		[lease releaseLease];
+		NSError *failure = lease.failureError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
+		return NO;
+	}
+	__weak MADDataTableFast *weakSelf = self;
+	[lease setCancellationHandler:^{
+		MADDataTableFast *strongSelf = weakSelf;
+		if (strongSelf != nil) [strongSelf handleVerifiedLeaseInvalidation];
+	}];
+	if (!lease.isValid) {
+		[lease setCancellationHandler:nil];
+		[databaseSelect closeDatabaseConnectionIfOpen];
+		[lease releaseLease];
+		NSError *failure = lease.failureError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer valid.");
+		[self recordStorageFailure: failure];
+		if (outError != NULL) *outError = failure;
+		return NO;
+	}
+	self.verifiedTableLease = lease;
+	self.databaseForInserts = nil;
+	self.databaseForSelects = databaseSelect;
+	self.storageError = nil;
+	return YES;
+}
+
 - (BOOL)reopenDbConnectionWithError:(NSError * __autoreleasing *)outError {
 	// Close and drop the previous connections and prepared statements before
 	// anything else: a failed reopen must leave a coherent detached state and
@@ -1100,6 +1410,9 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	// the new identity.
 	[self detachConnections];
 	self.storageError = nil;
+	if (self.verifiedBinding != nil) {
+		return [self reopenVerifiedConnectionWithError:outError];
+	}
 	NSURL *urlFastCache = self.urlFastCache;
 	NSError *localError = nil;
 	if (urlFastCache == nil) {
@@ -1818,75 +2131,84 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 					  column:(NSString *)columnKey
 					   error:(NSError * __autoreleasing *)error {
 	if ([self reportStorageError:error]) return nil;
-	NSString *columnName = [self columnNameForIdentifier:columnKey];
-	if (![self.columnKeys containsObject:columnName]) {
-		os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu column:%@] Column not found", self, (unsigned long)rowID, columnKey);
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:8927 userInfo:@{
-				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
-				NSLocalizedDescriptionKey: NSLocalizedString(@"Missing results", @"Missing results")
-			}];
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if ([self reportStorageError:error]) return nil;
+		if (![self canReadVerifiedLockedWithError:error]) return nil;
+		NSString *columnName = [self columnNameForIdentifier:columnKey];
+		if (![self.columnKeys containsObject:columnName]) {
+			os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu column:%@] Column not found", self, (unsigned long)rowID, columnKey);
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:8927 userInfo:@{
+					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+					NSLocalizedDescriptionKey: NSLocalizedString(@"Missing results", @"Missing results")
+				}];
+			}
+			return nil;
 		}
-		return nil;
-	}
 
-	NSDictionary *result = nil;
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+		NSDictionary *result = nil;
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+			}
+			return nil;
 		}
-		return nil;
-	}
-	sqlite3_stmt *statement = [self selectStatementForColumn:columnName
-													database:databaseForSelects
-													   error:error];
-	if (statement == NULL) {
-		return nil;
-	}
-
-	sqlite3_bind_int64(statement, 1, (sqlite3_int64)rowID);
-	int stepResult = sqlite3_step(statement);
-	if (stepResult == SQLITE_SCHEMA) {
-		// The table was rebuilt or extended under the cached statement.  The
-		// prepare-per-call code this replaced never saw a stale statement, so
-		// re-prepare once and retry to keep that behaviour.
-		[self dropSelectStatementForColumn:columnName];
-		statement = [self selectStatementForColumn:columnName
-										  database:databaseForSelects
-											 error:error];
+		sqlite3_stmt *statement = [self selectStatementForColumn:columnName
+														database:databaseForSelects
+														   error:error];
 		if (statement == NULL) {
 			return nil;
 		}
+
 		sqlite3_bind_int64(statement, 1, (sqlite3_int64)rowID);
-		stepResult = sqlite3_step(statement);
-	}
-	if (stepResult == SQLITE_ROW) {
-		result = [self newCurrentObject:statement fieldKey:columnName error:error];
-		MADDataColumn *column = self.columns[columnName];
-		MADResult *value = (result != nil && column != nil) ? result[column.identifier] : nil;
-		if (column != nil && MADDataTableFastValueIsUnrepresentable(value, column.type)) {
-			if (error != NULL) *error = MADDataTableFastColumnRepresentationError(column.identifier ?: columnName);
+		int stepResult = sqlite3_step(statement);
+		if (stepResult == SQLITE_SCHEMA) {
+			// The table was rebuilt or extended under the cached statement.  The
+			// prepare-per-call code this replaced never saw a stale statement, so
+			// re-prepare once and retry to keep that behaviour.
+			[self dropSelectStatementForColumn:columnName];
+			statement = [self selectStatementForColumn:columnName
+											  database:databaseForSelects
+												 error:error];
+			if (statement == NULL) {
+				return nil;
+			}
+			sqlite3_bind_int64(statement, 1, (sqlite3_int64)rowID);
+			stepResult = sqlite3_step(statement);
+		}
+		if (stepResult == SQLITE_ROW) {
+			result = [self newCurrentObject:statement fieldKey:columnName error:error];
+			MADDataColumn *column = self.columns[columnName];
+			MADResult *value = (result != nil && column != nil) ? result[column.identifier] : nil;
+			if (column != nil && MADDataTableFastValueIsUnrepresentable(value, column.type)) {
+				if (error != NULL) *error = MADDataTableFastColumnRepresentationError(column.identifier ?: columnName);
+				result = nil;
+			}
+		} else if (stepResult == SQLITE_DONE) {
+			result = nil;
+		} else {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:8927 userInfo:@{
+					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+					NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errstr(stepResult) encoding:NSUTF8StringEncoding] ?: @""
+				}];
+			}
 			result = nil;
 		}
-	} else if (stepResult == SQLITE_DONE) {
-		result = nil;
-	} else {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:NSStringFromClass([self class]) code:8927 userInfo:@{
-				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
-				NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3_errstr(stepResult) encoding:NSUTF8StringEncoding] ?: @""
-			}];
-		}
-		result = nil;
-	}
-	sqlite3_reset(statement);
-	sqlite3_clear_bindings(statement);
+		sqlite3_reset(statement);
+		sqlite3_clear_bindings(statement);
 
-	return result;
+		return result;
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
+	}
 }
 
 /// The cached per-column select, prepared against the selects connection on the
@@ -1949,34 +2271,50 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (void)beginReadTransaction {
-	// A table with no cache directory or delegate has no selects connection at all;
-	// there is nothing to begin, so the pair is a no-op rather than a crash.
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	if (databaseForSelects == nil) {
-		return;
-	}
-	sqlite3 *database = databaseForSelects->_database;
-	if (database == NULL) {
-		return;
-	}
-	int resultCode = sqlite3_exec(database, "BEGIN", NULL, NULL, NULL);
-	if (resultCode != SQLITE_OK) {
-		os_log_debug(mlog, "[MADDataTableFast %p beginReadTransaction] BEGIN failed: %s", self, sqlite3_errstr(resultCode));
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if (![self canReadVerifiedLockedWithError:NULL]) return;
+		// A table with no cache directory or delegate has no selects connection at all;
+		// there is nothing to begin, so the pair is a no-op rather than a crash.
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		if (databaseForSelects == nil) {
+			return;
+		}
+		sqlite3 *database = databaseForSelects->_database;
+		if (database == NULL) {
+			return;
+		}
+		int resultCode = sqlite3_exec(database, "BEGIN", NULL, NULL, NULL);
+		if (resultCode != SQLITE_OK) {
+			os_log_debug(mlog, "[MADDataTableFast %p beginReadTransaction] BEGIN failed: %s", self, sqlite3_errstr(resultCode));
+		}
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
 - (void)commitReadTransaction {
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	if (databaseForSelects == nil) {
-		return;
-	}
-	sqlite3 *database = databaseForSelects->_database;
-	if (database == NULL) {
-		return;
-	}
-	int resultCode = sqlite3_exec(database, "COMMIT", NULL, NULL, NULL);
-	if (resultCode != SQLITE_OK) {
-		os_log_debug(mlog, "[MADDataTableFast %p commitReadTransaction] COMMIT failed: %s", self, sqlite3_errstr(resultCode));
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if (![self canReadVerifiedLockedWithError:NULL]) return;
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		if (databaseForSelects == nil) {
+			return;
+		}
+		sqlite3 *database = databaseForSelects->_database;
+		if (database == NULL) {
+			return;
+		}
+		int resultCode = sqlite3_exec(database, "COMMIT", NULL, NULL, NULL);
+		if (resultCode != SQLITE_OK) {
+			os_log_debug(mlog, "[MADDataTableFast %p commitReadTransaction] COMMIT failed: %s", self, sqlite3_errstr(resultCode));
+		}
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
 }
 
@@ -1990,103 +2328,112 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (NSDictionary <NSString *, MADResult *> *)dataForRow:(NSUInteger)cacheId
 												 error:(NSError * __autoreleasing *)outError {
 	if ([self reportStorageError:outError]) return nil;
-	if (self.lastDataForCacheId != nil) {
-		if (cacheId == self.lastDataForCacheId.index) {
-			id cached = self.lastDataForCacheId.object;
-			if (cached != nil) {
-				return [[NSDictionary alloc] initWithDictionary:cached];
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:outError]) return nil;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if ([self reportStorageError:outError]) return nil;
+		if (![self canReadVerifiedLockedWithError:outError]) return nil;
+		if (self.lastDataForCacheId != nil) {
+			if (cacheId == self.lastDataForCacheId.index) {
+				id cached = self.lastDataForCacheId.object;
+				if (cached != nil) {
+					return [[NSDictionary alloc] initWithDictionary:cached];
+				}
+				// A nil cached object is an invariant violation, not a normal miss.
+				// Log it once per process; the query below still answers correctly.
+				static dispatch_once_t onceToken;
+				dispatch_once(&onceToken, ^{
+					os_log_error(mlog, "[MADDataTableFast %p] the last-row cache held a nil object; requerying.", self);
+				});
 			}
-			// A nil cached object is an invariant violation, not a normal miss.
-			// Log it once per process; the query below still answers correctly.
-			static dispatch_once_t onceToken;
-			dispatch_once(&onceToken, ^{
-				os_log_error(mlog, "[MADDataTableFast %p] the last-row cache held a nil object; requerying.", self);
-			});
 		}
-	}
-	
-	NSDictionary * result = nil;
-	NSString *tableName = [[self tableName] copy];
-	
-	NSNumber *keyRowId = [[NSNumber alloc] initWithShort: MADQuerySelectRowId];
-	NSNumber *keyFieldKey = [[NSNumber alloc] initWithShort: MADQuerySelectFieldKeys];
-	NSNumber *keyTableName = [[NSNumber alloc] initWithShort: MADQuerySelectTableName];
-	NSNumber *cacheID = [[NSNumber alloc] initWithUnsignedInteger:cacheId];
-	
-	MADQuery * query = [[MADQueryCacheSelectRowId alloc] initWithObject: @{
-		keyRowId: cacheID,
-		keyFieldKey: self.columnKeys,
-		keyTableName: tableName
-	}];
-	
-	sqlite3_stmt *statement = NULL;
-	NSError *error = nil;
-	NSString *sql = [[query getSql:&error] copy];
-	if (sql == nil) {
-		if (outError != NULL) {
-			*outError = error;
-		}
-		return nil;
-	}
 
-	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+		NSDictionary * result = nil;
+		NSString *tableName = [[self tableName] copy];
 
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
-		if (outError != NULL) {
-			*outError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-											 code:MADDatabaseSqlite3ErrorExecuteFailed
-										 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+		NSNumber *keyRowId = [[NSNumber alloc] initWithShort: MADQuerySelectRowId];
+		NSNumber *keyFieldKey = [[NSNumber alloc] initWithShort: MADQuerySelectFieldKeys];
+		NSNumber *keyTableName = [[NSNumber alloc] initWithShort: MADQuerySelectTableName];
+		NSNumber *cacheID = [[NSNumber alloc] initWithUnsignedInteger:cacheId];
+
+		MADQuery * query = [[MADQueryCacheSelectRowId alloc] initWithObject: @{
+			keyRowId: cacheID,
+			keyFieldKey: self.columnKeys,
+			keyTableName: tableName
+		}];
+
+		sqlite3_stmt *statement = NULL;
+		NSError *error = nil;
+		NSString *sql = [[query getSql:&error] copy];
+		if (sql == nil) {
+			if (outError != NULL) {
+				*outError = error;
+			}
+			return nil;
 		}
-		sqlite3_free(queryString);
-		return nil;
-	}
-	int sqlite3_prepare = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
-	if (sqlite3_prepare == SQLITE_OK) {
-		int stepResult = sqlite3_step(statement);
-		if (stepResult == SQLITE_ROW) {
-			NSError *rowConversionError = nil;
-			result = [self newCurrentObject:statement error:&rowConversionError];
-			if (result == nil || rowConversionError != nil) {
-				if (outError != NULL) *outError = rowConversionError ?: MADDataTableFastColumnRepresentationError(nil);
+
+		char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+			if (outError != NULL) {
+				*outError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorExecuteFailed
+											 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+			}
+			sqlite3_free(queryString);
+			return nil;
+		}
+		int sqlite3_prepare = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
+		if (sqlite3_prepare == SQLITE_OK) {
+			int stepResult = sqlite3_step(statement);
+			if (stepResult == SQLITE_ROW) {
+				NSError *rowConversionError = nil;
+				result = [self newCurrentObject:statement error:&rowConversionError];
+				if (result == nil || rowConversionError != nil) {
+					if (outError != NULL) *outError = rowConversionError ?: MADDataTableFastColumnRepresentationError(nil);
+					result = nil;
+				} else {
+					MADIndex * lastDataForCacheId = [[MADIndex alloc] initWithIndex:cacheId
+																		  andObject:result];
+					self.lastDataForCacheId = lastDataForCacheId;
+				}
+			} else if (stepResult == SQLITE_DONE) {
 				result = nil;
 			} else {
-				MADIndex * lastDataForCacheId = [[MADIndex alloc] initWithIndex:cacheId
-																	  andObject:result];
-				self.lastDataForCacheId = lastDataForCacheId;
+				const char *sqlite3message = sqlite3_errstr(stepResult);
+				[NSString stringWithCString:sqlite3message encoding:NSUTF8StringEncoding];
+				NSString *message = [NSString stringWithFormat:@"%s", sqlite3message];
+				if (outError != NULL) {
+					*outError = [NSError errorWithDomain:NSStringFromClass([self class]) code:-782 userInfo:@{
+						NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
+						NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3message encoding:NSUTF8StringEncoding] ?: @""
+					}];
+				}
+				os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu] Error: %@", self, (unsigned long)cacheId, message);
+				result = nil;
 			}
-		} else if (stepResult == SQLITE_DONE) {
-			result = nil;
 		} else {
-			const char *sqlite3message = sqlite3_errstr(stepResult);
-			[NSString stringWithCString:sqlite3message encoding:NSUTF8StringEncoding];
-			NSString *message = [NSString stringWithFormat:@"%s", sqlite3message];
+			const char *sqlite3message = sqlite3_errstr(sqlite3_prepare);
 			if (outError != NULL) {
 				*outError = [NSError errorWithDomain:NSStringFromClass([self class]) code:-782 userInfo:@{
 					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
 					NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3message encoding:NSUTF8StringEncoding] ?: @""
 				}];
 			}
-			os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu] Error: %@", self, (unsigned long)cacheId, message);
-			result = nil;
+			os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu] Prepare failed: %s",
+						 self, (unsigned long)cacheId, sqlite3message);
 		}
-	} else {
-		const char *sqlite3message = sqlite3_errstr(sqlite3_prepare);
-		if (outError != NULL) {
-			*outError = [NSError errorWithDomain:NSStringFromClass([self class]) code:-782 userInfo:@{
-				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"Error", @"Error"),
-				NSLocalizedDescriptionKey: [NSString stringWithCString:sqlite3message encoding:NSUTF8StringEncoding] ?: @""
-			}];
-		}
-		os_log_error(mlog, "[MADDataTableFast %p dataForRow:%lu] Prepare failed: %s",
-					 self, (unsigned long)cacheId, sqlite3message);
-	}
 
-	sqlite3_finalize(statement);
-	sqlite3_free(queryString);
-	
-	return result;
+		sqlite3_finalize(statement);
+		sqlite3_free(queryString);
+
+		return result;
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
+	}
 }
 
 - (NSArray <NSDictionary <NSString *, MADResult *> *> *)whereClauseForGroupKeys:(NSArray <MADResult *> *)groupKeys {
@@ -2183,219 +2530,236 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (NSArray <__kindof NSDictionary *> *)objectsForGroupKeys:(NSArray *)groupKeys
 													 error:(NSError * __autoreleasing *)error {
 	if ([self reportStorageError:error]) return nil;
-	MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_calls);
-	NSArray *whereClause = [[self whereClauseForGroupKeys:groupKeys] copy];
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if ([self reportStorageError:error]) return nil;
+		if (![self canReadVerifiedLockedWithError:error]) return nil;
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_calls);
+		NSArray *whereClause = [[self whereClauseForGroupKeys:groupKeys] copy];
 
-	NSNumber *selectFieldKeys = [[NSNumber alloc] initWithShort: MADQuerySelectFieldKeys];
-	NSNumber *selectTableName = [[NSNumber alloc] initWithShort: MADQuerySelectTableName];
-	NSNumber *selectPredicates = [[NSNumber alloc] initWithShort: MADQuerySelectPredicates];
-	NSNumber *selectSortDescriptors = [[NSNumber alloc] initWithShort: MADQuerySelectSortDescriptors];
-	NSNumber *selectFieldDescriptors = [[NSNumber alloc] initWithShort: MADQuerySelectFieldDescriptors];
+		NSNumber *selectFieldKeys = [[NSNumber alloc] initWithShort: MADQuerySelectFieldKeys];
+		NSNumber *selectTableName = [[NSNumber alloc] initWithShort: MADQuerySelectTableName];
+		NSNumber *selectPredicates = [[NSNumber alloc] initWithShort: MADQuerySelectPredicates];
+		NSNumber *selectSortDescriptors = [[NSNumber alloc] initWithShort: MADQuerySelectSortDescriptors];
+		NSNumber *selectFieldDescriptors = [[NSNumber alloc] initWithShort: MADQuerySelectFieldDescriptors];
 
-	NSDictionary *querySelect = [[NSDictionary alloc] initWithObjectsAndKeys:
-								 self.columnKeys,         selectFieldKeys,
-								 self.tableName,          selectTableName,
-								 whereClause,        selectPredicates,
-								 self.sortDescriptors,    selectSortDescriptors,
-								 self.columns,            selectFieldDescriptors,
-								 nil];
-	
-	MADQuery <MADQueryDataBindingProtocol> *query = [[MADQuerySelectItemsForGroup alloc] initWithObject:querySelect];
-	
-	sqlite3_stmt *statement = NULL;
-	NSError *sqlError = nil;
-	NSString *sql = [[query getSql:&sqlError] copy];
-	if (sqlError != nil || sql == nil || sql.length == 0) {
-		if (error != NULL) {
-			NSMutableDictionary *info = [NSMutableDictionary dictionary];
-			info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The group-key query could not be generated.", @"Error when the group-key lookup cannot produce SQL.");
-			if (sqlError != nil) info[NSUnderlyingErrorKey] = sqlError;
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:info];
-		}
-		return nil;
-	}
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The group-key query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a group-key lookup.") }];
-		}
-		return nil;
-	}
-	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
-	if (queryString == NULL) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The group-key query could not be prepared.", @"Error when SQLite could not allocate group-key query text.") }];
-		}
-		return nil;
-	}
-	MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_prepares);
-	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
-	if (prepareResult != SQLITE_OK) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_prepare_failures);
-		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		if (statement != NULL) sqlite3_finalize(statement);
-		sqlite3_free(queryString);
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not be prepared.", @"Error when a group-key lookup fails to prepare."),
-				NSLocalizedFailureReasonErrorKey: reason,
-			}];
-		}
-		return nil;
-	}
-	BOOL bound = YES;
-	NSError *bindingFailure = nil;
-	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
-		if (dataBinding.error != nil) {
-			bound = NO;
-			bindingFailure = MADDataTableFastBindingError(dataBinding.error, nil);
-			break;
-		}
-		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
-			bound = NO;
-			NSError *pairingError = [dataBinding canonicalValidationError];
-			if (pairingError != nil) {
-				bindingFailure = MADDataTableFastBindingError(pairingError, nil);
+		NSDictionary *querySelect = [[NSDictionary alloc] initWithObjectsAndKeys:
+									 self.columnKeys,         selectFieldKeys,
+									 self.tableName,          selectTableName,
+									 whereClause,        selectPredicates,
+									 self.sortDescriptors,    selectSortDescriptors,
+									 self.columns,            selectFieldDescriptors,
+									 nil];
+
+		MADQuery <MADQueryDataBindingProtocol> *query = [[MADQuerySelectItemsForGroup alloc] initWithObject:querySelect];
+
+		sqlite3_stmt *statement = NULL;
+		NSError *sqlError = nil;
+		NSString *sql = [[query getSql:&sqlError] copy];
+		if (sqlError != nil || sql == nil || sql.length == 0) {
+			if (error != NULL) {
+				NSMutableDictionary *info = [NSMutableDictionary dictionary];
+				info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The group-key query could not be generated.", @"Error when the group-key lookup cannot produce SQL.");
+				if (sqlError != nil) info[NSUnderlyingErrorKey] = sqlError;
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:info];
 			}
-			break;
+			return nil;
 		}
-	}
-	if (!bound) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_bind_failures);
-		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		sqlite3_clear_bindings(statement);
-		sqlite3_finalize(statement);
-		sqlite3_free(queryString);
-		if (error != NULL) {
-			*error = bindingFailure ?: [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-														   code:MADDatabaseSqlite3ErrorExecuteFailed
-													   userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query parameters could not be bound.", @"Error when a group-key lookup fails to bind its parameters."),
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The group-key query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a group-key lookup.") }];
+			}
+			return nil;
+		}
+		char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+		if (queryString == NULL) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The group-key query could not be prepared.", @"Error when SQLite could not allocate group-key query text.") }];
+			}
+			return nil;
+		}
+		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_prepares);
+		int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
+		if (prepareResult != SQLITE_OK) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_prepare_failures);
+			MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			if (statement != NULL) sqlite3_finalize(statement);
+			sqlite3_free(queryString);
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not be prepared.", @"Error when a group-key lookup fails to prepare."),
+					NSLocalizedFailureReasonErrorKey: reason,
+				}];
+			}
+			return nil;
+		}
+		BOOL bound = YES;
+		NSError *bindingFailure = nil;
+		for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
+			if (dataBinding.error != nil) {
+				bound = NO;
+				bindingFailure = MADDataTableFastBindingError(dataBinding.error, nil);
+				break;
+			}
+			if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
+				bound = NO;
+				NSError *pairingError = [dataBinding canonicalValidationError];
+				if (pairingError != nil) {
+					bindingFailure = MADDataTableFastBindingError(pairingError, nil);
+				}
+				break;
+			}
+		}
+		if (!bound) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_bind_failures);
+			MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			sqlite3_clear_bindings(statement);
+			sqlite3_finalize(statement);
+			sqlite3_free(queryString);
+			if (error != NULL) {
+				*error = bindingFailure ?: [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+															   code:MADDatabaseSqlite3ErrorExecuteFailed
+														   userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query parameters could not be bound.", @"Error when a group-key lookup fails to bind its parameters."),
+					NSLocalizedFailureReasonErrorKey: reason,
+				}];
+			}
+			return nil;
+		}
+		NSMutableArray <__kindof NSDictionary *> *results = [[NSMutableArray alloc] init];
+		NSError *stepError = nil;
+		int stepResult = SQLITE_ROW;
+		while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+			NSDictionary *result = [self newCurrentObjectForGroupLookup:statement error:&stepError];
+			if (result == nil) {
+				break;
+			}
+			[results addObject:result];
+		}
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_group_lookup_rows_materialized, results.count);
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_group_lookup_step_calls, results.count + 1);
+		if (stepError == nil && stepResult != SQLITE_DONE) {
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											code:MADDatabaseSqlite3ErrorExecuteFailed
+										userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not run.", @"Error when stepping a group-key lookup fails."),
 				NSLocalizedFailureReasonErrorKey: reason,
 			}];
 		}
-		return nil;
-	}
-	NSMutableArray <__kindof NSDictionary *> *results = [[NSMutableArray alloc] init];
-	NSError *stepError = nil;
-	int stepResult = SQLITE_ROW;
-	while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
-		NSDictionary *result = [self newCurrentObjectForGroupLookup:statement error:&stepError];
-		if (result == nil) {
-			break;
+		sqlite3_clear_bindings(statement);
+		int finalizeResult = sqlite3_finalize(statement);
+		if (stepError == nil && finalizeResult != SQLITE_OK) {
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											code:MADDatabaseSqlite3ErrorExecuteFailed
+										userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not complete.", @"Error when finalizing a group-key lookup fails."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
 		}
-		[results addObject:result];
+		sqlite3_free(queryString);
+		if (stepError != nil) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
+			if (error != NULL) *error = stepError;
+			os_log_error(mlog, "%s SQL Error: %@", __PRETTY_FUNCTION__, stepError);
+			return nil;
+		}
+		return results;
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
-	MAD_AGGREGATE_DIAG_ADD(MADDiag_group_lookup_rows_materialized, results.count);
-	MAD_AGGREGATE_DIAG_ADD(MADDiag_group_lookup_step_calls, results.count + 1);
-	if (stepError == nil && stepResult != SQLITE_DONE) {
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										code:MADDatabaseSqlite3ErrorExecuteFailed
-									userInfo:@{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not run.", @"Error when stepping a group-key lookup fails."),
-			NSLocalizedFailureReasonErrorKey: reason,
-		}];
-	}
-	sqlite3_clear_bindings(statement);
-	int finalizeResult = sqlite3_finalize(statement);
-	if (stepError == nil && finalizeResult != SQLITE_OK) {
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		stepError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										code:MADDatabaseSqlite3ErrorExecuteFailed
-									userInfo:@{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The group-key query could not complete.", @"Error when finalizing a group-key lookup fails."),
-			NSLocalizedFailureReasonErrorKey: reason,
-		}];
-	}
-	sqlite3_free(queryString);
-	if (stepError != nil) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_group_lookup_failures);
-		if (error != NULL) *error = stepError;
-		os_log_error(mlog, "%s SQL Error: %@", __PRETTY_FUNCTION__, stepError);
-		return nil;
-	}
-	return results;
 }
 
 // FIXME: Return error handler... remove credentals
 - (NSArray *)objectAtRow:(NSUInteger)row limit:(NSUInteger)limit {
-	MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys: self.columnKeys
-																	   tableName: [self tableName]
-																 sortDescriptors: self.sortDescriptors
-																		   limit: limit
-																		  offset: row
-																	   dropRowID: NO
-																		 columns: self.columns];
-	NSMutableArray *results = [[NSMutableArray alloc] initWithCapacity:limit];
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return @[];
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if (![self canReadVerifiedLockedWithError:NULL]) return @[];
+		MADQuery *query = [[MADQueryCacheSelectLimitOffset alloc] initWithColumnKeys: self.columnKeys
+																		   tableName: [self tableName]
+																	 sortDescriptors: self.sortDescriptors
+																			   limit: limit
+																			  offset: row
+																		   dropRowID: NO
+																			 columns: self.columns];
+		NSMutableArray *results = [[NSMutableArray alloc] initWithCapacity:limit];
 
-	if (row != NSNotFound && limit > 0) {
-		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-		sqlite3 *handle = (databaseForSelects != nil) ? (sqlite3 *)databaseForSelects->_database : NULL;
-		if (handle == NULL) {
-			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] no result database",
-						 self, (unsigned long)row, (unsigned long)limit);
-			return results;
-		}
-		NSError *error = nil;
-		NSString *sql = [[query getSql:&error] copy];
-		if (sql.length == 0) {
-			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] no SQL: %@",
-						 self, (unsigned long)row, (unsigned long)limit, error);
-			return results;
-		}
-		char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
-		if (queryString == NULL) {
-			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] could not allocate SQL",
-						 self, (unsigned long)row, (unsigned long)limit);
-			return results;
-		}
-		sqlite3_stmt *statement = NULL;
-		int prepareResult = sqlite3_prepare_v2(handle, queryString, -1, &statement, NULL);
-		if (prepareResult != SQLITE_OK || statement == NULL) {
-			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] prepare failed: %s",
-						 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
-			if (statement != NULL) sqlite3_finalize(statement);
-			sqlite3_free(queryString);
-			return results;
-		}
-		int stepResult = SQLITE_ROW;
-		BOOL conversionFailed = NO;
-		while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
-			NSError *rowError = nil;
-			NSDictionary *currentObject = [self newCurrentObject:statement error:&rowError];
-			if (currentObject == nil) {
-				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] row read failed: %@",
-							 self, (unsigned long)row, (unsigned long)limit, rowError);
-				conversionFailed = YES;
-				break;
+		if (row != NSNotFound && limit > 0) {
+			MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+			sqlite3 *handle = (databaseForSelects != nil) ? (sqlite3 *)databaseForSelects->_database : NULL;
+			if (handle == NULL) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] no result database",
+							 self, (unsigned long)row, (unsigned long)limit);
+				return results;
 			}
-			[results addObject:currentObject];
+			NSError *error = nil;
+			NSString *sql = [[query getSql:&error] copy];
+			if (sql.length == 0) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] no SQL: %@",
+							 self, (unsigned long)row, (unsigned long)limit, error);
+				return results;
+			}
+			char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+			if (queryString == NULL) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] could not allocate SQL",
+							 self, (unsigned long)row, (unsigned long)limit);
+				return results;
+			}
+			sqlite3_stmt *statement = NULL;
+			int prepareResult = sqlite3_prepare_v2(handle, queryString, -1, &statement, NULL);
+			if (prepareResult != SQLITE_OK || statement == NULL) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] prepare failed: %s",
+							 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
+				if (statement != NULL) sqlite3_finalize(statement);
+				sqlite3_free(queryString);
+				return results;
+			}
+			int stepResult = SQLITE_ROW;
+			BOOL conversionFailed = NO;
+			while ((stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+				NSError *rowError = nil;
+				NSDictionary *currentObject = [self newCurrentObject:statement error:&rowError];
+				if (currentObject == nil) {
+					os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] row read failed: %@",
+								 self, (unsigned long)row, (unsigned long)limit, rowError);
+					conversionFailed = YES;
+					break;
+				}
+				[results addObject:currentObject];
+			}
+			if (!conversionFailed && stepResult != SQLITE_DONE) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] step failed: %s",
+							 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
+			}
+			int finalizeResult = sqlite3_finalize(statement);
+			if (finalizeResult != SQLITE_OK && !conversionFailed && stepResult == SQLITE_DONE) {
+				os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] finalize failed: %s",
+							 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
+			}
+			sqlite3_free(queryString);
 		}
-		if (!conversionFailed && stepResult != SQLITE_DONE) {
-			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] step failed: %s",
-						 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
-		}
-		int finalizeResult = sqlite3_finalize(statement);
-		if (finalizeResult != SQLITE_OK && !conversionFailed && stepResult == SQLITE_DONE) {
-			os_log_error(mlog, "[MADDataTableFast %p objectAtRow:%lu limit:%lu] finalize failed: %s",
-						 self, (unsigned long)row, (unsigned long)limit, sqlite3_errmsg(handle));
-		}
-		sqlite3_free(queryString);
+		return results;
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
-	return results;
 }
 
 - (NSEnumerator *)columnsEnumerator {
@@ -2437,6 +2801,24 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																		  offset:queryOffset
 																	   dropRowID:NO
 																		 columns:self.columns];
+	if (self.verifiedBinding != nil) {
+		BOOL fresh = (limit == NSNotFound);
+		NSError *leaseError = nil;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:fresh error:&leaseError];
+		if (lease == nil) {
+			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+			if (error != NULL) {
+				*error = failure;
+				return nil;
+			}
+			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];
+		}
+		return [[MADDataTableObjectEnumerator alloc] initWithVerifiedLease:lease
+																	 columns:self.columns
+																  columnKeys:self.columnKeys
+																	   query:query
+																	   error:error];
+	}
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
 	return [[MADDataTableObjectEnumerator alloc] initWithDatabaseConnection: databaseConnection
 																	  columns: self.columns
@@ -2444,6 +2826,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																		query: query
 																		error: error];
 }
+
 
 - (NSEnumerator<__kindof NSObject <NSCopying, NSSecureCoding> *> *)enumeratorForAllObjectsSortedRowIdOnly {
 	if (self.storageError != nil) {
@@ -2458,19 +2841,31 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																	   dropRowID: NO
 																		 columns: self.columns];
 	
-	MADDatabaseConnection *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
-	
 	MADDataColumn *rowid = [[MADDataColumn alloc] initWithIdentifier:MADIdentifierROWID];
 	rowid.type = MADDataTypeInteger;
 	
 	NSDictionary <__kindof NSString *, __kindof MADDataColumn *> *columns = [[NSDictionary alloc] initWithObjectsAndKeys: rowid, MADIdentifierROWID, nil];
 	NSArray <__kindof NSString *> *columnKeys = [[NSArray alloc] initWithObjects: MADIdentifierROWID, nil];
+	if (self.verifiedBinding != nil) {
+		NSError *leaseError = nil;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		if (lease == nil) {
+			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+			return [[MADDataTableSingleColumnEnumerator alloc] initWithError:failure];
+		}
+		return [[MADDataTableSingleColumnEnumerator alloc] initWithVerifiedLease:lease
+																		 columns:columns
+																	  columnKeys:columnKeys
+																		   query:query];
+	}
+	MADDatabaseConnection *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
 	NSEnumerator<__kindof NSObject <NSCopying, NSSecureCoding> *> *enumerator = [[MADDataTableSingleColumnEnumerator alloc] initWithDatabaseConnection: connection
 																																			   columns: columns
 																																			columnKeys: columnKeys
 																																				 query: query];
 	return enumerator;
 }
+
 
 - (NSEnumerator *)enumeratorForKeyObjectsSorted {
 	if (self.storageError != nil) {
@@ -2493,12 +2888,26 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																		  offset:NSNotFound
 																	   dropRowID:NO
 																		 columns:self.columns];
+	if (self.verifiedBinding != nil) {
+		NSError *leaseError = nil;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		if (lease == nil) {
+			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];
+		}
+		return [[MADDataTableObjectEnumerator alloc] initWithVerifiedLease:lease
+																	 columns:self.columns
+																  columnKeys:columnKeys
+																	   query:query
+																	   error:NULL];
+	}
 	MADDatabaseConnection *dbConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
 	return [[MADDataTableObjectEnumerator alloc] initWithDatabaseConnection: dbConnection
 																	columns: self.columns
 																 columnKeys: columnKeys
 																	  query: query];
 }
+
 
 - (NSEnumerator *)enumeratorForAllObjectsSorted {
 	if (self.storageError != nil) {
@@ -2512,12 +2921,26 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																	   dropRowID:NO
 																		 columns:self.columns];
 	
+	if (self.verifiedBinding != nil) {
+		NSError *leaseError = nil;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		if (lease == nil) {
+			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];
+		}
+		return [[MADDataTableObjectEnumerator alloc] initWithVerifiedLease:lease
+																	 columns:self.columns
+																  columnKeys:self.columnKeys
+																	   query:query
+																	   error:NULL];
+	}
 	MADDatabaseConnection *dbConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
 	return [[MADDataTableObjectEnumerator alloc] initWithDatabaseConnection: dbConnection
 																	columns: self.columns
 																 columnKeys: self.columnKeys
 																	  query: query];
 }
+
 
 - (NSArray *)allObjects {
 	if (self.columnKeys.count == 0) {
@@ -2558,177 +2981,186 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (NSObject <NSCopying, NSSecureCoding> *)runSelectQuery:(MADQuery <MADQueryDataBindingProtocol> *)query
 												   error:(NSError * __autoreleasing *)error {
 	if ([self reportStorageError:error]) return nil;
-	sqlite3_stmt *statement = NULL;
-	NSError *sqlError = nil;
-	NSString *sql = [[query getSql:&sqlError] copy];
-	if (sqlError != nil || sql == nil) {
-		if (error != NULL) {
-			NSMutableDictionary *info = [NSMutableDictionary dictionary];
-			info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not be generated.", @"Error when an aggregate or select query could not produce SQL.");
-			if (sqlError != nil) info[NSUnderlyingErrorKey] = sqlError;
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:info];
-		}
-		return nil;
-	}
-	if (sql.length == 0) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The query produced no SQL.", @"Error when an aggregate or select query generated empty SQL.") }];
-		}
-		return nil;
-	}
-	MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
-	if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
-		}
-		return nil;
-	}
-	char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
-	if (queryString == NULL) {
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{ NSLocalizedDescriptionKey:
-				NSLocalizedString(@"The query could not be prepared.", @"Error when SQLite could not allocate the query text.") }];
-		}
-		return nil;
-	}
-	MAD_AGGREGATE_DIAG_INC(MADDiag_sql_prepare_attempts);
-	int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
-	if (prepareResult != SQLITE_OK) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_prepare_failures);
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		if (statement != NULL) sqlite3_finalize(statement);
-		sqlite3_free(queryString);
-		if (error != NULL) {
-			*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										 code:MADDatabaseSqlite3ErrorExecuteFailed
-									 userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not be prepared.", @"Error when an aggregate or select query fails to prepare."),
-				NSLocalizedFailureReasonErrorKey: reason,
-			}];
-		}
-		return nil;
-	}
-	BOOL bound = YES;
-	NSError *bindingFailure = nil;
-	for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
-		if (dataBinding.error != nil) {
-			bound = NO;
-			bindingFailure = MADDataTableFastBindingError(dataBinding.error, nil);
-			break;
-		}
-		if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
-			bound = NO;
-			NSError *pairingError = [dataBinding canonicalValidationError];
-			if (pairingError != nil) {
-				bindingFailure = MADDataTableFastBindingError(pairingError, nil);
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:error]) return nil;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if ([self reportStorageError:error]) return nil;
+		if (![self canReadVerifiedLockedWithError:error]) return nil;
+		sqlite3_stmt *statement = NULL;
+		NSError *sqlError = nil;
+		NSString *sql = [[query getSql:&sqlError] copy];
+		if (sqlError != nil || sql == nil) {
+			if (error != NULL) {
+				NSMutableDictionary *info = [NSMutableDictionary dictionary];
+				info[NSLocalizedDescriptionKey] = NSLocalizedString(@"The query could not be generated.", @"Error when an aggregate or select query could not produce SQL.");
+				if (sqlError != nil) info[NSUnderlyingErrorKey] = sqlError;
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:info];
 			}
-			break;
+			return nil;
 		}
-	}
-	if (!bound) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_bind_failures);
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		sqlite3_clear_bindings(statement);
-		sqlite3_finalize(statement);
-		sqlite3_free(queryString);
-		if (error != NULL) {
-			*error = bindingFailure ?: [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-														   code:MADDatabaseSqlite3ErrorExecuteFailed
-													   userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
-				NSLocalizedFailureReasonErrorKey: reason,
-			}];
+		if (sql.length == 0) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The query produced no SQL.", @"Error when an aggregate or select query generated empty SQL.") }];
+			}
+			return nil;
 		}
-		return nil;
-	}
+		MADDatabaseSqlite3 *databaseForSelects = self.databaseForSelects;
+		if (databaseForSelects == nil || databaseForSelects->_database == NULL) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The query could not run because the result table has no database.", @"Error when a result table has no SQLite connection for a query.") }];
+			}
+			return nil;
+		}
+		char *queryString = sqlite3_mprintf("%s", sql.UTF8String);
+		if (queryString == NULL) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{ NSLocalizedDescriptionKey:
+					NSLocalizedString(@"The query could not be prepared.", @"Error when SQLite could not allocate the query text.") }];
+			}
+			return nil;
+		}
+		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_prepare_attempts);
+		int prepareResult = sqlite3_prepare_v2(databaseForSelects->_database, queryString, -1, &statement, NULL);
+		if (prepareResult != SQLITE_OK) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_sql_prepare_failures);
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			if (statement != NULL) sqlite3_finalize(statement);
+			sqlite3_free(queryString);
+			if (error != NULL) {
+				*error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											 code:MADDatabaseSqlite3ErrorExecuteFailed
+										 userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not be prepared.", @"Error when an aggregate or select query fails to prepare."),
+					NSLocalizedFailureReasonErrorKey: reason,
+				}];
+			}
+			return nil;
+		}
+		BOOL bound = YES;
+		NSError *bindingFailure = nil;
+		for (MADDatabaseDataBinding *dataBinding in query.binaryBindings) {
+			if (dataBinding.error != nil) {
+				bound = NO;
+				bindingFailure = MADDataTableFastBindingError(dataBinding.error, nil);
+				break;
+			}
+			if (![databaseForSelects bindStatement:(void **)&statement withBindings:dataBinding]) {
+				bound = NO;
+				NSError *pairingError = [dataBinding canonicalValidationError];
+				if (pairingError != nil) {
+					bindingFailure = MADDataTableFastBindingError(pairingError, nil);
+				}
+				break;
+			}
+		}
+		if (!bound) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_sql_bind_failures);
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			sqlite3_clear_bindings(statement);
+			sqlite3_finalize(statement);
+			sqlite3_free(queryString);
+			if (error != NULL) {
+				*error = bindingFailure ?: [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+															   code:MADDatabaseSqlite3ErrorExecuteFailed
+														   userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query parameters could not be bound.", @"Error when an aggregate or select query fails to bind its parameters."),
+					NSLocalizedFailureReasonErrorKey: reason,
+				}];
+			}
+			return nil;
+		}
 
-	MAD_AGGREGATE_DIAG_INC(MADDiag_sql_step_calls);
-	int stepResult = sqlite3_step(statement);
-	if (stepResult == SQLITE_ROW) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_rows_returned);
-	}
-	MAD_AGGREGATE_DIAG_ADD(MADDiag_sql_vm_steps, sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_VM_STEP, 0));
-	MAD_AGGREGATE_DIAG_ADD(MADDiag_sql_fullscan_steps, sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
-	NSObject <NSCopying, NSSecureCoding> *result = nil;
-	NSError *resultError = nil;
-	if (stepResult == SQLITE_ROW) {
-		MADDataType resultDataType = MADDataTypeUnknown;
-		if ([query conformsToProtocol: @protocol(MADQueryResultDataTypeProtocol)]) {
-			resultDataType = ((id <MADQueryResultDataTypeProtocol>)query).resultDataType;
+		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_step_calls);
+		int stepResult = sqlite3_step(statement);
+		if (stepResult == SQLITE_ROW) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_sql_rows_returned);
 		}
-		NSError *valueError = nil;
-		result = [MADDatabaseSqlite3 databaseResultValue: statement
-											columnNumber: 0
-												dataType: resultDataType
-												   error: &valueError];
-		if (valueError != nil) {
-			result = nil;
-			resultError = valueError;
-		} else if (result == nil) {
-			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-											   code:MADDatabaseSqlite3ErrorValueUnrepresentable
-										   userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted."),
-				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The first column's value could not be converted to a result object.", @"Failure reason when SQLite returns a value that cannot be represented as a result."),
-			}];
-		} else if (resultDataType == MADDataTypeDecimal && [result isKindOfClass:[NSString class]]) {
-			result = nil;
-			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-											   code:MADDatabaseSqlite3ErrorValueUnrepresentable
-										   userInfo:@{
-				NSLocalizedDescriptionKey: NSLocalizedString(@"The query result is not a representable decimal.", @"Error when an exact decimal query result cannot be represented."),
-				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The exact decimal result could not be parsed as a finite decimal.", @"Failure reason when a query returns non-finite or unparseable decimal text."),
-			}];
-		} else if ([result isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)result)) {
-			double numeric = [(NSNumber *)result doubleValue];
-			if (!isfinite(numeric)) {
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_sql_vm_steps, sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_VM_STEP, 0));
+		MAD_AGGREGATE_DIAG_ADD(MADDiag_sql_fullscan_steps, sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0));
+		NSObject <NSCopying, NSSecureCoding> *result = nil;
+		NSError *resultError = nil;
+		if (stepResult == SQLITE_ROW) {
+			MADDataType resultDataType = MADDataTypeUnknown;
+			if ([query conformsToProtocol: @protocol(MADQueryResultDataTypeProtocol)]) {
+				resultDataType = ((id <MADQueryResultDataTypeProtocol>)query).resultDataType;
+			}
+			NSError *valueError = nil;
+			result = [MADDatabaseSqlite3 databaseResultValue: statement
+												columnNumber: 0
+													dataType: resultDataType
+													   error: &valueError];
+			if (valueError != nil) {
 				result = nil;
+				resultError = valueError;
+			} else if (result == nil) {
 				resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
 												   code:MADDatabaseSqlite3ErrorValueUnrepresentable
 											   userInfo:@{
 					NSLocalizedDescriptionKey: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted."),
 					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The first column's value could not be converted to a result object.", @"Failure reason when SQLite returns a value that cannot be represented as a result."),
 				}];
+			} else if (resultDataType == MADDataTypeDecimal && [result isKindOfClass:[NSString class]]) {
+				result = nil;
+				resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+											   userInfo:@{
+					NSLocalizedDescriptionKey: NSLocalizedString(@"The query result is not a representable decimal.", @"Error when an exact decimal query result cannot be represented."),
+					NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The exact decimal result could not be parsed as a finite decimal.", @"Failure reason when a query returns non-finite or unparseable decimal text."),
+				}];
+			} else if ([result isKindOfClass:[NSNumber class]] && !MADNumberIsBoolean((NSNumber *)result)) {
+				double numeric = [(NSNumber *)result doubleValue];
+				if (!isfinite(numeric)) {
+					result = nil;
+					resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+													   code:MADDatabaseSqlite3ErrorValueUnrepresentable
+												   userInfo:@{
+						NSLocalizedDescriptionKey: NSLocalizedString(@"The query result could not be represented.", @"Error when a query result value cannot be converted."),
+						NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The first column's value could not be converted to a result object.", @"Failure reason when SQLite returns a value that cannot be represented as a result."),
+					}];
+				}
 			}
+		} else if (stepResult != SQLITE_DONE) {
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											   code:MADDatabaseSqlite3ErrorExecuteFailed
+										   userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
 		}
-	} else if (stepResult != SQLITE_DONE) {
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										   code:MADDatabaseSqlite3ErrorExecuteFailed
-									   userInfo:@{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not run.", @"Error when an aggregate or select query fails while stepping."),
-			NSLocalizedFailureReasonErrorKey: reason,
-		}];
+		int finalizeResult = sqlite3_finalize(statement);
+		if (resultError == nil && finalizeResult != SQLITE_OK) {
+			NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
+			resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+											   code:MADDatabaseSqlite3ErrorExecuteFailed
+										   userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not complete.", @"Error when finalizing a query fails."),
+				NSLocalizedFailureReasonErrorKey: reason,
+			}];
+			result = nil;
+		}
+		sqlite3_free(queryString);
+		if (resultError != nil) {
+			MAD_AGGREGATE_DIAG_INC(MADDiag_sql_execution_failures);
+			if (error != NULL) *error = resultError;
+			os_log_error(mlog, "[MADDataTableFast %p runSelectQuery] %@", self, resultError);
+			return nil;
+		}
+		return result;
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
-	int finalizeResult = sqlite3_finalize(statement);
-	if (resultError == nil && finalizeResult != SQLITE_OK) {
-		NSString *reason = [NSString stringWithUTF8String: sqlite3_errmsg(databaseForSelects->_database)] ?: @"";
-		resultError = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
-										   code:MADDatabaseSqlite3ErrorExecuteFailed
-									   userInfo:@{
-			NSLocalizedDescriptionKey: NSLocalizedString(@"The query could not complete.", @"Error when finalizing a query fails."),
-			NSLocalizedFailureReasonErrorKey: reason,
-		}];
-		result = nil;
-	}
-	sqlite3_free(queryString);
-	if (resultError != nil) {
-		MAD_AGGREGATE_DIAG_INC(MADDiag_sql_execution_failures);
-		if (error != NULL) *error = resultError;
-		os_log_error(mlog, "[MADDataTableFast %p runSelectQuery] %@", self, resultError);
-		return nil;
-	}
-	return result;
 }
 
 //- (NSUInteger)columnIndexForKey:(NSString *)key {
@@ -2883,6 +3315,19 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 															  tableName:[self tableName]
 														sortDescriptors:self.sortDescriptors
 																columns:self.columns];
+	if (self.verifiedBinding != nil) {
+		NSError *leaseError = nil;
+		id<MADVerifiedRowLease> lease = [self newVerifiedLeaseWithFreshContentVerification:YES error:&leaseError];
+		if (lease == nil) {
+			NSError *failure = leaseError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed, @"The verified result is no longer available.");
+			return [[MADDataTableObjectEnumerator alloc] initWithError:failure];
+		}
+		return [[MADDataTableObjectEnumerator alloc] initWithVerifiedLease:lease
+																	columns:columns
+																 columnKeys:self.columnKeys
+																	  query:query
+																	  error:NULL];
+	}
 	MADDatabaseConnection *databaseConnection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl: self.urlFastCache];
 	NSEnumerator *data = [[MADDataTableObjectEnumerator alloc] initWithDatabaseConnection: databaseConnection
 																				  columns: columns
@@ -2890,6 +3335,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 																					query: query];
 	return data;
 }
+
 
 - (id)debugQuickLookObject {
 	NSMutableString *description = [[NSMutableString alloc] initWithString:@"Table name: "];
@@ -2953,93 +3399,101 @@ static BOOL MADDataTableFastBytesAreNonFinite(const unsigned char *bytes, int le
 - (BOOL)containsNonFiniteNumericValueWithDetail:(NSString * _Nullable * _Nullable)detail
 									 incomplete:(BOOL * _Nullable)incomplete
 										handled:(BOOL * _Nullable)handled {
-	if (incomplete != NULL) *incomplete = NO;
-	if (handled != NULL) *handled = NO;
-	if (self.storageError != nil) return NO;
-	NSUInteger rows = [self numberOfRows];
-	if (rows == 0) {
-		if (handled != NULL) *handled = YES;
-		return NO;
-	}
-	NSMutableArray <MADDataColumn *> *checkedColumns = [NSMutableArray array];
-	NSMutableArray <NSString *> *checkedKeys = [NSMutableArray array];
-	for (NSString *physicalKey in self.columnKeys) {
-		MADDataColumn *column = self.columns[physicalKey];
-		if (column == nil) continue;
-		switch (column.type) {
-			case MADDataTypeFloat:
-			case MADDataTypeDouble:
-			case MADDataTypeNumber:
-			case MADDataTypeDecimal:
-				break;
-			default:
-				continue;
+	if (![self prepareVerifiedAccessWithFreshContentVerification:NO error:NULL]) return NO;
+	BOOL verifiedLocked = [self lockForVerifiedOperation];
+	NSRecursiveLock *verifiedOperationLock = verifiedLocked ? self.verifiedOperationLock : nil;
+	@try {
+		if (incomplete != NULL) *incomplete = NO;
+		if (handled != NULL) *handled = NO;
+		if (self.storageError != nil) return NO;
+		if (![self canReadVerifiedLockedWithError:NULL]) return NO;
+		NSUInteger rows = [self numberOfRows];
+		if (rows == 0) {
+			if (handled != NULL) *handled = YES;
+			return NO;
 		}
-		[checkedKeys addObject: physicalKey];
-		[checkedColumns addObject: column];
-	}
-	if (checkedKeys.count == 0) {
-		if (handled != NULL) *handled = YES;
-		return NO;
-	}
-	MADDatabaseSqlite3 *database = self.databaseForSelects;
-	sqlite3 *handle = database != nil ? (sqlite3 *)database->_database : NULL;
-	if (handle == NULL) return NO;
+		NSMutableArray <MADDataColumn *> *checkedColumns = [NSMutableArray array];
+		NSMutableArray <NSString *> *checkedKeys = [NSMutableArray array];
+		for (NSString *physicalKey in self.columnKeys) {
+			MADDataColumn *column = self.columns[physicalKey];
+			if (column == nil) continue;
+			switch (column.type) {
+				case MADDataTypeFloat:
+				case MADDataTypeDouble:
+				case MADDataTypeNumber:
+				case MADDataTypeDecimal:
+					break;
+				default:
+					continue;
+			}
+			[checkedKeys addObject: physicalKey];
+			[checkedColumns addObject: column];
+		}
+		if (checkedKeys.count == 0) {
+			if (handled != NULL) *handled = YES;
+			return NO;
+		}
+		MADDatabaseSqlite3 *database = self.databaseForSelects;
+		sqlite3 *handle = database != nil ? (sqlite3 *)database->_database : NULL;
+		if (handle == NULL) return NO;
 
-	NSMutableString *sql = [[NSMutableString alloc] initWithString: @"SELECT "];
-	for (NSUInteger index = 0; index < checkedKeys.count; index++) {
-		if (index > 0) [sql appendString: @", "];
-		NSString *escaped = [checkedKeys[index] stringByReplacingOccurrencesOfString: @"\""
-																		  withString: @"\"\""];
-		[sql appendFormat: @"\"%@\"", escaped];
-	}
-	NSString *tableName = [[self tableName] stringByReplacingOccurrencesOfString: @"\""
-																	  withString: @"\"\""];
-	[sql appendFormat: @" FROM \"%@\";", tableName];
-	sqlite3_stmt *statement = NULL;
-	if (sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
-		if (statement != NULL) sqlite3_finalize(statement);
-		return NO;
-	}
-	if (handled != NULL) *handled = YES;
-	BOOL found = NO;
-	NSUInteger seen = 0;
-	int stepResult = SQLITE_ROW;
-	while (!found && (stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
-		seen++;
+		NSMutableString *sql = [[NSMutableString alloc] initWithString: @"SELECT "];
 		for (NSUInteger index = 0; index < checkedKeys.count; index++) {
-			int storage = sqlite3_column_type(statement, (int)index);
-			NSString *shown = nil;
-			if (storage == SQLITE_FLOAT) {
-				double number = sqlite3_column_double(statement, (int)index);
-				if (isfinite(number)) continue;
-				shown = [[NSNumber numberWithDouble: number] stringValue];
-			} else if (storage == SQLITE_TEXT) {
-				const unsigned char *bytes = sqlite3_column_text(statement, (int)index);
-				int length = sqlite3_column_bytes(statement, (int)index);
-				if (!MADDataTableFastBytesAreNonFinite(bytes, length)) continue;
-				shown = bytes != NULL
-					? [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding]
-					: @"";
-			} else {
-				continue;
-			}
-			found = YES;
-			if (detail != NULL) {
-				MADDataColumn *column = checkedColumns[index];
-				*detail = [NSString stringWithFormat: @"the %@ column '%@' returned '%@'",
-						   column.identifier ?: @"numeric",
-						   column.caption ?: column.identifier ?: @"",
-						   shown ?: @""];
-			}
-			break;
+			if (index > 0) [sql appendString: @", "];
+			NSString *escaped = [checkedKeys[index] stringByReplacingOccurrencesOfString: @"\""
+																			  withString: @"\"\""];
+			[sql appendFormat: @"\"%@\"", escaped];
 		}
+		NSString *tableName = [[self tableName] stringByReplacingOccurrencesOfString: @"\""
+																		  withString: @"\"\""];
+		[sql appendFormat: @" FROM \"%@\";", tableName];
+		sqlite3_stmt *statement = NULL;
+		if (sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL) != SQLITE_OK) {
+			if (statement != NULL) sqlite3_finalize(statement);
+			return NO;
+		}
+		if (handled != NULL) *handled = YES;
+		BOOL found = NO;
+		NSUInteger seen = 0;
+		int stepResult = SQLITE_ROW;
+		while (!found && (stepResult = sqlite3_step(statement)) == SQLITE_ROW) {
+			seen++;
+			for (NSUInteger index = 0; index < checkedKeys.count; index++) {
+				int storage = sqlite3_column_type(statement, (int)index);
+				NSString *shown = nil;
+				if (storage == SQLITE_FLOAT) {
+					double number = sqlite3_column_double(statement, (int)index);
+					if (isfinite(number)) continue;
+					shown = [[NSNumber numberWithDouble: number] stringValue];
+				} else if (storage == SQLITE_TEXT) {
+					const unsigned char *bytes = sqlite3_column_text(statement, (int)index);
+					int length = sqlite3_column_bytes(statement, (int)index);
+					if (!MADDataTableFastBytesAreNonFinite(bytes, length)) continue;
+					shown = bytes != NULL
+						? [[NSString alloc] initWithBytes: bytes length: (NSUInteger)length encoding: NSUTF8StringEncoding]
+						: @"";
+				} else {
+					continue;
+				}
+				found = YES;
+				if (detail != NULL) {
+					MADDataColumn *column = checkedColumns[index];
+					*detail = [NSString stringWithFormat: @"the %@ column '%@' returned '%@'",
+							   column.identifier ?: @"numeric",
+							   column.caption ?: column.identifier ?: @"",
+							   shown ?: @""];
+				}
+				break;
+			}
+		}
+		int finalizeResult = sqlite3_finalize(statement);
+		if (!found && (stepResult != SQLITE_DONE || finalizeResult != SQLITE_OK || seen != rows)) {
+			if (incomplete != NULL) *incomplete = YES;
+		}
+		return found;
+	} @finally {
+		MADVerifiedUnlockOperationLock(verifiedOperationLock);
 	}
-	int finalizeResult = sqlite3_finalize(statement);
-	if (!found && (stepResult != SQLITE_DONE || finalizeResult != SQLITE_OK || seen != rows)) {
-		if (incomplete != NULL) *incomplete = YES;
-	}
-	return found;
 }
 
 @end

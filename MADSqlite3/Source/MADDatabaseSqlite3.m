@@ -7,6 +7,7 @@
 //
 
 #import "MADDatabaseSqlite3.h"
+#import "MADVerifiedRowAccess.h"
 #import <MADFoundation/MADPrivateStorage.h>
 
 #import "MADQueryCacheDeleteAllFromTable.h"
@@ -32,12 +33,64 @@
 #import <MADAPI/MADDatabaseConnectionsPropertiesURLProtocol.h>
 #import <MADAPI/MADQuery.h>
 
+static NSLock *MADVerifiedRowAccessTestLock(void) {
+	static NSLock *lock = nil;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		lock = [[NSLock alloc] init];
+	});
+	return lock;
+}
+
+static void (^gMADVerifiedRowAccessTestInterlock)(NSString *stage);
+static int gMADVerifiedRowAccessTestInterlockInstalled;
+static int gMADVerifiedRowAccessForcedFailureInstalled;
+static BOOL gMADVerifiedRowAccessForcedVerifiedOpenFailure;
+
+void MADVerifiedRowAccessSetTestInterlock(void (^block)(NSString *stage)) {
+	NSLock *lock = MADVerifiedRowAccessTestLock();
+	[lock lock];
+	gMADVerifiedRowAccessTestInterlock = [block copy];
+	__atomic_store_n(&gMADVerifiedRowAccessTestInterlockInstalled, block != nil ? 1 : 0, __ATOMIC_RELEASE);
+	[lock unlock];
+}
+
+void MADVerifiedRowAccessRunTestInterlock(NSString *stage) {
+	if (__atomic_load_n(&gMADVerifiedRowAccessTestInterlockInstalled, __ATOMIC_ACQUIRE) == 0) return;
+	NSLock *lock = MADVerifiedRowAccessTestLock();
+	[lock lock];
+	void (^block)(NSString *) = [gMADVerifiedRowAccessTestInterlock copy];
+	[lock unlock];
+	if (block != nil) block(stage);
+}
+
+void MADVerifiedRowAccessSetTestForcedVerifiedOpenFailure(BOOL fail) {
+	NSLock *lock = MADVerifiedRowAccessTestLock();
+	[lock lock];
+	gMADVerifiedRowAccessForcedVerifiedOpenFailure = fail;
+	__atomic_store_n(&gMADVerifiedRowAccessForcedFailureInstalled, fail ? 1 : 0, __ATOMIC_RELEASE);
+	[lock unlock];
+}
+
+static BOOL MADVerifiedRowAccessConsumeForcedVerifiedOpenFailure(void) {
+	if (__atomic_load_n(&gMADVerifiedRowAccessForcedFailureInstalled, __ATOMIC_ACQUIRE) == 0) return NO;
+	NSLock *lock = MADVerifiedRowAccessTestLock();
+	[lock lock];
+	BOOL fail = gMADVerifiedRowAccessForcedVerifiedOpenFailure;
+	gMADVerifiedRowAccessForcedVerifiedOpenFailure = NO;
+	__atomic_store_n(&gMADVerifiedRowAccessForcedFailureInstalled, 0, __ATOMIC_RELEASE);
+	[lock unlock];
+	return fail;
+}
+
 #if __APPLE__
 #import <CoreFoundation/CFString.h>
 #import <CoreFoundation/CFData.h>
 #endif
 
 #import <Foundation/NSException.h>
+
+#include <sys/stat.h>
 #import <Foundation/NSThread.h>
 #import <Foundation/NSLock.h>
 #import <Foundation/NSDate.h>
@@ -932,6 +985,68 @@ static BOOL MADDatabaseSqlite3AttachActiveRegistration(sqlite3 *database,
 	return YES;
 }
 
+// Verified-result connections reserve an admission from the live owner before
+// SQLite sees a URI.  The admission must stay held until SQLite actually
+// destroys the connection, so the same SQLite function-destructor mechanism
+// tracks deferred close_v2 lifetime (including outstanding stepped statements).
+@interface MADDatabaseSqlite3VerifiedAdmissionToken : NSObject
+@property (nonatomic, strong, readonly) id<MADVerifiedConnectionAdmission> admission;
+@end
+@implementation MADDatabaseSqlite3VerifiedAdmissionToken
+- (instancetype)initWithAdmission:(id<MADVerifiedConnectionAdmission>)admission {
+	if (self = [super init]) {
+		_admission = admission;
+	}
+	return self;
+}
+- (void)dealloc {
+	[_admission admissionDidDestroy];
+}
+@end
+
+static void MADDatabaseSqlite3VerifiedAdmissionNoop(sqlite3_context *context, int argc, sqlite3_value **argv) {
+	(void)argc;
+	(void)argv;
+	sqlite3_result_null(context);
+}
+
+static void MADDatabaseSqlite3VerifiedAdmissionDestroyed(void *pointer) {
+	if (pointer == NULL) return;
+	@autoreleasepool {
+		MADDatabaseSqlite3VerifiedAdmissionToken *token =
+			(__bridge_transfer MADDatabaseSqlite3VerifiedAdmissionToken *)pointer;
+		(void)token;
+	}
+}
+
+// The admission's lifetime is transferred to SQLite; on failure
+// sqlite3_create_function_v2() invokes the destructor itself.
+static BOOL MADDatabaseSqlite3AttachVerifiedAdmission(sqlite3 *database,
+													  id<MADVerifiedConnectionAdmission> admission,
+													  BOOL *outConsumed) {
+	if (outConsumed != NULL) *outConsumed = NO;
+	if (database == NULL || admission == nil) return NO;
+	MADDatabaseSqlite3VerifiedAdmissionToken *token =
+		[[MADDatabaseSqlite3VerifiedAdmissionToken alloc] initWithAdmission: admission];
+	if (token == nil) return NO;
+	void *pointer = (__bridge_retained void *)token;
+	if (outConsumed != NULL) *outConsumed = YES;
+	int result = sqlite3_create_function_v2(database,
+											 "__mad_verified_connection_lifetime__",
+											 0,
+											 SQLITE_UTF8,
+											 pointer,
+											 MADDatabaseSqlite3VerifiedAdmissionNoop,
+											 NULL,
+											 NULL,
+											 MADDatabaseSqlite3VerifiedAdmissionDestroyed);
+	if (result != SQLITE_OK) {
+		os_log_error(GetSqlite3Log(), "Error: could not attach verified connection lifetime tracker (%d).", result);
+		return NO;
+	}
+	return YES;
+}
+
 // Close the wrapper's handle without ever finalizing statements owned by other
 // live consumers.  sqlite3_close() reports SQLITE_BUSY while any statement,
 // BLOB handle or backup still retains the connection; sqlite3_close_v2() then
@@ -1347,18 +1462,106 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 		return NO;
 	}
 
-	NSURL *databaseURL = self.databaseConnection.databaseUrl;
-	BOOL tracksActiveDatabase = pathString.length > 0 &&
+	id<MADVerifiedConnectionBinding> verifiedBinding = nil;
+	if ([self.databaseConnection isKindOfClass:[MADDatabaseConnectionSqlite3 class]]) {
+		verifiedBinding = ((MADDatabaseConnectionSqlite3 *)self.databaseConnection).verifiedBinding;
+	}
+	id<MADVerifiedConnectionAdmission> verifiedAdmission = nil;
+	if (verifiedBinding != nil) {
+		NSError *admissionError = nil;
+		verifiedAdmission = [verifiedBinding admitWithError:&admissionError];
+		if (verifiedAdmission == nil) {
+			NSString *reason = admissionError.localizedDescription ?: @"The verified result connection admission was refused.";
+			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorConnectFailed
+											 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: reason,
+				NSFilePathErrorKey: pathString,
+				NSUnderlyingErrorKey: admissionError ?: (id)[NSNull null],
+			}];
+			os_log_error(GetSqlite3Log(), "Error: %@", error);
+			if (outError != NULL) *outError = error;
+			return NO;
+		}
+		pathString = verifiedAdmission.boundDatabaseURL.path ?: pathString;
+		MADVerifiedRowAccessRunTestInterlock(@"verified_open_after_admission");
+		NSError *preOpenValidationError = nil;
+		if (![verifiedAdmission admissionValidateBeforeOpenWithError:&preOpenValidationError]) {
+			[verifiedAdmission admissionDidFail];
+			NSString *reason = preOpenValidationError.localizedDescription ?: @"The verified result connection admission is no longer valid.";
+			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorConnectFailed
+											 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: reason,
+				NSFilePathErrorKey: pathString,
+				NSUnderlyingErrorKey: preOpenValidationError ?: (id)[NSNull null],
+			}];
+			os_log_error(GetSqlite3Log(), "Error: %@", error);
+			if (outError != NULL) *outError = error;
+			return NO;
+		}
+		if (MADVerifiedRowAccessConsumeForcedVerifiedOpenFailure()) {
+			[verifiedAdmission admissionDidFail];
+			NSString *reason = @"The verified SQLite connection open failed.";
+			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorConnectFailed
+											 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: reason,
+				NSFilePathErrorKey: pathString,
+			}];
+			if (outError != NULL) *outError = error;
+			return NO;
+		}
+	}
+	NSURL *databaseURL = verifiedAdmission != nil ? verifiedAdmission.boundDatabaseURL : self.databaseConnection.databaseUrl;
+	BOOL tracksActiveDatabase = verifiedAdmission == nil && pathString.length > 0 &&
 		![pathString isEqualToString: @":memory:"] &&
 		![pathString hasPrefix: @":"] &&
 		![pathString hasPrefix: @"file:"] &&
 		databaseURL != nil;
+	BOOL registeredActiveDatabase = NO;
 	if (tracksActiveDatabase) {
-		[MADPrivateStorage registerActiveDatabaseAtURL: databaseURL];
+		NSError *registrationError = nil;
+		if (![MADPrivateStorage registerActiveDatabaseAtURL: databaseURL error: &registrationError]) {
+			NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
+												 code:MADDatabaseSqlite3ErrorConnectFailed
+											 userInfo:@{
+				NSLocalizedDescriptionKey: NSLocalizedString(@"Connect Failed", @"Connect Failed"),
+				NSLocalizedFailureReasonErrorKey: registrationError.localizedDescription ?: @"The database is in use by a verified result.",
+				NSFilePathErrorKey: pathString,
+				NSUnderlyingErrorKey: registrationError ?: (id)[NSNull null],
+			}];
+			os_log_error(GetSqlite3Log(), "Error: %@", error);
+			if (outError != NULL) *outError = error;
+			return NO;
+		}
+		registeredActiveDatabase = YES;
 	}
-	const char *path = pathString.UTF8String;
-	int sqlite3_open = sqlite3_open_v2(path, ((struct sqlite3 **)&_database), flags, NULL);
+	if (verifiedAdmission != nil) {
+		MADVerifiedRowAccessRunTestInterlock(@"verified_sqlite_open");
+	}
+	NSString *openFilename = verifiedAdmission != nil ? verifiedAdmission.sqliteFilename : pathString;
+	const char *path = openFilename.UTF8String;
+	int openFlags = verifiedAdmission != nil
+		? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI)
+		: flags;
+	int sqlite3_open = sqlite3_open_v2(path, ((struct sqlite3 **)&_database), openFlags, NULL);
 	BOOL databaseOpen = (sqlite3_open == SQLITE_OK && _database != NULL);
+	if (!databaseOpen && verifiedAdmission != nil) {
+		[verifiedAdmission admissionDidFail];
+	}
+	BOOL verificationAdmissionConsumed = NO;
+	if (databaseOpen && verifiedAdmission != nil) {
+		if (!MADDatabaseSqlite3AttachVerifiedAdmission((sqlite3 *)_database, verifiedAdmission, &verificationAdmissionConsumed)) {
+			[verifiedAdmission admissionDidFail];
+			databaseOpen = NO;
+		} else if (![verifiedAdmission admissionDidOpen]) {
+			databaseOpen = NO;
+		}
+	}
 	BOOL registrationConsumed = NO;
 	if (databaseOpen && tracksActiveDatabase) {
 		if (!MADDatabaseSqlite3AttachActiveRegistration((sqlite3 *)_database, databaseURL, &registrationConsumed)) {
@@ -1427,7 +1630,10 @@ static void MADDatabaseSqlite3ParseTypeWidthScale(NSString *typeText, int64_t *o
 			MADDatabaseSqlite3CloseHandle(&_database, pathString);
 		}
 		_isOpen = NO;
-		if (tracksActiveDatabase && !registrationConsumed) {
+		if (verifiedAdmission != nil && !verificationAdmissionConsumed) {
+			[verifiedAdmission admissionDidFail];
+		}
+		if (registeredActiveDatabase && !registrationConsumed) {
 			[MADPrivateStorage unregisterActiveDatabaseAtURL: databaseURL];
 		}
 		NSError *error = [NSError errorWithDomain:MADDatabaseSqlite3ErrorDomain
@@ -3577,8 +3783,52 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		}
 		return NO;
 	}
+	BOOL isRegular = NO;
+	unsigned long long fileSize = 0;
+	BOOL exists = NO;
+#if defined(_WIN32)
 	NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath: path error: NULL];
-	if (attributes == nil) {
+	if (attributes != nil) {
+		exists = YES;
+		isRegular = [attributes[NSFileType] isEqualToString: NSFileTypeRegular];
+		fileSize = [attributes[NSFileSize] unsignedLongLongValue];
+	}
+#else
+	// POSIX verified connections expose a descriptor path (/dev/fd/N or
+	// /proc/self/fd/N).  fstat() on that descriptor is thread-safe; pathname
+	// stat() on /dev/fd/N is not (macOS intermittently reports EBADF when two
+	// threads stat the same /dev/fd node), so parse the descriptor number and
+	// fstat it directly.  Ordinary pathnames keep the existing stat semantics.
+	const char *cpath = path.fileSystemRepresentation;
+	const char *fdDigits = NULL;
+	if (cpath != NULL) {
+		if (strncmp(cpath, "/dev/fd/", 8) == 0) fdDigits = cpath + 8;
+		else if (strncmp(cpath, "/proc/self/fd/", 14) == 0) fdDigits = cpath + 14;
+	}
+	BOOL usedDescriptor = NO;
+	if (fdDigits != NULL && fdDigits[0] >= '0' && fdDigits[0] <= '9') {
+		char *end = NULL;
+		long descriptor = strtol(fdDigits, &end, 10);
+		if (end != NULL && *end == '\0' && descriptor >= 0 && descriptor <= INT_MAX) {
+			usedDescriptor = YES;
+			struct stat fileStat;
+			if (fstat((int)descriptor, &fileStat) == 0) {
+				exists = YES;
+				isRegular = S_ISREG(fileStat.st_mode);
+				fileSize = (unsigned long long)fileStat.st_size;
+			}
+		}
+	}
+	if (!usedDescriptor && cpath != NULL) {
+		struct stat fileStat;
+		if (stat(cpath, &fileStat) == 0) {
+			exists = YES;
+			isRegular = S_ISREG(fileStat.st_mode);
+			fileSize = (unsigned long long)fileStat.st_size;
+		}
+	}
+#endif
+	if (!exists) {
 		if (error != NULL) {
 			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorFileNotFound,
 				NSLocalizedString(@"The saved result could not be read.", @"Error when the result row database cannot be checked."),
@@ -3586,7 +3836,7 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		}
 		return NO;
 	}
-	if (![attributes[NSFileType] isEqualToString: NSFileTypeRegular]) {
+	if (!isRegular) {
 		if (error != NULL) {
 			*error = MADSQLiteRowDatabaseIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
 				NSLocalizedString(@"The saved result could not be read.", @"Error when the result row database cannot be checked."),
@@ -3594,7 +3844,6 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 		}
 		return NO;
 	}
-	unsigned long long fileSize = [attributes[NSFileSize] unsignedLongLongValue];
 	sqlite3_int64 pageSizeValue = 0;
 	sqlite3_int64 pageCountValue = 0;
 	NSString *reason = nil;
@@ -3865,7 +4114,10 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 + (BOOL)checkpointStoreAtURL:(NSURL *)storeURL {
 	sqlite3 *database = NULL;
 	NSString *storePath = storeURL.path;
-	if (storePath.length > 0) [MADPrivateStorage registerActiveDatabaseAtURL: storeURL];
+	if (storePath.length > 0 &&
+		![MADPrivateStorage registerActiveDatabaseAtURL: storeURL error: NULL]) {
+		return NO;
+	}
 	if (sqlite3_open_v2(storeURL.fileSystemRepresentation, &database,
 						SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
 		if (database) sqlite3_close(database);
@@ -3911,7 +4163,9 @@ static NSArray<NSString *> *MADSQLiteAllowedDeclaredTypes(MADDataType type) {
 			NSLocalizedString(@"The result database could not be copied.", @"Error when the source database path is missing.") }];
 		return NO;
 	}
-	[MADPrivateStorage registerActiveDatabaseAtURL: sourceURL];
+	if (![MADPrivateStorage registerActiveDatabaseAtURL: sourceURL error: error]) {
+		return NO;
+	}
 	BOOL ok = [MADPrivateStorage writePrivateFileAtURL: destinationURL
 											  durable: durable
 												error: error

@@ -46,6 +46,7 @@
 		4C2D78331F56ED4C005415F7 /* MADQuerySelectItemsForGroup.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D78211F56ED4C005415F7 /* MADQuerySelectItemsForGroup.h */; };
 		4C2D78341F56ED4C005415F7 /* MADQuerySelectItemsForGroup.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C2D78221F56ED4C005415F7 /* MADQuerySelectItemsForGroup.m */; };
 		4C2D78371F56ED8A005415F7 /* MADDataTableFast.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D78351F56ED8A005415F7 /* MADDataTableFast.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C2D79001F56ED8A005415F7 /* MADVerifiedRowAccess.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D79011F56ED8A005415F7 /* MADVerifiedRowAccess.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C2D78381F56ED8A005415F7 /* MADDataTableFast.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C2D78361F56ED8A005415F7 /* MADDataTableFast.m */; };
 		4C2D783E1F56EF41005415F7 /* MADQueryCacheAddRowParameters.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D78391F56EF41005415F7 /* MADQueryCacheAddRowParameters.h */; };
 		4C2D783F1F56EF41005415F7 /* MADQueryCacheIndexCreateParameters.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C2D783A1F56EF41005415F7 /* MADQueryCacheIndexCreateParameters.h */; };
@@ -139,6 +140,7 @@
 		4C2D78211F56ED4C005415F7 /* MADQuerySelectItemsForGroup.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQuerySelectItemsForGroup.h; sourceTree = "<group>"; };
 		4C2D78221F56ED4C005415F7 /* MADQuerySelectItemsForGroup.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADQuerySelectItemsForGroup.m; sourceTree = "<group>"; };
 		4C2D78351F56ED8A005415F7 /* MADDataTableFast.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADDataTableFast.h; sourceTree = "<group>"; };
+		4C2D79011F56ED8A005415F7 /* MADVerifiedRowAccess.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADVerifiedRowAccess.h; sourceTree = "<group>"; };
 		4C2D78361F56ED8A005415F7 /* MADDataTableFast.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADDataTableFast.m; sourceTree = "<group>"; };
 		4C2D78391F56EF41005415F7 /* MADQueryCacheAddRowParameters.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQueryCacheAddRowParameters.h; sourceTree = "<group>"; };
 		4C2D783A1F56EF41005415F7 /* MADQueryCacheIndexCreateParameters.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADQueryCacheIndexCreateParameters.h; sourceTree = "<group>"; };
@@ -274,6 +276,7 @@
 				4C2D78491F56F160005415F7 /* MADQuery+Sqlite3.h */,
 				4C2D784A1F56F160005415F7 /* MADQuery+Sqlite3.m */,
 				4C2D78351F56ED8A005415F7 /* MADDataTableFast.h */,
+				4C2D79011F56ED8A005415F7 /* MADVerifiedRowAccess.h */,
 				4C2D78361F56ED8A005415F7 /* MADDataTableFast.m */,
 				4C2D783D1F56EF41005415F7 /* MADQuerySelectParameters.h */,
 				4C2D78081F56D2AB005415F7 /* MADQueryCacheDeleteAllFromTableParameters.h */,
@@ -369,6 +372,7 @@
 				4C2D78271F56ED4C005415F7 /* MADQueryCacheDropTable.h in Headers */,
 				4C2D78001F56D01A005415F7 /* MADQueryCacheEndTransaction.h in Headers */,
 				4C2D78371F56ED8A005415F7 /* MADDataTableFast.h in Headers */,
+				4C2D79001F56ED8A005415F7 /* MADVerifiedRowAccess.h in Headers */,
 				4C2D784F1F56F1E7005415F7 /* MADQueryCache.h in Headers */,
 				4C2D78231F56ED4C005415F7 /* MADQueryCacheAddColumn.h in Headers */,
 				4C4B4B8D2DE31A050035A316 /* sqlite3.h in Headers */,

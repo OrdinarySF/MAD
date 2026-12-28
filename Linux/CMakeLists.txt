@@ -458,6 +458,7 @@ mad_add_framework(mad MAD_SOURCES
 	MADQLDocumentPersistenceTests
 	MADPublicationIntegrityTests
 	MADReceiptV3Tests
+	MADVerifiedResultTests
 	MADSQLParserTests
 	MADSQLQueryCompilerTests
 	MADQueryPredicateTests

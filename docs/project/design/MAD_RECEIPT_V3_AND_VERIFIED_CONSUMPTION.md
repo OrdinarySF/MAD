@@ -2,17 +2,25 @@
 
 **Status:** proposed architecture and specification, **independent-review
 reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**;
-**R1.0D2A receipt v3 metadata infrastructure implemented (in review).** The
-Engineering Director's R1.0D2A assignment (2026-12-27) authorized production
-implementation of this revision-3 metadata read contract, canonical
-serialization, identity model and semantic validation only. That metadata
+**R1.0D2A receipt v3 metadata infrastructure implemented (merged in PR #146 at
+`8a3ae9103`). R1.0D2B internal verified-result ownership implemented (in
+review; independent-review correction `8b425f033` addresses PR #148
+HOLD findings).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
+production implementation of this revision-3 metadata read contract, canonical
+serialization, identity model and semantic validation only; that metadata
 infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`
-(implementation commit `20d42fafe` plus independent-review correction `0e2c8a7bd` on branch
-`feat/r10d2a-receipt-v3-metadata`, in review); verified-result ownership
-(D2B), consumer and delivery integration (D3), writer activation (D4),
-derived layout identity (D5), native presentation/recovery (D6), a
-compatibility baseline and historical snapshots remain unimplemented and
-unapproved. Nothing in this document authorizes other production source,
+(implementation commit `20d42fafe` plus independent-review correction `0e2c8a7bd`,
+merged in PR #146 at `8a3ae9103`). The R1.0D2B assignment (2026-12-28)
+authorized the internal engine verified-result handle, connection factory,
+verified map/row byte consumption, adapter fallback and SQLite lifetime
+integration only, implemented in commit `8cbe0f9f1` on branch
+`feat/r10d2b-verified-result-ownership` (in review; correction commit
+`8b425f033` strengthens live-owner admission, lock ordering, optional-
+error classification, finalized snapshot proof and map-budget bounds) with
+permanent Apple/Linux/Windows tests; it does not activate consumer/delivery integration
+(D3), writer activation (D4), derived layout identity (D5), native
+presentation/recovery (D6), a compatibility baseline or historical snapshots,
+which remain unimplemented and unapproved. Nothing in this document authorizes other production source,
 test, persistent-format, UI, CI or dependency changes, other
 R1.0D/R1.0E implementation, or merge. The owner-approved directions are only
 those recorded in [`MAD_RESULT_INTEGRITY.md`](MAD_RESULT_INTEGRITY.md) §1–§4
@@ -24,8 +32,9 @@ identities (§2.3, §5.3, schema and examples), commit-attempt `publishedAt`
 finalization and maintenance revalidation (§4.2–§4.5), verified-result adapter
 proof/fallback requirements (§3.3–§3.6), and activation prerequisites (§10.1).
 The R1.0D1 streaming SHA-256 component is implemented separately as shared
-infrastructure; no SQLite row handling, content verification, writer or
-consumer behavior is implemented by R1.0D2A.
+infrastructure; R1.0D2A implements metadata infrastructure only, and R1.0D2B
+implements the internal verified-result ownership/content-verification path
+without enabling writer, CLI, `serve` or native consumer behavior.
 
 **Base revision:** `f5aebeb0b` (merge of PR #142, R1.0C revision 2; R1.0B
 originated at `bef96a590`). Revision 3 applies the Engineering Director
@@ -498,11 +507,20 @@ macOS and Linux and recorded platform details:
   replacement bytes are still returned if a connection is opened and queried
   before the check is enforced; therefore identity checks must gate opening/
   consumption **before any rows are read**, not merely run afterwards.
-- POSIX optional `/dev/fd/<fd>` (or `/proc/self/fd/<fd>`) SQLite URI opened the
-  original verified inode on macOS and Linux; after pathname replacement the
-  fd-bound connection continued reading `1250.00` while a new pathname
-  connection read `1350.00`. This is a useful POSIX adapter, not portable to
-  Windows and not a complete guarantee against in-place writes.
+- POSIX optional `/dev/fd/<fd>` (or `/proc/self/fd/<fd>`) SQLite URI in the
+  earlier experiment opened the original verified inode on macOS and Linux
+  while that connection was already open; after pathname replacement the
+  existing connection continued reading `1250.00` while a new pathname
+  connection read `1350.00`. The D2B new-connection forwarding-VFS experiment
+  (linked SQLite 3.53.3) established the platform difference: Apple
+  `xFullPathname` preserves `/dev/fd/N` and a new connection binds the retained
+  descriptor, while Linux `xFullPathname` resolves both `/dev/fd/N` and
+  `/proc/self/fd/N` to the ordinary pathname before `xOpen`, so a new
+  connection after rename replacement reads `1350.00` from B. Linux descriptor
+  URIs are therefore not a safe new-connection binding; the Linux descriptor
+  adapter fails closed and automatic mode uses the verified private snapshot.
+  Neither descriptor nor pathname binding is a complete guarantee against
+  in-place writes.
 - On Windows 11, `MoveFileExW`/`os.replace` replacement of a pathname while any
   open read handle or SQLite read-only connection existed failed with
   `ERROR_ACCESS_DENIED` (5), including a handle opened with
@@ -629,7 +647,7 @@ marker/publicationId/generation/queryIdentifier to the entry (§5.4, §8.1).
 
 | Approach | How it works | Guarantees | Detected / limits | Cross-platform / cost |
 |---|---|---|---|---|
-| **A. Verified descriptor + descriptor-bound connection** (recommended POSIX foundation) | Keep verified fd open; open read-only SQLite connections via `/dev/fd/N`/`/proc/self/fd/N` where supported and/or platform descriptor adapter; verify map/row over same fd; identity/epoch checks around connection/enumerator creation | SQLite reads verified inode bytes even if pathname is later rename-replaced (experiment confirmed macOS/Linux); pathname replacement cannot divert the fd-bound connection; map from verified bytes | In-place writes to the same inode are visible to fd/connection; detection requires fresh digest/operation boundary or immutable/private snapshot; `/dev/fd` not supported on Windows; SQLite URI behavior/version-specific and needs tests for sidecars/immutable mode | Low overhead; POSIX optional adapter; Windows needs another adapter |
+| **A. Verified descriptor + descriptor-bound connection** (recommended POSIX foundation where the platform SQLite preserves descriptor paths) | Keep verified fd open; open read-only SQLite connections via `/dev/fd/N` (or `/proc/self/fd/N` where the platform SQLite actually preserves it); verify map/row over same fd; identity/epoch checks around connection/enumerator creation | Apple linked SQLite 3.53.3 conserves `/dev/fd/N` through `xFullPathname`/`xOpen`, so new connections bind the retained descriptor and read verified A after rename exchange; map from verified bytes. Linux linked SQLite 3.53.3 resolves both `/dev/fd/N` and `/proc/self/fd/N` to the ordinary pathname and new connections read replacement B after exchange, so Linux fail-closes this adapter and uses D | In-place writes to the same inode are visible to fd/connection; detection requires fresh digest/operation boundary or immutable/private snapshot; `/dev/fd` not supported on Windows; Linux SQLite URI realpath behavior disables this binding; SQLite URI behavior/version-specific and needs sidecar/immutable tests | Low overhead on Apple; unavailable on Linux/Windows, which need snapshot/refusal fallback |
 | **B. Connection management / engine-owned connection factory** (required architecture) | Engine owns verification and all connections/enumerators; consumers borrow leases; enumerators cannot reopen cache paths; one or more read-only connections created through the handle adapter and checked before use | Removes uncontrolled pathname reopens that inherit verified status; centralizes invalidation/close/epoch; map/columns tied to verified buffer | If connections still open by pathname and path is replaced between check/use, residual race remains unless A/C/D applies; serializing cursors may affect concurrency/performance and needs tests | Existing `MADDataTableFast` enumerator API refactor; shared across CLI/serve/native engine; no SQLite fork |
 | **C. Identity validation alone** | Record device/inode/size/mtime/ctime (Windows volume/file ID/creation time), compare before/after digest, before/after connection open, before enumerator creation, before output commit; refuse on mismatch | Detects accidental rename replacement and metadata-visible in-place changes at checked points; Windows open handles additionally block rename replacement; requires no copy | Cannot prevent a pathname reopen from reading a replacement if check omitted/raced; cannot detect same-size in-place write with unchanged metadata (especially adversarial timestamp reset); does not by itself bind SQLite reads | Low cost (stat calls) but insufficient alone; used together with B/A/D |
 | **D. Verified private snapshot** (strong isolation option) | After verifying (or while copying and verifying against receipt digest), copy finalized row DB/map into an owner-private per-operation snapshot directory/files (`0700`/`0600`; CoW clone where available, otherwise streaming copy); verify snapshot digest/length equals receipt; open SQLite read-only on snapshot; delete on release | Insulates SQLite consumption from later pathname replacement or in-place modification of the original cache files; works on Windows and POSIX without fd-URI support; map and row bytes controlled | Costs additional disk space and copy time proportional to row DB size (worst on multi-GB results; no integrated copy benchmark claimed); same-user malicious writer with filesystem access could still alter snapshot unless ACLs/deny-write applied; crashes need snapshot cleanup/lease; not proposed as mandatory for every read | Portable; full copy expensive for the 1 GiB Windows class (order of seconds plus write cost; not measured as integrated production path). Use only where stronger isolation is required/selected (e.g., high-risk or long-running export) |
@@ -638,10 +656,14 @@ marker/publicationId/generation/queryIdentifier to the entry (§5.4, §8.1).
 **Recommendation (Engineering Director recommendation / proposal):** make **B
 (engine-owned verified-result and connection factory) mandatory**, use **A**
 where POSIX descriptor paths can be verified for the platform SQLite build
-(with read-only/immutable/no-sidecar rules; if descriptor binding is
-unavailable or fails validation, use the verified private snapshot D or refuse
-in a controlled way — identity-checked pathname acquisition alone is not an
-acceptable substitute), use **C** as defense-in-depth and for all platforms/
+(Apple `/dev/fd` on the linked SQLite 3.53.3 preserves the descriptor; Linux
+linked SQLite resolves `/dev/fd` and `/proc/self/fd` to ordinary pathnames for
+new connections, so descriptor binding is unavailable there and the verified
+private snapshot D or controlled refusal is required) with read-only/immutable/
+no-sidecar rules; if descriptor binding is unavailable or fails validation, use
+the verified private snapshot D or refuse in a controlled way — identity-checked
+pathname acquisition alone is not an acceptable substitute; use **C** as
+defense-in-depth and for all platforms/
 operation boundaries, and offer **D** as the stronger isolation mode where the
 remaining TOCTOU/cross-platform guarantee requires it. Do not require a full
 VFS (E). Every platform adapter must demonstrate consumption of the verified
@@ -768,8 +790,13 @@ production repository; raw logs under private `logs/`):**
    - Same-size in-place `UPDATE`: same inode/size, metadata/digest changed,
      existing/new SQLite reads see `1350.00`.
    - Optional `/dev/fd/<fd>` SQLite URI on macOS/Linux read `1250.00` before and
-     after pathname replacement while new path connection read `1350.00`.
-     Windows has no `/dev/fd` (test null).
+     after pathname replacement while that already-open connection remained
+     open; a new path connection read `1350.00`. The D2B new-connection
+     forwarding-VFS experiment (SQLite 3.53.3) found that Apple preserves
+     `/dev/fd/N` and binds new descriptor connections to A, while Linux resolves
+     both `/dev/fd/N` and `/proc/self/fd/N` to the ordinary pathname before
+     `xOpen`, so new descriptor connections read replacement B. Windows has no
+     `/dev/fd` (test null).
    - Windows: rename replacement while verified handle or SQLite connection
      open failed `PermissionError`/`WinError 5 Access denied` (even after
      connection close while fd still open); after all handles closed replacement

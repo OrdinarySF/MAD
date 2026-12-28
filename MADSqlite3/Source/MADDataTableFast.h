@@ -12,7 +12,7 @@
 #import <MADFoundation/MADDataTable.h>
 #import <MADAPI/MADAliases.h>
 
-@protocol MADCacheProtocol, MADDataProtocol, MADQueryDataBindingProtocol;
+@protocol MADCacheProtocol, MADDataProtocol, MADQueryDataBindingProtocol, MADVerifiedRowSource;
 @class MADQuery, MADDatabaseSqlite3, MADDataTableObjectEnumerator;
 
 NS_ASSUME_NONNULL_BEGIN
@@ -108,6 +108,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// connection so that each -dataForRow:column:error: call does not pay
 /// autocommit's journal begin/commit on its own.  The renderer's draw loop
 /// balances the pair; these never touch the inserts (writer) connection.
+/// Enumerates rows whose implicit rowid values are in `cacheIds` through the
+/// same connection/enumerator ownership path as other enumerators.
+- (NSEnumerator *)enumeratorForRowIds:(NSArray *)cacheIds;
+
 - (void)beginReadTransaction;
 - (void)commitReadTransaction;
 
@@ -116,6 +120,22 @@ NS_ASSUME_NONNULL_BEGIN
 /// immediately.  Windows cannot delete a file while a handle to it is open, and
 /// the reader otherwise stays open for the table's whole lifetime.  Idempotent.
 - (void)closeConnections;
+
+/// Engine-internal verified-result attach (R1.0D2B).  Asks `verifiedSource`, as
+/// the live owner, to issue a binding for the exact retained map buffer,
+/// `entryGeneration` and `rowDatabaseURL`; a mismatched map/source combination
+/// is refused.  The map is parsed only from the owner-issued binding and every
+/// SQLite connection and enumerator is acquired through that binding's leased
+/// connection factory, never through a pathname reopen.  An ordinary pathname
+/// load clears verified state and can never inherit it.
+- (BOOL)loadVerifiedMapData:(NSData *)mapData
+			entryGeneration:(NSString *)entryGeneration
+			 rowDatabaseURL:(NSURL *)rowDatabaseURL
+			 verifiedSource:(id<MADVerifiedRowSource>)verifiedSource
+					  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// YES while this table is attached to a verified result source.
+@property (nonatomic, readonly) BOOL isVerifiedResult;
 
 /// Fast non-finite validation for the refresh path.  Walks only the numeric
 /// columns through one raw SQLite cursor, without materializing row dictionaries

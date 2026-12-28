@@ -20,6 +20,7 @@ FOUNDATION_EXPORT const unsigned char MADSqlite3VersionString[];
 #import <MADSqlite3/MADQueryCacheSyncOff.h>
 #import <MADSqlite3/MADQueryCacheSelectLimitOffsetParamaters.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
 #import <MADSqlite3/MADArrayCaching.h>
 #import <MADSqlite3/MADLayoutRecord.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
