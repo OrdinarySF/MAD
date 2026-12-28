@@ -709,6 +709,125 @@ static void testPrivateStorageFileWriteCopyAndModes(void) {
 	[fileManager removeItemAtURL: root error: NULL];
 }
 
+static void MADPIConcurrentOpenSentinel(int *closedDescriptors, int *openFailures) {
+#if defined(_WIN32)
+	HANDLE handle = CreateFileW(L"NUL", GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL, NULL);
+	if (handle == INVALID_HANDLE_VALUE) {
+		__sync_fetch_and_add(openFailures, 1);
+		return;
+	}
+	DWORD flags = 0;
+	if (!GetHandleInformation(handle, &flags)) {
+		__sync_fetch_and_add(closedDescriptors, 1);
+		return;
+	}
+	CloseHandle(handle);
+#else
+	int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno != EINTR) __sync_fetch_and_add(openFailures, 1);
+		return;
+	}
+	if (fcntl(fd, F_GETFD) == -1) {
+		__sync_fetch_and_add(closedDescriptors, 1);
+		return;
+	}
+	if (close(fd) != 0) {
+		int code = errno;
+		if (code == EBADF) __sync_fetch_and_add(closedDescriptors, 1);
+		else if (code != EINTR) __sync_fetch_and_add(openFailures, 1);
+	}
+#endif
+}
+
+static void testPrivateStorageConcurrentWritesAndCopiesKeepOpenDescriptors(void) {
+	NSFileManager *fileManager = [NSFileManager defaultManager];
+	NSURL *root = MADPITestPrivateRoot(@"fd-integrity");
+	NSError *error = nil;
+	MAD_PASS([MADPrivateStorage prepareManagedDirectoryAtURL:root createIfMissing:YES error:&error],
+			 "managed directory prepared: %s", [[error description] UTF8String]);
+	NSData *payload = [@"concurrent-private-storage-payload" dataUsingEncoding:NSUTF8StringEncoding];
+	NSURL *source = [root URLByAppendingPathComponent:@"source.maddb"];
+	MAD_PASS([MADPrivateStorage writePrivateData:payload toURL:source error:&error],
+			 "source file written: %s", [[error description] UTF8String]);
+	const NSUInteger writerCount = 4;
+	const NSUInteger sentinelCount = 2;
+	const NSUInteger iterations = 256;
+	int *writersDone = calloc(1, sizeof(int));
+	int *operationFailures = calloc(1, sizeof(int));
+	int *closedDescriptors = calloc(1, sizeof(int));
+	int *sentinelFailures = calloc(1, sizeof(int));
+	MAD_PASS(writersDone != NULL && operationFailures != NULL &&
+			 closedDescriptors != NULL && sentinelFailures != NULL,
+			 "concurrent counter allocation succeeded");
+	if (writersDone == NULL || operationFailures == NULL ||
+		closedDescriptors == NULL || sentinelFailures == NULL) {
+		free(writersDone); free(operationFailures);
+		free(closedDescriptors); free(sentinelFailures);
+		[fileManager removeItemAtURL:root error:NULL];
+		return;
+	}
+	dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+	dispatch_group_t group = dispatch_group_create();
+	dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+	for (NSUInteger writer = 0; writer < writerCount; writer++) {
+		NSURL *target = [root URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"target-%lu.maddb", (unsigned long)writer]];
+		NSURL *copy = [root URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"copy-%lu.maddb", (unsigned long)writer]];
+		dispatch_group_async(group, queue, ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				@try {
+					NSError *operationError = nil;
+					for (NSUInteger iteration = 0; iteration < iterations; iteration++) {
+						if (![MADPrivateStorage writePrivateData:payload toURL:target error:&operationError] ||
+							![MADPrivateStorage copyPrivateFileAtURL:source toURL:copy durable:NO error:&operationError]) {
+							__sync_fetch_and_add(operationFailures, 1);
+							break;
+						}
+					}
+				} @finally {
+					__sync_fetch_and_add(writersDone, 1);
+				}
+			}
+		});
+	}
+	for (NSUInteger sentinel = 0; sentinel < sentinelCount; sentinel++) {
+		dispatch_group_async(group, queue, ^{
+			@autoreleasepool {
+				dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+				while (__sync_fetch_and_add(writersDone, 0) < (int)writerCount) {
+					MADPIConcurrentOpenSentinel(closedDescriptors, sentinelFailures);
+				}
+			}
+		});
+	}
+	for (NSUInteger index = 0; index < writerCount + sentinelCount; index++) {
+		dispatch_semaphore_signal(gate);
+	}
+	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+	int failures = __sync_fetch_and_add(operationFailures, 0);
+	int closed = __sync_fetch_and_add(closedDescriptors, 0);
+	int sentinelFailuresObserved = __sync_fetch_and_add(sentinelFailures, 0);
+	MAD_PASS(failures == 0, "concurrent private writes and copies completed");
+	MAD_PASS(closed == 0, "another thread's open descriptor was closed by private storage");
+	MAD_PASS(sentinelFailuresObserved == 0, "sentinel descriptor operations completed");
+	for (NSUInteger writer = 0; writer < writerCount; writer++) {
+		NSURL *target = [root URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"target-%lu.maddb", (unsigned long)writer]];
+		NSURL *copy = [root URLByAppendingPathComponent:
+			[NSString stringWithFormat:@"copy-%lu.maddb", (unsigned long)writer]];
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL:target], payload, "final private write contents");
+		MAD_PASS_EQUAL([NSData dataWithContentsOfURL:copy], payload, "final private copy contents");
+	}
+	free(writersDone); free(operationFailures);
+	free(closedDescriptors); free(sentinelFailures);
+	[fileManager removeItemAtURL:root error:NULL];
+}
+
 static void testPrivateStorageErrorOutParameterContract(void) {
 	NSFileManager *fileManager = [NSFileManager defaultManager];
 	NSURL *root = MADPITestPrivateRoot(@"errors");
@@ -1124,6 +1243,12 @@ static void testPrivateStorageIsIntegratedWithParameterKeyAndPins(void) {
 																 error: &error];
 		MAD_PASS(refused == nil, "pin refuses a symlinked cache namespace");
 		MAD_PASS(error != nil, "symlinked namespace pin has an error");
+		MAD_PASS_EQUAL(error.userInfo[@"MADQLDiagnosticCode"], @"E_GENERATION",
+					   "pin refusal carries its generation diagnostic code");
+		MAD_PASS_EQUAL(error.userInfo[@"MADQLReason"], @"pin_write_failed",
+					   "pin refusal carries its stable phase reason");
+		MAD_PASS(error.userInfo[NSUnderlyingErrorKey] != nil,
+				 "pin refusal preserves the underlying lock or storage failure");
 #if !defined(_WIN32)
 		MAD_PASS(MADPITestPrivateMode(target.path) == (unsigned short)0755, "symlink target mode unchanged");
 #endif
@@ -2081,6 +2206,7 @@ MAD_TEST_MAIN("MADPublicationIntegrityTests",
 			  MAD_TEST(testWindowsOpenHandleLeavesRowForNextPrune),
 			  MAD_TEST(testPrivateStorageDirectoryCreationRepairAndPreservation),
 			  MAD_TEST(testPrivateStorageFileWriteCopyAndModes),
+			  MAD_TEST(testPrivateStorageConcurrentWritesAndCopiesKeepOpenDescriptors),
 			  MAD_TEST(testPrivateStorageErrorOutParameterContract),
 			  MAD_TEST(testPrivateStorageRefusesLinksUnexpectedTypesAndProtectedContainers),
 			  MAD_TEST(testPrivateStorageUnrepairableDirectoryFailsClosed),
