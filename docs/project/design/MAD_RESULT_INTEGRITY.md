@@ -1306,25 +1306,38 @@ delivery contract is activated (that remains D3 onward).
   check); a handle exposes per-entry verification state and never substitutes
   a later generation. Real map and row bytes are exercised for both adapters
   by permanent tests through the internal path; no public v3 bypass exists.
-- **Adapters and fallback.** Automatic mode uses a verified POSIX descriptor
-  path when `/dev/fd` or `/proc/self/fd` is verified usable on the running
-  system (macOS and Linux), retaining the verified fd and opening SQLite
-  through `file:/dev/fd/N?...` or `file:/proc/self/fd/N?...` with read-only/
-  immutable/no-sidecar rules; explicit `MADVerifiedResultAdapterDescriptorPath`
-  refuses with `adapter_unavailable` where unsupported. When descriptor binding
-  is unavailable (native Windows) or explicit `MADVerifiedResultAdapterPrivateSnapshot`
-  is requested, verification copies and hashes the row database in one
-  bounded streaming pass into an owner-private `NSTemporaryDirectory()` directory
-  created through `MADPrivateStorage`, validates its identity/length, and opens
-  SQLite read-only against that snapshot; snapshots are deleted on close/
-  invalidation failure paths. On Linux, SQLite cannot resolve an unlinked
-  `/proc/self/fd/N` URI after a pathname replacement, so the descriptor adapter
-  returns a controlled refusal rather than reading replacement bytes; on macOS
-  the descriptor connection continues to read verified A; the snapshot adapter
-  reads verified A because its bytes were copied/verified independently. This
-  is an implementation choice under the assigned D2B scope, recorded for owner
-  review against `DESIGN-014`/design §11; no default-policy or budget preference
-  is declared approved here.
+- **Adapters and fallback.** Automatic mode uses a verified descriptor path
+  only where the linked platform SQLite preserves the descriptor path through
+  `xFullPathname` and `xOpen`: Apple `/dev/fd/N`, where new connections were
+  observed opening the retained descriptor object (read-only/immutable/no-sidecar
+  rules). On Linux, the linked SQLite 3.53.3 unix VFS resolves both
+  `/dev/fd/N` and `/proc/self/fd/N` to the referenced ordinary pathname in
+  `xFullPathname` before `xOpen`; a forwarding-VFS test proved that after a
+  rename replacement, a new raw SQLite connection and a new MAD verified
+  connection/enumerator read replacement B (1350) even though the retained
+  owner descriptor, duplicate and restored pathname matched A. The Linux
+  descriptor adapter therefore fails closed: explicit
+  `MADVerifiedResultAdapterDescriptorPath` refuses with `adapter_unavailable`
+  (`descriptor_path_unavailable`), and automatic mode uses the verified private
+  snapshot. When descriptor binding is unavailable (native Linux and Windows)
+  or explicit `MADVerifiedResultAdapterPrivateSnapshot` is requested,
+  verification copies and hashes the row database in one bounded streaming pass
+  into owner-private `0700`/`0600` storage created through `MADPrivateStorage`,
+  reopens and verifies the finalized snapshot length/SHA-256/identity against
+  the receipt, and opens SQLite read-only/immutable against that snapshot; the
+  snapshot directory/files are deleted on close/invalidation failure paths.
+  Apple snapshot connections use `/dev/fd/N`; Linux opens the owner-private
+  snapshot pathname after storage/identity validation, and Windows holds a
+  read-only `FILE_SHARE_READ` handle that denies modification/replacement.
+  Snapshot-object substitution before admission is refused before SQLite
+  (`content_digest_mismatch`/`snapshot_path_changed`) with zero B exposure;
+  same-user malicious tampering with the private snapshot after admission is
+  outside the accidental model, as recorded in the design's residual limits.
+  The Linux automatic fallback adds copy time, a finalized-snapshot whole-file
+  hash (2× row bytes at first access), temporary disk space and small reuse
+  overhead versus the former descriptor path; this bounded implementation
+  choice and cost change are recorded for owner review against `DESIGN-014`/
+  design §11; no default-policy or budget preference is declared approved here.
 - **Operation boundaries and lifetime.** Descriptor identity (`dev`/inode/size/
   mtime POSIX; volume/file index/size/write/change Windows) is checked before
   each lease/exposure and on every read/enumerator revalidation; pathname sidecar
@@ -1441,14 +1454,19 @@ tested:
    is owner-issued (`MADVerifiedTableBinding`): `MADDataTableFast` asks the
    live `MADVerifiedRowSource` to issue a binding for its exact map/generation/
    row URL instead of trusting caller-supplied map/source combinations.
-2. **Lock-order inversion removed.** Documented lock order is:
+2. **Lock-order inversion removed.** Documented core lock order is:
    `state.verificationLock -> handle._lock -> lease._leaseLock`; reader/table
    locks (`_verifiedLock`, `verifiedOperationLock`) are never held while
-   acquiring core locks, and validation is prepared before taking the reader
-   lock. Invalidation/cancellation handlers are queued in thread-local nested
-   action scopes and run only after all verification/handle/lease locks in the
-   call chain are released; state is published under synchronization before
-   callbacks, and new reads are refused. Both `MADDataTableObjectEnumerator`
+   acquiring `state.verificationLock` or `handle._lock`, and validation is
+   prepared before taking the reader lock. Readers do perform short leaf state
+   checks (`lease.isValid`/`failureError`, which take only `lease._leaseLock`)
+   while holding their reader lock (`MADDataTableObjectEnumerator.m:403-412`,
+   `MADVerifiedResult.m:1363-1367`); these are distinct from full lease
+   revalidation, which runs outside the reader lock. Invalidation/cancellation
+   handlers are queued in thread-local nested action scopes and run only after
+   all verification/handle/lease locks in the call chain are released; state is
+   published under synchronization before callbacks, and new reads are refused.
+   Both `MADDataTableObjectEnumerator`
    and `MADDataTableSingleColumnEnumerator` revalidate outside the reader lock,
    detach SQLite resources under the lock, and finalize/close/release outside
    it; a post-barrier validity check refuses reads after published
@@ -1474,21 +1492,28 @@ tested:
    before and after, retains the verified descriptor for its lifetime and
    counts both the source copy hash and finalized snapshot hash in
    `totalRowBytesVerified`/`totalSnapshotBytesCopied`. SQLite binds to that
-   verified object: POSIX snapshot connections use the verified descriptor
-   URI, while Windows verified opens hold a read-only `FILE_SHARE_READ` handle
-   (denying in-place write/delete) for the accepted snapshot; admission uses
-   cheap descriptor/path identity checks without per-connection whole-file
-   rehash (which would regress connections/enumeration). On POSIX each
+   verified object: Apple snapshot/descriptor connections use a verified
+   `/dev/fd/N` descriptor URI; Linux snapshot connections open the
+   owner-private snapshot pathname after storage and identity validation
+   (snapshot-object substitution before SQLite is refused), because Linux
+   linked SQLite resolves descriptor URIs to ordinary pathnames; Windows
+   verified opens hold a read-only `FILE_SHARE_READ` handle (denying in-place
+   write/delete) for the accepted snapshot. Admission uses cheap
+   descriptor/path identity checks without per-connection whole-file rehash
+   (which would regress connections/enumeration). On Apple each descriptor
    connection admission duplicates its own close-on-exec descriptor
-   (`F_DUPFD_CLOEXEC`) for its authoritative descriptor URI, fixing a native
+   (`F_DUPFD_CLOEXEC`) for its authoritative `/dev/fd/N` URI, fixing a native
    macOS concurrency failure found under stress where concurrent `stat`/opens
    of the same `/dev/fd/N` node returned sporadic `EBADF`; descriptor integrity
    checks parse `/dev/fd/N` and `/proc/self/fd/N` and call `fstat` on the
    referenced descriptor rather than resolving a pathname. Same-size damage or
    substitution before acceptance and between configuration and first open
-   with fresh verification disabled refuses with zero B exposure; changing
-   only the original source path after a good snapshot still succeeds with
-   exact verified A.
+   with fresh verification disabled refuses with zero B exposure; snapshot
+   substitution after acceptance before a new connection refuses as
+   `content_digest_mismatch`/`snapshot_path_changed` before SQLite with zero B;
+   changing only the original source path after a good snapshot still succeeds
+   with exact verified A. The Linux fail-closed descriptor adapter and tested
+   snapshot behavior are covered by `testVerifiedSQLiteOpenBindingAndSnapshotAdmission`.
 5. **Map bounds before retention.** Per-map and aggregate retained-map limits
    use checked arithmetic and are reserved atomically under the handle lock
    before opening/allocating a map; concurrent lazy loads account against the

@@ -162,7 +162,7 @@ and `TODO.md` is never edited by agents.
   writer activation, layout identity or UI is enabled; D3–D6 and
   `BUG-073`/`BUG-079`/`BUG-080` remain pending/open. Independent-review
   correction `8b425f033` addresses PR #148 HOLD findings with expanded
-  permanent tests and remains in review; no scope beyond internal D2B.
+  permanent tests and remains in review; Correction `2674c5029` (2026-12-28, tested source, in review) confirms the Engineering Director SQLite open-binding finding on MAD's linked SQLite 3.53.3: the test-only forwarding VFS proves Linux unix VFS `xFullPathname` resolves `/dev/fd/N` and `/proc/self/fd/N` to ordinary pathnames before `xOpen`, so raw and new MAD verified connections/enumerators read swapped B after rename exchange, while Apple `/dev/fd` preserves descriptor binding and reads A. Linux explicit descriptor now fails closed (`adapter_unavailable`/`descriptor_path_unavailable`) and automatic mode uses the existing owner-private verified snapshot (original-source replacement after snapshot reads A; snapshot-object substitution refused before SQLite with `content_digest_mismatch`/`snapshot_path_changed` and zero B); Windows share-protected snapshot plus expected Win32 32/5 denial and unlocked controls are preserved. It also distinguishes short leaf `lease.isValid`/`failureError` `_leaseLock` checks under reader locks from full revalidation outside them. Cost/functionality change for owner: Linux automatic loses descriptor path and pays snapshot copy, finalized-snapshot 2× row-byte hash and small reuse overhead versus descriptor (paired Release measurements in PR); `DESIGN-014` automatic adapter policy and snapshot cost acceptance remain with Michael, and no new production VFS, dependency, architecture or owner policy is adopted. No scope beyond internal D2B.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -178,7 +178,7 @@ and `TODO.md` is never edited by agents.
   merged in PR #146 at `8a3ae9103` (metadata only); R1.0D2B verified-result
   ownership/content verification in review on
   `feat/r10d2b-verified-result-ownership` at `8cbe0f9f1` (internal engine path
-  only; PR #148 correction `8b425f033`); R1.0D3 consumer/delivery
+  only; PR #148 corrections `8b425f033`, `2674c5029`); R1.0D3 consumer/delivery
   integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and
