@@ -55,7 +55,12 @@ static NSString *MADEDTNewDirectory(void) {
 static BOOL MADEDTExecSQL(NSURL *url, NSString *sql) {
 	sqlite3 *database = NULL;
 	int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
-	if (sqlite3_open_v2(url.path.fileSystemRepresentation, &database, flags, NULL) != SQLITE_OK) {
+#if defined(_WIN32)
+	const char *path = url.path.UTF8String;
+#else
+	const char *path = url.path.fileSystemRepresentation;
+#endif
+	if (sqlite3_open_v2(path, &database, flags, NULL) != SQLITE_OK) {
 		if (database != NULL) sqlite3_close(database);
 		return NO;
 	}
