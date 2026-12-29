@@ -1,6 +1,6 @@
 # ADR-0006 — Engine-owned verified-result lifetime and connection ownership; no pathname reopen inherits verification
 
-- **Status:** Accepted — architectural direction; platform adapters and API names proposed
+- **Status:** Accepted — architectural direction; engine handle/connection factory implemented in R1.0D2B (merged PR #148 at `301be271e`); internal observation/consumption merged in R1.0D3A (PR #151 at `bfae2a299`); test-only CLI/`serve` delivery integration review-ready in R1.0D3B (PR pending, not merged); native consumption, context/save integration and v3 writer activation proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director direction and independent-review experiments in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1 item 3, §3.3–§3.6; implementation details remain proposed
@@ -70,17 +70,31 @@ raced.
 ### Implemented today
 
 - R1.0D2A (merged in PR #146 at `8a3ae9103`) implements receipt v3 metadata
-  validation only. R1.0D2B (2026-12-28, implementation commit `8cbe0f9f1`, in
-  review) implements the internal engine-owned `MADVerifiedResult` handle,
-  lease/connection factory, verified map-from-verified-bytes parsing, paired
-  descriptor-bound POSIX/owner-private snapshot adapters, verified
-  enumerator/export-source routing, cancellation/invalidation and
-  BUG-083-preserving active-SQLite coordination. Permanent shared
+  validation only. R1.0D2B (merged in PR #148 at `301be271e`; implementation
+  commit `8cbe0f9f1`, corrections `8b425f033`/`2674c5029`) implements the
+  internal engine-owned `MADVerifiedResult` handle, lease/connection factory,
+  verified map-from-verified-bytes parsing, paired descriptor-bound
+  POSIX/owner-private snapshot adapters, verified enumerator/export-source
+  routing, cancellation/invalidation and BUG-083-preserving active-SQLite
+  coordination. R1.0D3A (merged in PR #151 at `bfae2a299`; tested source
+  `74bbd9308`) adds immutable availability observations, declared-versus-
+  observed counts, structure/content/consumption facts and fresh/reused work
+  accounting while keeping inspection row-free and siblings independent.
+  R1.0D3B (review-ready on branch `feat/r10d3b-verified-result-delivery`;
+  base `0c090a379`; PR pending, not merged) integrates those observations into
+  a shared CLI/`serve` verified-delivery handoff: declared-only metadata
+  projection, document/query/parameter/evidence/publication/generation binding,
+  boundary revalidation that preserves pins/leases through the last read,
+  existing row and data-export writers, atomic file staging, reviewed-data
+  generation checks, accurate non-retractable streaming failure reporting and
+  in-session cleanup. A test-only compiled harness (never in the shipping
+  executable) provisions synthetic v3 publications and independently supplied
+  evidence and calls the real CLI parser/handlers and serve loop; public v3
+  activation remains closed, ordinary v1/v2/legacy behavior is unchanged, and
+  rendered layout/PDF/HTML verified export is refused. Permanent shared
   Apple/Linux/Windows tests cover deterministic identity/pathname replacement,
-  corruption, concurrency, cancellation and release; existing writers/ordinary
-  readers and all public CLI/`serve`/native consumer paths remain unchanged
-  (D3/D4 not activated), and residual same-inode post-boundary limits remain
-  disclosed.
+  corruption, concurrency, cancellation and release; residual same-inode
+  post-boundary limits remain disclosed.
 
 ### Deferred or unresolved
 
@@ -94,6 +108,10 @@ raced.
 - Residual same-inode in-place modification after the last verification boundary
   when no snapshot/OS control applies remains disclosed and is tested at fresh
   operation boundaries; per-row hashing is intentionally not performed.
+- R1.0D3B remains review-ready and unmerged; native app consumption, rendered
+  verified layout/PDF/HTML delivery, save/context integration, historical
+  snapshots, layout identity and gated v3 writer activation are deferred to
+  their authorized stages, and `BUG-073`/`BUG-079`/`BUG-080` remain open.
 
 ## Alternatives and rationale
 
