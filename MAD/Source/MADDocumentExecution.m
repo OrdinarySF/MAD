@@ -1241,8 +1241,16 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			return NO;
 		}
 		NSMutableDictionary *manifest = [object mutableCopy];
-		if (![manifest[@"generation"] isEqualToString:current.identifier] ||
-			![manifest[@"definitionSha256"] isEqualToString:previousDigest]) {
+		// Validate the two original binding fields as strings before comparing
+		// or mutating them: a present JSON null or number would raise on
+		// -isEqualToString: instead of refusing the malformed receipt cleanly.
+		id originalGeneration = [manifest[@"generation"] isKindOfClass:[NSString class]]
+			? manifest[@"generation"] : nil;
+		id originalDefinition = [manifest[@"definitionSha256"] isKindOfClass:[NSString class]]
+			? manifest[@"definitionSha256"] : nil;
+		if (originalGeneration == nil || originalDefinition == nil ||
+			![originalGeneration isEqualToString:current.identifier] ||
+			![originalDefinition isEqualToString:previousDigest]) {
 			if (blockError) *blockError = [self executionErrorWithCode:MADDocumentExecutionErrorStaleResult
 				message:NSLocalizedString(@"The saved report no longer matches this result. Refresh the report before exporting.",
 					@"Restamp refusal when the receipt does not describe the pre-save bytes of this result.")];

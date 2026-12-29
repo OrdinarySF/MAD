@@ -1530,6 +1530,118 @@ static NSArray<NSDictionary<NSString *, id> *> * _Nullable MADDCReadExportRows(
 					   @"variant %@ receipt mtime nanoseconds unchanged", variant);
 		[document closeWithCompletionHandler:nil];
 	}
+
+	// A legacy receipt whose binding fields have the wrong JSON types
+	// (generation as JSON null and/or definitionSha256 as an integer) must be
+	// refused without raising through the real presentation-only save path.
+	// The edit itself still persists, the result is not verified and no stale
+	// cached export succeeds, while the committed receipt bytes, inode and mtime
+	// remain untouched.
+	NSArray<NSDictionary<NSString *, id> *> *typeVariants = @[
+		@{ @"name": @"generation-null", @"generation": [NSNull null] },
+		@{ @"name": @"definition-integer", @"definitionSha256": @42 },
+		@{ @"name": @"both-wrong-types", @"generation": [NSNull null], @"definitionSha256": @42 },
+	];
+	for (NSDictionary<NSString *, id> *variant in typeVariants) {
+		NSString *variantName = variant[@"name"];
+		NSString *directory = MADDCNewDirectory();
+		NSError *error = nil;
+		MADocument *document = MADDCOpenRefreshedClassic(directory, @[@"entry_id", @"label"], &error);
+		XCTAssertNotNil(document, @"author/refresh failed: %@", error);
+		if (document == nil) continue;
+		XCTAssertTrue(document.resultVerified, @"genuine refreshed legacy result starts verified: %@", variantName);
+		NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+		NSData *documentBytesBefore = [NSData dataWithContentsOfURL:documentURL];
+		NSString *receiptPath = MADDCGenerationPath(document);
+		NSData *genuine = [NSData dataWithContentsOfFile:receiptPath];
+		NSMutableDictionary *manifest = [[NSJSONSerialization JSONObjectWithData:genuine options:NSJSONReadingMutableContainers error:NULL] mutableCopy];
+		XCTAssertNotNil(manifest);
+		id version = manifest[@"version"];
+		XCTAssertTrue([version isKindOfClass:[NSNumber class]] &&
+					  ([version longLongValue] == 1 || [version longLongValue] == 2),
+					  @"baseline receipt is a genuine legacy v1/v2 receipt");
+		XCTAssertTrue([manifest[@"generation"] isKindOfClass:[NSString class]] &&
+					  [manifest[@"definitionSha256"] isKindOfClass:[NSString class]],
+					  @"genuine receipt starts with string binding fields");
+		for (NSString *key in @[@"generation", @"definitionSha256"]) {
+			id replacement = variant[key];
+			if (replacement != nil) manifest[key] = replacement;
+		}
+		NSData *replacement = [NSJSONSerialization dataWithJSONObject:manifest options:0 error:NULL];
+		XCTAssertNotNil(replacement);
+		NSError *privacyError = nil;
+		XCTAssertTrue([MADPrivateStorage writePrivateData:replacement
+													toURL:[NSURL fileURLWithPath:receiptPath]
+													error:&privacyError],
+					  @"variant %@ private receipt replacement: %@", variantName, privacyError);
+		struct stat beforeStat;
+		XCTAssertEqual(stat(receiptPath.fileSystemRepresentation, &beforeStat), 0);
+		NSData *beforeBytes = [NSData dataWithContentsOfFile:receiptPath];
+
+		RptqStoreContext *context = document.storeContext;
+		RptqQueryField *entryField = MADDCQueryFieldNamed(context, @"entry_id");
+		RptqDocumentElementLabelDataField *label = MADDCLabelForQueryField(context, entryField);
+		XCTAssertNotNil(label);
+		NSString *editedText = [NSString stringWithFormat:@"Edited %@", variantName];
+		label.text = editedText;
+		XCTAssertTrue([context save:&error]);
+		BOOL saved = NO;
+		XCTAssertNoThrow(saved = MADDCWriteDocumentInPlace(document, documentURL, &error),
+						 @"variant %@ save must not raise through the malformed receipt: %@",
+						 variantName, variantName);
+		XCTAssertTrue(saved, @"variant %@ presentation-only save succeeds: %@", variantName, error);
+		XCTAssertFalse(document.resultVerified,
+					   @"variant %@ receipt cannot keep a verified result", variantName);
+		NSError *verifyError = nil;
+		XCTAssertFalse([document verifyCurrentResultForExportWithError:&verifyError],
+					   @"variant %@ stale cached export must refuse", variantName);
+		XCTAssertNotNil(verifyError);
+		NSData *documentBytesAfter = [NSData dataWithContentsOfURL:documentURL];
+		XCTAssertNotNil(documentBytesAfter);
+		XCTAssertFalse([documentBytesAfter isEqualToData:documentBytesBefore],
+					   @"variant %@ presentation-only edit changes saved bytes", variantName);
+
+		struct stat afterStat;
+		XCTAssertEqual(stat(receiptPath.fileSystemRepresentation, &afterStat), 0);
+		XCTAssertEqualObjects([NSData dataWithContentsOfFile:receiptPath], beforeBytes,
+							  @"variant %@ receipt bytes unchanged", variantName);
+		XCTAssertEqual(afterStat.st_ino, beforeStat.st_ino,
+					   @"variant %@ receipt file was never replaced", variantName);
+		XCTAssertEqual(afterStat.st_mtimespec.tv_sec, beforeStat.st_mtimespec.tv_sec,
+					   @"variant %@ receipt mtime unchanged", variantName);
+		XCTAssertEqual(afterStat.st_mtimespec.tv_nsec, beforeStat.st_mtimespec.tv_nsec,
+					   @"variant %@ receipt mtime nanoseconds unchanged", variantName);
+		[document closeWithCompletionHandler:nil];
+		document = nil;
+
+		MADocument *reopened = [[MADocument alloc] initWithFileURL:documentURL];
+		XCTAssertTrue([reopened readFromURL:documentURL error:&error],
+					  @"variant %@ reopen after save: %@", variantName, error);
+		RptqQueryField *reopenedEntryField = MADDCQueryFieldNamed(reopened.storeContext, @"entry_id");
+		RptqDocumentElementLabelDataField *reopenedLabel =
+			MADDCLabelForQueryField(reopened.storeContext, reopenedEntryField);
+		XCTAssertNotNil(reopenedLabel);
+		XCTAssertEqualObjects(reopenedLabel.text, editedText,
+							  @"variant %@ presentation edit persists on reopen", variantName);
+		XCTAssertFalse(reopened.resultVerified,
+					   @"variant %@ reopened result must not verify", variantName);
+		NSError *reopenedVerifyError = nil;
+		XCTAssertFalse([reopened verifyCurrentResultForExportWithError:&reopenedVerifyError],
+					   @"variant %@ reopened stale cached export must refuse", variantName);
+		XCTAssertNotNil(reopenedVerifyError);
+		[reopened closeWithCompletionHandler:nil];
+
+		struct stat finalStat;
+		XCTAssertEqual(stat(receiptPath.fileSystemRepresentation, &finalStat), 0);
+		XCTAssertEqualObjects([NSData dataWithContentsOfFile:receiptPath], beforeBytes,
+							  @"variant %@ receipt bytes unchanged after reopen", variantName);
+		XCTAssertEqual(finalStat.st_ino, beforeStat.st_ino,
+					   @"variant %@ receipt inode unchanged after reopen", variantName);
+		XCTAssertEqual(finalStat.st_mtimespec.tv_sec, beforeStat.st_mtimespec.tv_sec,
+					   @"variant %@ receipt mtime unchanged after reopen", variantName);
+		XCTAssertEqual(finalStat.st_mtimespec.tv_nsec, beforeStat.st_mtimespec.tv_nsec,
+					   @"variant %@ receipt mtime nanoseconds unchanged after reopen", variantName);
+	}
 }
 
 - (void)testClassicQueryFilterEditDoesNotRestampStaleResult {
