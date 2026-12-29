@@ -2149,8 +2149,10 @@ review-ready; not merged), the shared engine implements
 graphs and MADQL stored programs, with deterministic canonical binary encoding,
 fixed independent vectors and Apple/Linux/Windows tests. Its documented
 included fields cover execution-affecting query graph/tables/fields/output
-projections/links/filters/groups/sort/parameters/stored source configuration and
-classic row-limit policy; presentation-only layout geometry, styling, static
+projections/links/filters/groups/sort/parameters, the stable owning database
+identifier for each classic/composed query (so rebinding a reachable leaf to
+another stored database cannot keep one identity), stored source configuration
+and classic row-limit policy; presentation-only layout geometry, styling, static
 display text/formatting, paper/page settings, naming/metadata and recovery/UI
 state are excluded (classic layout field references enter only through the
 compiler's active-field projection). Ambiguous/unprovable definitions refuse as
@@ -2165,12 +2167,20 @@ categories and warnings (`definition_incompatible`, `context_incompatible`,
 `presentation_only_revision_difference`). `MADExecutionProvenance` captures
 immutable execution facts and `MADExecutionPreviewPromotionCreate` produces a
 new-publication plan preserving original execution ID/time, refusing missing or
-incomplete provenance, invalid identity/order and changed definition/source
-without a writer or fabricated `executedAt`.
+incomplete provenance, incoherent source key/ordered driver or declaration
+facts (including a missing required parameter fingerprint), an active session
+source override whose effective endpoint the stored snapshot cannot establish,
+invalid identity/order and changed definition/source without a writer or
+fabricated `executedAt`. Direct source-context comparison reports an active
+session override as unavailable evidence
+(`session_source_override_evidence_unavailable`) rather than a match.
 
 The UIKit `MADocument` same-path save path now captures/compares the definition
 digest and validates the complete candidate legacy receipt before restamp;
-v3/unknown/malformed receipts are refused before any write/replacement. The
+non-string `generation`/`definitionSha256` JSON values are validated before
+comparison or mutation (a present null or number refuses cleanly instead of
+raising through the save path), and v3/unknown/malformed receipts are refused
+before any write/replacement. The
 test-only compiled harness derives engine definition/source facts and trusted
 synthetic source/context tokens; committed v3 receipts survive presentation-only
 same-path writes unchanged and fresh trusted selection reuses them with the

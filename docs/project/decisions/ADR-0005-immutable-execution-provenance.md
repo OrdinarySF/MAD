@@ -88,19 +88,24 @@ Separate the conceptual identities and keep provenance immutable:
   revision warning; these are reference fixtures, not production enforcement.
 - **R1.0D3C (2026-12-29, branch `feat/r10d3c-result-compatibility`, base
   `d6867762b`, review-ready; not merged):** implements the shared deterministic
-  `MAD-EXECUTION-DEFINITION-V1` projection (classic/MADQL/composed) and
+  `MAD-EXECUTION-DEFINITION-V1` projection (classic/MADQL/composed, including
+  each query's stable owning database identifier) and
   `MAD-EXECUTION-SOURCE-CONTEXT-V1` observation; `MADExecutionCompatibility`
   decisions classify definition/context/parameter mismatch and missing
   evidence; `MADExecutionProvenance` plus
   `MADExecutionPreviewPromotionCreate` retain original execution ID/time and
-  refuse missing provenance/ordering/identity without a writer. The UIKit
-  `MADocument` same-path restamp path now requires the captured definition
-  digest and validates a complete legacy candidate before any write, refusing
-  v3/unknown/malformed receipts without temporary replacement. Internal v3
-  result/export age checks use `executedAt` and preserve `publishedAt`; ordinary
-  v1/v2 age checks remain publication-time based. Fixed public `mad` and new
-  writer/public activation, native UI promotion and legacy retention policy are
-  not implemented; legacy v1/v2 restamp remains under `BUG-084`/owner decision.
+  refuse missing provenance/ordering/identity, incoherent source key/ordered
+  driver or declaration facts and an active session source override whose
+  effective endpoint the stored snapshot cannot establish, without a writer.
+  The UIKit `MADocument` same-path restamp path now requires the captured
+  definition digest and validates a complete legacy candidate before any write,
+  validating non-string `generation`/`definitionSha256` values before
+  comparison or mutation and refusing v3/unknown/malformed receipts without
+  temporary replacement. Internal v3 result/export age checks use `executedAt`
+  and preserve `publishedAt`; ordinary v1/v2 age checks remain publication-time
+  based. Fixed public `mad` and new writer/public activation, native UI
+  promotion and legacy retention policy are not implemented; legacy v1/v2
+  restamp remains under `BUG-084`/owner decision.
 
 ### Deferred or unresolved
 
@@ -173,11 +178,14 @@ cases), §8.1 (timestamp integrity/freshness semantics). Proposed schema fields
   restamp unreachable on v3) from §7.4/§10.2; `BUG-084` investigation.
 - Added in R1.0D3C (branch `feat/r10d3c-result-compatibility`, not merged):
   shared `MADExecutionDefinitionTestBody.h` fixed independent vector/determinism,
-  order-sensitive, save/reload, presentation-exclusion, compatibility, source
-  context and preview-promotion eligibility tests on Apple/Linux/Windows;
-  `MADDocumentTests` real-save presentation/filter/field-binding/Save As/
-  unsupported-receipt controls; CLI `run-result-integrity-r10d3c-tests.py`
-  payload/compatibility/age acceptance cases on the compiled harness. Public
+  order-sensitive, save/reload, presentation-exclusion, compatibility, coherent
+  preview-evidence refusals, session source override refusal, owning-database
+  rebinding sensitivity and preview-promotion eligibility tests on
+  Apple/Linux/Windows; `MADDocumentTests` real-save presentation/filter/
+  field-binding/Save As/unsupported-receipt controls, including non-string JSON
+  receipt fields; CLI `run-result-integrity-r10d3c-tests.py`
+  payload/compatibility/age and composed leaf-database rebinding acceptance
+  cases on the compiled harness. Public
   v3 writer/save/promotion integration remains without a production consumer.
 
 ## Related issues, PRs and superseding decisions

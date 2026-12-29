@@ -218,7 +218,13 @@ and `TODO.md` is never edited by agents.
   (preserving actual publication time). Public v3 activation and native
   consumption remain closed; `BUG-084` reproduction/fix is recorded in the
   register as open pending merge and remaining MADQL same-path authoring
-  reachability. Details and verification are in the PR and private review.
+  reachability. PR #155 review corrections (tested source
+  `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`) validate non-string legacy
+  receipt binding fields before comparison, require coherent preview
+  evidence/refuse session source overrides, and record each classic/composed
+  query's owning database identifier in the internal projection with an
+  updated independent fixed vector; `BUG-087`/`BUG-088` remain open pending
+  merge. Details and verification are in the PR and private review.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -242,7 +248,8 @@ and `TODO.md` is never edited by agents.
   test-only provisioning, public v3 inactive); R1.0D3C shared
   execution-definition/compatibility/provenance and guarded save/restamp
   review-ready on branch `feat/r10d3c-result-compatibility` (base `d6867762b`;
-  not merged; public v3 and native consumption inactive); R1.0D3 remaining
+  not merged; tested correction source `c95fa847b`; public v3 and native
+  consumption inactive); R1.0D3 remaining
   native consumption and public activation prerequisites; R1.0D4 gated
   writer/commit activation; R1.0D5 derived layout identity and safe withdrawal;
   R1.0D publication content integrity implementation (`BUG-073`, `BUG-079`,

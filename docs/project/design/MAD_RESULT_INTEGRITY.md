@@ -2071,7 +2071,90 @@ use these rows?” without activating a v3 writer or public v3 consumption.
     Release only; native Apple/Windows save timing was not separately
     benchmarked. The save guard computes the definition outside the lock and
     reads receipt/column-map metadata before writing (no row walk); the
-    existing post-write read parses the map again.
+- **PR #155 review correction (2026-12-29, branch
+  `feat/r10d3c-result-compatibility`, reviewed head `7b967df5d`, tested source
+  `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`; not merged):** independent review
+  identified three correction areas; each was reproduced on the reviewed tree
+  before correction and re-verified on the corrected source (later commits are
+  documentation-only).
+  - **Legacy receipt JSON types.** The same-path restamp comparison sent
+    `isEqualToString:` to unchecked `generation`/`definitionSha256` values; a
+    present JSON null or number raised `NSInvalidArgumentException` through the
+    real UIKit save path (pre-existing on the base). Both fields are now
+    validated as strings before comparison or mutation under the existing lock,
+    preserving the previous binding and full candidate checks. Real iOS
+    save/reopen tests cover generation-null, definition-integer and combined
+    variants (red evidence: `NSNull`/`__NSCFNumber` exceptions on the reviewed
+    tree; green: no exception, persisted edit, no verified result or stale
+    cached export, and unchanged receipt bytes/inode/mtime), alongside the
+    preserved valid legacy restamp control, version refusals and classic
+    field-binding/filter cases.
+  - **Coherent preview evidence and session overrides.** The positive preview
+    test previously combined source identity key id 64 `1`s with context key id
+    64 `3`s, which receipt-v3 validation rejects; it is now a negative
+    regression with coherent trusted tokens for the positive case.
+    `completeForPublication` enforces observed source facts in defined order
+    (driver token at each position), source key-id/context-key coherence,
+    definition-snapshot declaration agreement, a required fingerprint when
+    declared and no fingerprint when undeclared, and refuses an active session
+    source override. Direct source-context comparison reports an active
+    override as unavailable evidence
+    (`session_source_override_evidence_unavailable`) because the stored
+    snapshot records only the override-present flag; the offline test proves
+    two different session endpoints share the stored digest yet refuse
+    compatibility/promotion, while clearing the override restores compatible
+    stored context. #154's serve verified-binding override refusal is preserved;
+    no credential persistence, writer or identity provider was added.
+  - **Owning database association.** The reviewed projection serialized
+    database records and queries separately without their association;
+    rebinding the reachable leaf `invoices` of a composed document to the
+    same-driver `rates` database (identical schema; fixed database
+    inventory/IDs/fields/query text) left the definition digest, source-context
+    digest, node plan and root projection shape unchanged and let the D3B
+    harness authorize the old publication while real refresh executed different
+    rows. Each classic/composed query projection now records
+    `optionalInt(owningDatabaseID)` after `query.identifier` (scheme and header
+    grammar updated). An independent Python reference encoder reproduces the
+    prior fixed vector
+    `02e9aa6dc9779b104ad8bb4584fa55185606475b32aa074c9e86e00e7802f1b4` and
+    yields the new fixed vector
+    `721d9216e24d1846b57588a601ca702650540627a3872b38c0e91a20ccb4ee40`;
+    shared tests pin the vector and digest sensitivity to leaf rebinding, and
+    the D3C process suite (through a test-only harness rebind mode) verifies
+    stale-delivery refusal, real rebound rows, the unchanged original control
+    and a new identity positive control.
+  - **Corrected verification (tested source
+    `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`, clean):** Linux Debug: shared
+    `MADVerifiedResultTests` 22 tests/1,463 checks, receipt 16/4,042,
+    publication 19/604, exporter 78/1,754, data-table 79/3,595, headless
+    document 8/42; D3C 139/0/0, D3B 205/0/0. Linux ASan/UBSan (leak detection
+    disabled for GNUstep): shared 22/1,463, D3C 139/0/0, D3B 205/0/0, no
+    sanitizer findings. Clean full Linux gate (`mad-linux:r10d3c-corr-gate`,
+    build identity commit c95fa847b, dirty=false): 138/138 CTest targets, 9
+    documented NEEDs, 12 report items. Apple iOS Simulator (iPhone 17, iOS
+    27.3): `MADDocumentTests` 33, `MADVerifiedResultTests` 22,
+    `MADReceiptV3Tests` 16, `MADPublicationIntegrityTests` 15 = 86/0. Native
+    macOS: the same four suites 18+22+16+15 = 71/0. Native macOS CLI + compiled
+    harness process suites (closing the prior local gap): D3C 139/0/0 and D3B
+    205/0/0. Native Windows source build from a git-archive snapshot verifying
+    all 4,252 tracked-file SHA-256 hashes plus the 7 changed files against
+    c95fa847b (pinned C-library cache reused from the same pinned build): 138
+    executables, 0 failures; smoke 0 failures; shared 22/0, receipt 16/0,
+    publication 19/0, exporter 65/0, data-table 79/0, headless document 10/0
+    with 7 existing needs; D3C 139/0/0, D3B 205/0/0. Receipt v3 conformance
+    593 checks passed/0 failed and checker tests OK; Tier 0 checks clean
+    (links, registers + tests, site facts, localization audit/catalog/
+    translations including --require-complete, source lists, skills, versions,
+    git diff --check).
+  - **Compatibility review.** No persistent format, public response field,
+    public v3 activation/writer or credential policy changed; v1/v2 documents
+    and receipts keep behavior; the projection grammar change is internal and
+    unshipped (v3 writer inactive), with the independent vector updated in
+    header grammar, design/register records and tests. Performance measurements
+    were not repeated because the fixes touch only constant-size per-query
+    projection bytes and small fixed validation loops (no row walk, query
+    execution, cache or rendering hot path); prior paired Release evidence
+    remains applicable.
 
 ## 7. Non-authorization
 

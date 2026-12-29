@@ -305,7 +305,23 @@ cooperative cancellation/test synchronization).
   only by the extended test-only harness. Compatibility review: no persistent
   format or public response-shape change; projection encoding is deterministic
   across Apple/Linux/Windows with fixed independent vectors; unknown/unprovable
-  definitions refuse reuse. Details and verification are in the PR and private
+  definitions refuse reuse. PR #155 review corrections (tested source
+  `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`, source commits `a2854e2ee`,
+  `016157f30`, `c95fa847b`; later commits documentation-only) also validate
+  non-string `generation`/`definitionSha256` JSON values before restamp
+  comparison so a presentation-only save persists without raising or
+  verifying stale rows, enforce coherent preview evidence (ordered source
+  drivers/key id, declaration agreement and required fingerprint, session
+  source override refusal) with an offline control, and include each
+  classic/composed query's stable owning database identifier in the internal
+  projection (independent fixed vector updated) so rebinding a reachable leaf
+  changes identity and old rows cannot be authorized. `BUG-084` remains open
+  pending merge; `BUG-087`/`BUG-088` record the corrected internal projection
+  and preview-evidence defects as open pending merge. Verification spans iOS
+  Simulator, native macOS suites and native macOS CLI D3C/D3B process suites
+  (prior local gap closed), Linux Debug/ASan/clean full gate, and the
+  provenance-checked native Windows source build with shared and process
+  suites; details and raw evidence are in the PR and private correction
   review.
 
 - **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
@@ -369,8 +385,9 @@ cooperative cancellation/test synchronization).
   ancestor `cb0ab5f7e`; public v3 receipt reading and writing still inactive,
   test-only harness provisioning); R1.0D3C shared execution-definition/
   compatibility/provenance and save/restamp guard review-ready on branch
-  `feat/r10d3c-result-compatibility` (base `d6867762b`; not merged; public v3
-  reading/writing and native consumption still inactive); R1.0D3 remaining
+  `feat/r10d3c-result-compatibility` (base `d6867762b`; not merged; tested
+  correction source `c95fa847b`; public v3 reading/writing and native
+  consumption still inactive); R1.0D3 remaining
   native consumption and public activation prerequisites;
   R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation
