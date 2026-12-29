@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -126,6 +127,26 @@ def relativize_document(harness: d3b.Harness, fixture: Fixture, source_doc: Path
     proc = subprocess.run(
         [str(harness.binary), "--spec", str(spec_path), "--report", str(report_path),
          "--relativize-document"],
+        cwd=str(fixture.case), env=harness.env(fixture.home), input="",
+        capture_output=True, text=True, timeout=180)
+    return proc, d3b.report_data(report_path)
+
+
+def rebind_leaf_database(harness: d3b.Harness, fixture: Fixture, source_doc: Path,
+                         destination: Path, query: str, target_source_filename: str):
+    spec_path = fixture.case / f"rebind-{destination.stem}-{uuid.uuid4().hex[:8]}.json"
+    report_path = fixture.case / f"rebind-{destination.stem}-{uuid.uuid4().hex[:8]}.report.json"
+    spec_path.write_text(json.dumps({
+        "rebind": {
+            "source": str(Path(source_doc).resolve()),
+            "destination": str(Path(destination).resolve()),
+            "query": query,
+            "targetSourceFilename": target_source_filename,
+        },
+    }), encoding="utf-8")
+    proc = subprocess.run(
+        [str(harness.binary), "--spec", str(spec_path), "--report", str(report_path),
+         "--rebind-query-database"],
         cwd=str(fixture.case), env=harness.env(fixture.home), input="",
         capture_output=True, text=True, timeout=180)
     return proc, d3b.report_data(report_path)
@@ -1373,6 +1394,203 @@ def section_b4_parameters_nodes_sources(mad: d3b.Mad, harness: d3b.Harness, work
 
 
 # ---------------------------------------------------------------------------
+# D/C3: owning database association for reachable leaf queries
+# ---------------------------------------------------------------------------
+
+def section_database_rebinding(mad: d3b.Mad, harness: d3b.Harness, work: Path):
+    f = Fixture(mad, work, "DR-rebind", composed=True)
+    doc_sha_before = sha256_file(f.doc)
+    probe = f.run(["inspect", f.doc.name, "--json"])
+    inspect_before = json.loads(probe.stdout or "{}")
+    queries_before = {q.get("name"): q.get("id")
+                      for q in (inspect_before.get("document") or {}).get("queries", [])}
+    describe_before = json.loads(f.run(["describe", f.doc.name, "--json"]).stdout or "{}")
+
+    def independent_expected(invoice_source: str):
+        con = sqlite3.connect(f.case / "invoices.sqlite3")
+        invoices = dict(con.execute("SELECT id, amount FROM amounts").fetchall())
+        con.close()
+        con = sqlite3.connect(f.case / "rates.sqlite3")
+        rates = dict(con.execute("SELECT id, amount FROM amounts").fetchall())
+        con.close()
+        con = sqlite3.connect(f.case / "inventory.sqlite3")
+        inventory = dict(con.execute("SELECT id, amount FROM amounts").fetchall())
+        con.close()
+        first = invoices if invoice_source == "invoices" else rates
+        rows = []
+        for rid in sorted(first):
+            inv = first.get(rid)
+            rat = rates.get(rid)
+            rows.append([
+                rid,
+                format(Decimal(inv), ".2f") if inv is not None else None,
+                format(Decimal(rat), ".2f") if rat is not None else None,
+                inventory.get(rid),
+            ])
+        return rows
+
+    expected_a = independent_expected("invoices")
+    expected_b = independent_expected("rates")
+    check("DR independent SQLite oracle gives distinguishable original and rebound rows",
+          expected_a == [[1, "100.00", "2.00", 5], [2, "250.00", "3.00", -2],
+                         [3, "50.00", "4.00", 10]]
+          and expected_b == [[1, "2.00", "2.00", 5], [2, "3.00", "3.00", -2],
+                             [3, "4.00", "4.00", 10]]
+          and expected_a != expected_b,
+          {"a": expected_a, "b": expected_b})
+
+    # Real executed rows of the original composed definition before any v3
+    # publication provisioning touches the cache.
+    orig_result = f.run(["result", f.doc.name, "--root", "--json"])
+    orig_payload = d3b.run_json(orig_result)
+    check("DR original composed execution returns independent expected rows",
+          orig_result.returncode == 0 and orig_payload.get("rows") == expected_a
+          and orig_payload.get("rowCount") == len(expected_a),
+          {"rc": orig_result.returncode, "payload": orig_payload, "expected": expected_a})
+
+    _, facts_orig, _ = facts_for_doc(harness, f, f.doc, TC_A, "dr-orig")
+    check("DR original composed engine facts expose three sqlite sources and four nodes",
+          facts_orig.get("mode") == "composed"
+          and facts_orig.get("sourceCount") == 3
+          and facts_orig.get("sourceDrivers") == ["sqlite3", "sqlite3", "sqlite3"]
+          and len(facts_orig.get("requiredNodeIdentifiers") or []) == 4
+          and len(facts_orig.get("definitionDigest") or "") == 64,
+          facts_orig)
+    pub_orig = derived_publication(f, facts_orig, TC_A)
+    expected_pub_rows = [list(r) for r in d3b.COMPOSED_ROLES["joined"]["rows"]]
+    orig_sel_proc, orig_sel_report = f.run_harness(
+        harness, pub_orig["spec"], f.case / "dr-orig-select.json",
+        ["result", f.doc.name, "--root", "--json"])
+    orig_sel = json.loads(orig_sel_proc.stdout or "{}")
+    check("DR unchanged original control still selects its verified publication",
+          orig_sel_proc.returncode == 0 and orig_sel.get("rows") == expected_pub_rows
+          and orig_sel.get("rowCount") == 4
+          and orig_sel_report.get("openAttempts") == [{"opened": True}],
+          {"rc": orig_sel_proc.returncode, "payload": orig_sel, "report": orig_sel_report})
+
+    rebound = f.case / "Rebound.mad"
+    rebind_proc, rebind_report = rebind_leaf_database(
+        harness, f, f.doc, rebound, "invoices", "rates.sqlite3")
+    check("DR test-only rebind mutates a reachable leaf while inventory and IDs stay fixed",
+          rebind_proc.returncode == 0 and rebind_report.get("ok") is True
+          and rebind_report.get("query") == "invoices"
+          and str(rebind_report.get("queryIdentifier")) == str(queries_before.get("invoices"))
+          and rebind_report.get("databaseCount") == 3
+          and rebind_report.get("queryCount") == 5
+          and rebind_report.get("sameDriver") in (True, 1)
+          and rebind_report.get("previousDatabaseIdentifier")
+          != rebind_report.get("targetDatabaseIdentifier")
+          and rebound.is_file() and sha256_file(f.doc) == doc_sha_before,
+          {"rc": rebind_proc.returncode, "report": rebind_report,
+           "source_sha": sha256_file(f.doc), "before": doc_sha_before})
+    rebound_sha_after_rebind = sha256_file(rebound) if rebound.is_file() else ""
+
+    inspect_after = json.loads(f.run(["inspect", "Rebound.mad", "--json"]).stdout or "{}")
+    queries_after = {q.get("name"): q.get("id")
+                     for q in (inspect_after.get("document") or {}).get("queries", [])}
+    describe_after = json.loads(f.run(["describe", "Rebound.mad", "--json"]).stdout or "{}")
+    check("DR rebind keeps query identifiers, database inventory and root projection shape fixed",
+          queries_after == queries_before
+          and len(queries_after) == 5
+          and (inspect_after.get("document") or {}).get("type")
+          == (inspect_before.get("document") or {}).get("type") == "composed"
+          and describe_after.get("outputKeys") == describe_before.get("outputKeys")
+          and [(c.get("table"), c.get("key"), c.get("type"), c.get("name"))
+               for c in describe_after.get("columns", [])]
+          == [(c.get("table"), c.get("key"), c.get("type"), c.get("name"))
+              for c in describe_before.get("columns", [])],
+          {"queries_before": queries_before, "queries_after": queries_after,
+           "columns_before": describe_before.get("columns"),
+           "columns_after": describe_after.get("columns")})
+
+    _, facts_reb, _ = facts_for_doc(harness, f, rebound, TC_A, "dr-reb")
+    check("DR rebound leaf changes definition identity while source context and node plan stay fixed",
+          facts_reb.get("mode") == "composed"
+          and facts_reb.get("definitionDigest") != facts_orig.get("definitionDigest")
+          and len(facts_reb.get("definitionDigest") or "") == 64
+          and facts_reb.get("sourceContextDigest") == facts_orig.get("sourceContextDigest")
+          and facts_reb.get("requiredNodeIdentifiers") == facts_orig.get("requiredNodeIdentifiers")
+          and facts_reb.get("parameterDeclarationDigest")
+          == facts_orig.get("parameterDeclarationDigest")
+          and facts_reb.get("sourceContextScheme") == facts_orig.get("sourceContextScheme")
+          and facts_reb.get("sourceDrivers") == facts_orig.get("sourceDrivers") ==
+          ["sqlite3", "sqlite3", "sqlite3"],
+          {"orig": facts_orig, "rebound": facts_reb})
+
+    # Real execution of the rebound definition runs the leaf against the other
+    # stored database and returns its distinguishable rows.
+    reb_refresh = f.run(["refresh", "Rebound.mad", "--json"])
+    reb_result = f.run(["result", "Rebound.mad", "--root", "--json"])
+    reb_payload = d3b.run_json(reb_result)
+    check("DR rebound leaf executes rows from the other stored database",
+          reb_refresh.returncode == 0 and reb_result.returncode == 0
+          and reb_payload.get("rows") == expected_b
+          and reb_payload.get("rowCount") == len(expected_b),
+          {"refresh": reb_refresh.returncode, "rc": reb_result.returncode,
+           "payload": reb_payload, "expected": expected_b})
+
+    # Old publication facts must not authorize a fresh selection against the
+    # rebound document; the original publication and documents stay untouched.
+    cache_before_stale = cache_snapshot(f.cache)
+    stale_spec = json.loads(Path(pub_orig["spec"]).read_text(encoding="utf-8"))
+    stale_spec["document"] = str(rebound.resolve())
+    stale_spec["documentSha256"] = sha256_file(rebound)
+    stale_spec_path = f.case / "dr-stale.spec.json"
+    stale_spec_path.write_text(json.dumps(stale_spec), encoding="utf-8")
+    stale_proc, stale_report = f.run_harness(
+        harness, stale_spec_path, f.case / "dr-stale.report.json",
+        ["result", "Rebound.mad", "--root", "--json"])
+    stale_payload = d3b.run_json(stale_proc)
+    stale_err = open_error(stale_report)
+    check("DR old publication cannot authorize rows for the rebound leaf definition",
+          stale_proc.returncode == 4 and stale_payload.get("ok") is False
+          and stale_payload.get("error", {}).get("code") == "E_GENERATION"
+          and "rows" not in stale_payload
+          and stale_err.get("category") == "definition_incompatible"
+          and stale_err.get("reason") == "execution_definition_mismatch",
+          {"rc": stale_proc.returncode, "payload": stale_payload, "error": stale_err})
+    check("DR refusal leaves the original publication, source document and rebound document untouched",
+          cache_snapshot(f.cache) == cache_before_stale
+          and sha256_file(f.doc) == doc_sha_before
+          and sha256_file(rebound) == rebound_sha_after_rebind,
+          {"cache_unchanged": cache_snapshot(f.cache) == cache_before_stale,
+           "source_unchanged": sha256_file(f.doc) == doc_sha_before,
+           "rebound_unchanged": sha256_file(rebound) == rebound_sha_after_rebind})
+
+    # Positive control: a fresh publication made from the rebound document's
+    # own engine facts selects under its distinct identity.
+    pub_reb = derived_publication(f, facts_reb, TC_A)
+    reb_spec = json.loads(Path(pub_reb["spec"]).read_text(encoding="utf-8"))
+    reb_spec["document"] = str(rebound.resolve())
+    reb_spec["documentSha256"] = sha256_file(rebound)
+    reb_spec_path = f.case / "dr-reb.spec.json"
+    reb_spec_path.write_text(json.dumps(reb_spec), encoding="utf-8")
+    reb_sel_proc, reb_sel_report = f.run_harness(
+        harness, reb_spec_path, f.case / "dr-reb-select.json",
+        ["result", "Rebound.mad", "--root", "--json"])
+    reb_sel = json.loads(reb_sel_proc.stdout or "{}")
+    check("DR coherent rebound publication facts select under the new identity",
+          reb_sel_proc.returncode == 0
+          and reb_sel.get("rows") == expected_pub_rows
+          and reb_sel.get("rowCount") == 4
+          and reb_sel.get("generation") == pub_reb["receipt"]["generation"]
+          and pub_reb["receipt"]["generation"] != pub_orig["receipt"]["generation"]
+          and reb_sel_report.get("openAttempts") == [{"opened": True}],
+          {"rc": reb_sel_proc.returncode, "payload": reb_sel,
+           "expected_generation": pub_reb["receipt"]["generation"],
+           "report": reb_sel_report})
+    check_public_clean("DR CLI outputs", f, [
+        probe.stdout, probe.stderr, orig_result.stdout, orig_result.stderr,
+        orig_sel_proc.stdout, orig_sel_proc.stderr,
+        rebind_proc.stdout, rebind_proc.stderr,
+        reb_refresh.stdout, reb_refresh.stderr,
+        reb_result.stdout, reb_result.stderr,
+        stale_proc.stdout, stale_proc.stderr,
+        reb_sel_proc.stdout, reb_sel_proc.stderr,
+    ])
+
+
+# ---------------------------------------------------------------------------
 # B5 receipt protection note; portable preview eligibility is in shared tests
 # ---------------------------------------------------------------------------
 
@@ -1590,6 +1808,7 @@ def main() -> int:
         section_b2_changed_definition(mad, harness, work)
         section_b3_context_sources(mad, harness, work)
         section_b4_parameters_nodes_sources(mad, harness, work)
+        section_database_rebinding(mad, harness, work)
         section_b5_receipt_protection(mad, harness, work)
         section_c_age_clock(mad, harness, work)
     finally:

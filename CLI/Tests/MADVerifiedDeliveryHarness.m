@@ -26,6 +26,8 @@
 #import <MAD/MADHeadlessDocument.h>
 #import <MAD/RptqDatabase.h>
 #import <MAD/RptqDatabaseCredentals.h>
+#import <MAD/RptqQuery.h>
+#import <MAD/RptqQueryTable.h>
 #import <MAD/RptqStoreContext.h>
 #import <MADFoundation/MADPrivateStorage.h>
 #import <MADFoundation/MADSHA256.h>
@@ -1106,6 +1108,107 @@ static int MADHarnessRelativizeDocument(NSDictionary *spec, NSString *reportPath
 	return 0;
 }
 
+#pragma mark - Test-only leaf database rebinding
+
+/// Rebinds one reachable leaf query to another stored database of the same
+/// document while leaving the database inventory, identifiers, schema tables,
+/// fields and query text unchanged.  Writes a new archive; the source document
+/// is never modified.  This exercises the query-to-database association that
+/// the refresh planner resolves through `leaf.inDatabase`.
+static int MADHarnessRebindQueryDatabase(NSDictionary *spec, NSString *reportPath) {
+	NSDictionary *request = [spec[@"rebind"] isKindOfClass: [NSDictionary class]]
+		? spec[@"rebind"] : @{};
+	NSString *sourcePath = MADHarnessString(request[@"source"]);
+	NSString *destinationPath = MADHarnessString(request[@"destination"]);
+	NSString *queryName = MADHarnessString(request[@"query"]);
+	NSString *targetFilename = MADHarnessString(request[@"targetSourceFilename"]);
+	NSMutableDictionary *report = [NSMutableDictionary dictionary];
+	if (sourcePath.length == 0 || destinationPath.length == 0 ||
+		queryName.length == 0 || targetFilename.length == 0) {
+		report[@"error"] = @"missing rebind parameters";
+		MADHarnessWriteJSON(reportPath, report);
+		return 2;
+	}
+	NSURL *sourceURL = [NSURL fileURLWithPath: sourcePath];
+	NSURL *destinationURL = [NSURL fileURLWithPath: destinationPath];
+	NSError *error = nil;
+	MADCLIDocument *loaded = [MADCLIDocument documentWithURL: sourceURL error: &error];
+	if (loaded == nil || ![loaded.document isKindOfClass: [MADHeadlessDocument class]]) {
+		report[@"error"] = MADHarnessErrorTokens(error);
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	MADHeadlessDocument *document = (MADHeadlessDocument *)loaded.document;
+	RptqStoreContext *context = document.storeContext;
+	if (context == nil) {
+		report[@"error"] = @"document has no store context";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	RptqQuery *query = nil;
+	for (RptqQuery *candidate in [context objectsForEntity: @"RptqQuery"]) {
+		if ([candidate.name isEqualToString: queryName]) { query = candidate; break; }
+	}
+	if (query == nil) {
+		report[@"error"] = @"query not found";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		if (table.upstreamQuery != nil) {
+			report[@"error"] = @"query is not a leaf";
+			MADHarnessWriteJSON(reportPath, report);
+			return 1;
+		}
+	}
+	RptqDatabase *target = nil;
+	BOOL ambiguous = NO;
+	for (RptqDatabase *database in [context objectsForEntity: @"RptqDatabase"]) {
+		RptqDatabaseCredentals *credential = database.ownedByUser;
+		NSString *host = credential.host;
+		NSString *dbname = credential.dbname;
+		NSString *key = credential.key;
+		BOOL matches = (host != nil && [host hasSuffix: targetFilename]) ||
+			(dbname != nil && ([dbname isEqualToString: targetFilename] ||
+							   [dbname hasSuffix: targetFilename])) ||
+			(key != nil && [key hasSuffix: targetFilename]);
+		if (!matches) continue;
+		if (target != nil && target != database) { ambiguous = YES; break; }
+		target = database;
+	}
+	if (ambiguous || target == nil) {
+		report[@"error"] = ambiguous ? @"ambiguous target database" : @"target database not found";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	RptqDatabase *previous = query.inDatabase;
+	if (previous == nil || previous == target) {
+		report[@"error"] = @"query already uses target database or has no database";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	[query setValue: target forKey: @"inDatabase"];
+	[[NSFileManager defaultManager] removeItemAtURL: destinationURL error: NULL];
+	error = nil;
+	if (![document writeToURL: destinationURL reproducible: YES error: &error]) {
+		report[@"error"] = MADHarnessErrorTokens(error);
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	report[@"ok"] = @YES;
+	report[@"query"] = queryName;
+	report[@"queryIdentifier"] = @(query.identifier);
+	report[@"previousDatabaseIdentifier"] = @(previous.identifier);
+	report[@"targetDatabaseIdentifier"] = @(target.identifier);
+	report[@"sameDriver"] = @(previous.databaseDriverTypeEnum == target.databaseDriverTypeEnum &&
+							  [previous.databaseDriverType isEqualToString: target.databaseDriverType] &&
+							  [previous.ownedByUser.driverID isEqualToString: target.ownedByUser.driverID]);
+	report[@"databaseCount"] = @([[context objectsForEntity: @"RptqDatabase"] count]);
+	report[@"queryCount"] = @([[context objectsForEntity: @"RptqQuery"] count]);
+	MADHarnessWriteJSON(reportPath, report);
+	return 0;
+}
+
 #pragma mark - Entry point
 
 int main(int argc, const char *argv[]) {
@@ -1122,6 +1225,7 @@ int main(int argc, const char *argv[]) {
 		BOOL projectionMode = NO;
 		BOOL definitionMode = NO;
 		BOOL relativizeMode = NO;
+		BOOL rebindMode = NO;
 		NSMutableArray<NSString *> *cliArguments = [NSMutableArray array];
 		BOOL afterTerminator = NO;
 		for (int i = 1; i < argc; i++) {
@@ -1135,6 +1239,7 @@ int main(int argc, const char *argv[]) {
 			if ([arg isEqualToString: @"--projection"]) { projectionMode = YES; continue; }
 			if ([arg isEqualToString: @"--definition"]) { definitionMode = YES; continue; }
 			if ([arg isEqualToString: @"--relativize-document"]) { relativizeMode = YES; continue; }
+			if ([arg isEqualToString: @"--rebind-query-database"]) { rebindMode = YES; continue; }
 			if ([arg isEqualToString: @"--spec"] && i + 1 < argc) {
 				specPath = [NSString stringWithUTF8String: argv[++i]] ?: nil;
 				continue;
@@ -1159,6 +1264,9 @@ int main(int argc, const char *argv[]) {
 		NSMutableDictionary *spec = [specObject mutableCopy];
 		if (relativizeMode) {
 			return MADHarnessRelativizeDocument([spec copy], reportPath);
+		}
+		if (rebindMode) {
+			return MADHarnessRebindQueryDatabase([spec copy], reportPath);
 		}
 		NSMutableDictionary *provisionReport = [NSMutableDictionary dictionary];
 		BOOL provisioned = MADHarnessProvisionFromSpec(spec, provisionReport);
