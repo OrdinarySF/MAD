@@ -1,6 +1,6 @@
 # ADR-0005 — Immutable execution provenance, separate execution/publication time and presentation-only edits
 
-- **Status:** Accepted — architectural direction; receipt v3 provenance metadata representation/validation implemented in R1.0D2A (in review); writer/save/promotion integration proposed
+- **Status:** Accepted — architectural direction; receipt v3 provenance metadata representation/validation implemented in R1.0D2A (in review); D3C shared execution-definition/source-context compatibility, provenance/eligibility and guarded restamp are review-ready on branch `feat/r10d3c-result-compatibility` (not merged); public writer/save/promotion activation proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director direction in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1 items 6–7 and §7; implementation remains proposed
@@ -13,8 +13,10 @@ Current same-path saves can call
 `-[MADDocumentExecution restampReceiptAfterSaveFromDigest:toDigest:error:]`,
 which mutates a committed receipt's `definitionSha256` in place. This conflates
 the saved document revision with execution provenance and depends on an
-incomplete query-change revision/fingerprint predicate (`BUG-084` is
-*Investigate* for MADQL/relative-source/selected-field gaps). Preview promotion
+incomplete query-change revision/fingerprint predicate (`BUG-084` was
+*Investigate* for MADQL/relative-source/selected-field gaps; R1.0D3C reproduced
+it through the real UIKit save API and added guarded legacy restamp/digest
+validation on its unmerged branch). Preview promotion
 currently assigns a new `publishedAt` without an explicit original execution
 ID/time, so promoted data can appear as fresh as the promotion. Result age
 checks currently use `publishedAt`. Saving or editing must never make old result
@@ -84,12 +86,30 @@ Separate the conceptual identities and keep provenance immutable:
 - R1.0D1.5 adds conformance expectations for timestamp ordering/calendar
   validity, execution-definition/context/parameter binding and presentation-only
   revision warning; these are reference fixtures, not production enforcement.
+- **R1.0D3C (2026-12-29, branch `feat/r10d3c-result-compatibility`, base
+  `d6867762b`, review-ready; not merged):** implements the shared deterministic
+  `MAD-EXECUTION-DEFINITION-V1` projection (classic/MADQL/composed) and
+  `MAD-EXECUTION-SOURCE-CONTEXT-V1` observation; `MADExecutionCompatibility`
+  decisions classify definition/context/parameter mismatch and missing
+  evidence; `MADExecutionProvenance` plus
+  `MADExecutionPreviewPromotionCreate` retain original execution ID/time and
+  refuse missing provenance/ordering/identity without a writer. The UIKit
+  `MADocument` same-path restamp path now requires the captured definition
+  digest and validates a complete legacy candidate before any write, refusing
+  v3/unknown/malformed receipts without temporary replacement. Internal v3
+  result/export age checks use `executedAt` and preserve `publishedAt`; ordinary
+  v1/v2 age checks remain publication-time based. Fixed public `mad` and new
+  writer/public activation, native UI promotion and legacy retention policy are
+  not implemented; legacy v1/v2 restamp remains under `BUG-084`/owner decision.
 
 ### Deferred or unresolved
 
-- Exact included/excluded fields of `MAD-EXECUTION-DEFINITION-V1` and tests for
-  each layer; legacy v1/v2 restamp restriction or fix; `BUG-084` MADQL/relative-
-  source reproduction (`DESIGN-014`/`DESIGN-017`).
+- D3C branch defines the included/excluded fields of
+  `MAD-EXECUTION-DEFINITION-V1` with fixed vectors on Apple/Linux/Windows and
+  covers the demonstrated classic stale-restamp/v3 guard cases; legacy v1/v2
+  restamp retention policy, public writer activation, MADQL same-path authoring
+  reachability and public adapter/legacy policy remain owner decisions
+  (`DESIGN-014`/`DESIGN-017`, `BUG-084`).
 - Whether a future optimization proves more changes presentation-only — if so,
   it needs a new digest scheme/capability and tests, not silent equivalence.
 
@@ -151,6 +171,14 @@ cases), §8.1 (timestamp integrity/freshness semantics). Proposed schema fields
   unchanged receipt; execution-affecting edit refusal/new execution; parameter
   value change no relabel; Save As no transfer; preview promotion provenance;
   restamp unreachable on v3) from §7.4/§10.2; `BUG-084` investigation.
+- Added in R1.0D3C (branch `feat/r10d3c-result-compatibility`, not merged):
+  shared `MADExecutionDefinitionTestBody.h` fixed independent vector/determinism,
+  order-sensitive, save/reload, presentation-exclusion, compatibility, source
+  context and preview-promotion eligibility tests on Apple/Linux/Windows;
+  `MADDocumentTests` real-save presentation/filter/field-binding/Save As/
+  unsupported-receipt controls; CLI `run-result-integrity-r10d3c-tests.py`
+  payload/compatibility/age acceptance cases on the compiled harness. Public
+  v3 writer/save/promotion integration remains without a production consumer.
 
 ## Related issues, PRs and superseding decisions
 

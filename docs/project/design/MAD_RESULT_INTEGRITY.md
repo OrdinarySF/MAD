@@ -1960,6 +1960,74 @@ v1/v2/legacy and session behavior.
     streaming CLI paths remain row-streamed; no pagination work was added.
     Raw private evidence retains full samples; curated public evidence is in
     the PR artifacts.
+- **Merge reconciliation:** PR #154 was merged at
+  `d6867762bfdf18a3ffffbf19c4be348a02e57a09` (base `0c090a379`, reviewed head
+  `db36ca439`, tested source ancestor `cb0ab5f7e`); R1.0D3C is based on that
+  merged revision.
+
+### R1.0D3C result compatibility, save/restamp guards and age clock (2026-12-29, branch `feat/r10d3c-result-compatibility`, base `d6867762b`, review-ready; not merged)
+
+R1.0D3C adds the shared compatibility decision behind “can this report still
+use these rows?” without activating a v3 writer or public v3 consumption.
+
+- **Execution-definition projection.** `MAD/Source/MADExecutionDefinition.{h,m}`
+  implements deterministic `MAD-EXECUTION-DEFINITION-V1` for classic,
+  composed and MADQL definitions. Canonical binary encoding uses nil/empty
+  distinct strings, explicit booleans/int64/sequences/optionals and generic
+  values with no locale or object descriptions; fixed vectors computed by an
+  independent reference encoder match on Apple and Linux (Windows verification
+  recorded in PR evidence), and presentation-only data-field display text,
+  document revision and layout presentation properties are excluded. Query
+  fields, ordering, filters, joins, groups, sort, active projection,
+  parameter declarations, composition node closure/required-node plan and
+  stored source configuration are included; unreadable/ambiguous definitions
+  return nil/unavailable and never match.
+- **Effective source context and compatibility.** `MAD-EXECUTION-SOURCE-CONTEXT-V1`
+  observes real SQLite relative resolution and MADQL descriptors offline;
+  per-source canonical descriptors allow a trusted internal caller to derive
+  opaque source tokens without normalizing away the resolved location.
+  Compatibility comparison reports existing receipt categories
+  (`definition_incompatible`, `context_incompatible`, `inconsistent_metadata`),
+  unavailable evidence, and `presentation_only_revision_difference`.
+  `MADExecutionProvenance` and `MADExecutionPreviewPromotionCreate` separate
+  execution identity/time from publication identity/time; a complete preview
+  yields a new-publication plan preserving `executionIdentifier`/`executedAt`,
+  while missing provenance/time, invalid ordering/identity and changed
+  definition/source refuse with no writer or file mutation.
+- **Shipping save path / BUG-084.** Reproduced on baseline with the real UIKit
+  `MADocument` save API: a classic active-field binding edit restamped the
+  legacy receipt and kept old rows `resultVerified` after reopen/export; v3,
+  unknown and malformed receipt variants were temporarily replaced and restored
+  (inode/mtime changed). Candidate `MADocument` captures the execution-definition
+  digest with the result and refuses restamp unless the current projection
+  matches; `MADDocumentExecution` validates the complete candidate legacy
+  receipt before write and refuses unsupported/malformed receipts before any
+  replacement. Presentation-only legacy restamp remains as the permitted v1/v2
+  behavior; classic filter/field-binding edits, Save As relative-source rebind
+  and unsupported-receipt guards have real-save controls. `BUG-084` remains
+  open pending merge and MADQL same-path authoring reachability (`madql apply`
+  refuses `--out` equal to `--against`; tested edits use the new-path apply and
+  reopen/refresh path).
+- **Internal v3 ownership and tests.** The extended test-only harness derives
+  definition/source facts from the real document and trusted synthetic context
+  tokens; test-only provisioning/derivation never enters the shipping `mad`.
+  Presentation-only same-path write preserves receipt/map/row bytes/inodes/times
+  and execution/publication IDs/times; fresh trusted selection reuses A with
+  the revision warning; changed equal-count definition, context/source tokens,
+  parameter values/declarations, omitted required nodes and missing/corrupt
+  evidence refuse before output/provider contact/deletion with distinct
+  categories; `execution=360s/publication=60s` accepts at 3600s, refuses at
+  180s/1s, preserves `publishedAt`, invalid execution-after-publication metadata
+  refuses, and ordinary v1/v2 controls stay publication-time based.
+- **Compatibility review.** No persistent format, public response field or new
+  public v3 flag changed; fixed projection bytes are platform-independent; v1/v2
+  documents/readers retain behavior; v3 receipts remain immutable and unknown
+  projections refuse reuse. No SQL equivalence engine, credential policy,
+  offline authorization claim or policy change is introduced.
+- **Verification and performance.** Detailed Linux/macOS/iOS/Windows suite
+  results, ASan/UBSan, full Linux source gate, representative release
+  baseline/candidate measurements and artifact links are recorded in the PR and
+  private R1.0D3C engineering review.
 
 ## 7. Non-authorization
 

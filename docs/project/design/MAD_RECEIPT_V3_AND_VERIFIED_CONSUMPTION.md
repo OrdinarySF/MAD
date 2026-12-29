@@ -2140,6 +2140,50 @@ SQL equivalence prover is in scope.
 - Restamp method called on v3 receipt path is refused/not reachable; v1/v2
   legacy behavior documented/investigated under BUG-084.
 
+### 7.5 R1.0D3C internal implementation progress (2026-12-29)
+
+On branch `feat/r10d3c-result-compatibility` (base PR #154 merge `d6867762b`,
+review-ready; not merged), the shared engine implements
+`MAD-EXECUTION-DEFINITION-V1` in
+`MAD/Source/MADExecutionDefinition.{h,m}` for classic single-query/composed
+graphs and MADQL stored programs, with deterministic canonical binary encoding,
+fixed independent vectors and Apple/Linux/Windows tests. Its documented
+included fields cover execution-affecting query graph/tables/fields/output
+projections/links/filters/groups/sort/parameters/stored source configuration and
+classic row-limit policy; presentation-only layout geometry, styling, static
+display text/formatting, paper/page settings, naming/metadata and recovery/UI
+state are excluded (classic layout field references enter only through the
+compiler's active-field projection). Ambiguous/unprovable definitions refuse as
+unavailable evidence rather than matching.
+
+`MAD-EXECUTION-SOURCE-CONTEXT-V1` observes effective source resolution through
+the existing SQLite relative resolver and MADQL descriptors; per-source
+canonical descriptors are exposed so a trusted internal caller can derive
+opaque keyed source identities. Compatibility decisions reuse existing receipt
+categories and warnings (`definition_incompatible`, `context_incompatible`,
+`inconsistent_metadata`, unavailable evidence and
+`presentation_only_revision_difference`). `MADExecutionProvenance` captures
+immutable execution facts and `MADExecutionPreviewPromotionCreate` produces a
+new-publication plan preserving original execution ID/time, refusing missing or
+incomplete provenance, invalid identity/order and changed definition/source
+without a writer or fabricated `executedAt`.
+
+The UIKit `MADocument` same-path save path now captures/compares the definition
+digest and validates the complete candidate legacy receipt before restamp;
+v3/unknown/malformed receipts are refused before any write/replacement. The
+test-only compiled harness derives engine definition/source facts and trusted
+synthetic source/context tokens; committed v3 receipts survive presentation-only
+same-path writes unchanged and fresh trusted selection reuses them with the
+revision-difference warning, while changed definition/parameter/context/source
+or omitted required nodes refuse without output/provider contact. Internal v3
+result/export age checks use `executedAt`; `publishedAt` remains the actual
+publication time, and ordinary v1/v2 age behavior remains publication-time
+based. `BUG-084` was reproduced through the real save API; the classic
+stale-restamp and unsupported-receipt write defects are fixed on this branch
+while the entry remains open pending merge and MADQL same-path authoring
+reachability. No persistent format, public response field, v3 writer/public
+activation or native UI is changed; owner decisions in §11 remain pending.
+
 ---
 
 ## 8. Receipt metadata integrity, historical results and compatibility
@@ -2167,6 +2211,12 @@ freshness/staleness decisions and audit displays. In v3:
   this split (§11).
 - Neither timestamp is allowed to be restamped on save; document revision time
   is not execution/publication time.
+- **R1.0D3C internal implementation (branch `feat/r10d3c-result-compatibility`,
+  not merged):** internal v3 result/export age checks now consume `executedAt`
+  while preserving the actual `publishedAt` in output/inspection/reviewed
+  result metadata; missing execution time refuses stale rather than falling
+  back to publication time. Ordinary v1/v2 publication-time checks are
+  unchanged, and no public wire field or v3 flag was added.
 
 **Receipt-level integrity mechanism (proposed):**
 

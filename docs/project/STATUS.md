@@ -249,38 +249,68 @@ cooperative cancellation/test synchronization).
   and 1,391 corrected shared checks plus platform/gate evidence. Verification
   and paired performance evidence are in the PR and private review.
 
+- **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154 at
+  `d6867762bfdf18a3ffffbf19c4be348a02e57a09`; base
+  `0c090a3796abb7ce2191eac4e721b68b7289360a`; reviewed head
+  `db36ca43973136f6c615a7a96be7325b0593f054`; tested source ancestor
+  `cb0ab5f7ee3a4dd51223fb0f3bb87ebd4884fe7a`).** Integrates the shared D3A
+  observation/consumption boundary into the existing CLI and `serve` machinery
+  through `MADCLIVerifiedDelivery`: CLI `result` (summary, JSON/CSV/NDJSON/
+  table/text and result-file delivery), `inspect` availability, and data-format
+  `export` (including exact JSON); and `serve` `open` binding, `node-result`
+  summary/rows/exact, reviewed-generation `export`, and `close`/session
+  cleanup. Views expose a declared-only metadata projection, fresh versus
+  reused structure/consume observations, document/query/parameter/evidence/
+  publication/generation binding, and boundary revalidation preserving pins
+  and leases. Data exports use the existing exporter writers and atomic file
+  staging; rendered layout/PDF/HTML/JSON-report verified export is refused.
+  Public activation remains closed: the shipping `mad` executable has no v3
+  option, environment switch or provisioning path, still refuses receipt v3,
+  and retains ordinary v1/v2/legacy and session behavior. Synthetic v3
+  publications and independently supplied evidence are provisioned only by
+  the test-only compiled `mad-verified-delivery-harness`. PR #154 review
+  corrections validate per-request serve parameter bindings, retire old
+  verified deliveries on refresh/write/source changes, refuse unsupported live
+  verified exports, and run final JSON stdout validation before copying; the
+  extended 205-check suite passes on Linux/ASan/macOS/Windows. Deferred:
+  native consumption, v3 writing/D4 activation, shared context/save
+  compatibility integration (D3C), layout identity (D5), historical snapshots,
+  rendered verified delivery and owner decisions
+  `DESIGN-014`/`DESIGN-016`/`DESIGN-017`; `BUG-073`/`BUG-079`/`BUG-080` remain
+  open. Verification and paired performance evidence are in the PR and private
+  review.
+
 ## Candidates for upcoming work
 
-- **R1.0D3B CLI and `serve` verified-result delivery (review-ready on branch
-  `feat/r10d3b-verified-result-delivery`; PR #154 open, not merged; base
-  `0c090a379`).** Integrates the shared D3A observation/consumption boundary
-  into the existing CLI and `serve` machinery through `MADCLIVerifiedDelivery`:
-  CLI `result` (summary, JSON/CSV/NDJSON/table/text and result-file delivery),
-  `inspect` availability, and data-format `export` (including exact JSON); and
-  `serve` `open` binding, `node-result` summary/rows/exact, reviewed-generation
-  `export`, and `close`/session cleanup. Views expose a declared-only metadata
-  projection (no observed count, content or consumption claim from retained
-  handle state), fresh versus reused structure/consume observations with
-  operation-local work accounting, document/query/parameter/evidence/
-  publication/generation binding, and boundary revalidation that preserves the
-  handle's pins and leases through the last read. Data exports use the existing
-  exporter writers and atomic file staging; rendered layout/PDF/HTML/JSON-report
-  export is refused for verified delivery. Public activation remains closed:
-  the shipping `mad` executable has no v3 option, environment switch or
-  provisioning path, still refuses receipt v3, and retains ordinary v1/v2/
-  legacy and session behavior. Synthetic v3 publications and independently
-  supplied evidence are provisioned only by the test-only compiled
-  `mad-verified-delivery-harness` (Linux/Mac/Windows test build switches call
-  the real production handlers/writers). Deferred: native consumption, v3
-  writing/D4 activation, context/save integration, layout identity (D5),
-  historical snapshots, rendered verified delivery and owner decisions
-  `DESIGN-014`/`DESIGN-016`/`DESIGN-017`; `BUG-073`/`BUG-079`/`BUG-080`
-  remain open. PR #154 review corrections validate per-request serve parameter
-  bindings, retire old verified deliveries on refresh/write/source changes,
-  refuse unsupported live verified exports, and run final JSON stdout
-  validation before copying; the extended 205-check suite passes on
-  Linux/ASan/macOS/Windows. Verification and paired performance evidence are in
-  the PR and private review.
+- **R1.0D3C result compatibility on save/reuse (review-ready on branch
+  `feat/r10d3c-result-compatibility`; base PR #154 merge `d6867762b`; not
+  merged).** Adds the shared deterministic
+  `MAD-EXECUTION-DEFINITION-V1` projection (`MAD/Source/MADExecutionDefinition.h`
+  and `.m`) for classic, MADQL and composed documents, an effective
+  `MAD-EXECUTION-SOURCE-CONTEXT-V1` observation using real SQLite relative
+  resolution and MADQL source descriptors, compatibility decisions over
+  immutable captured execution provenance, and preview-promotion eligibility
+  preserving original execution identity/time without a writer. The shipping
+  UIKit `MADocument` same-path save path now requires a matching captured
+  execution-definition digest before legacy restamp, validates the complete
+  candidate legacy receipt before replacement, and never writes v3, unknown or
+  malformed receipts; `BUG-084` was reproduced and its demonstrated classic
+  field-binding stale-restamp and v3/unknown/malformed temporary-write defects
+  are fixed on this branch (entry remains open pending merge and remaining
+  MADQL same-path authoring reachability). Internal v3 result/export age checks
+  use `executedAt` while preserving actual `publishedAt`; ordinary v1/v2 age
+  behavior remains publication-time based. Public v3 consumption/writing,
+  native presentation, layout identity, historical snapshots and D4 activation
+  remain inactive/owner decisions; synthetic v3 facts/evidence are provisioned
+  only by the extended test-only harness. Compatibility review: no persistent
+  format or public response-shape change; projection encoding is deterministic
+  across Apple/Linux/Windows with fixed independent vectors; unknown/unprovable
+  definitions refuse reuse. Details and verification are in the PR and private
+  review.
+
+- **R1.0D3B CLI and `serve` verified-result delivery (merged in PR #154; see
+  facts above).** Delivery, test provisioning and verification are recorded in
+  the merged fact above; no further D3B work is open.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -334,11 +364,14 @@ cooperative cancellation/test synchronization).
   observation/consumption merged in PR #151 at `bfae2a299` (base `6412be583`;
   implementation `781f0d837`, PR #151 correction/tested source `74bbd9308`,
   final docs head `4e4e1488c`; internal only, public receipt v3 reading and
-  writing inactive); R1.0D3B CLI and `serve` delivery review-ready on branch
-  `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR #154 open, not
-  merged; public v3 receipt reading and writing still inactive, test-only
-  harness provisioning); R1.0D3 remaining context/save integration and native
-  consumption;
+  writing inactive); R1.0D3B CLI and `serve` delivery merged in PR #154 at
+  `d6867762b` (base `0c090a379`; reviewed head `db36ca439`; tested source
+  ancestor `cb0ab5f7e`; public v3 receipt reading and writing still inactive,
+  test-only harness provisioning); R1.0D3C shared execution-definition/
+  compatibility/provenance and save/restamp guard review-ready on branch
+  `feat/r10d3c-result-compatibility` (base `d6867762b`; not merged; public v3
+  reading/writing and native consumption still inactive); R1.0D3 remaining
+  native consumption and public activation prerequisites;
   R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation
   (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/
