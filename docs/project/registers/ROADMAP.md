@@ -164,7 +164,8 @@ and `TODO.md` is never edited by agents.
   integration, writer activation, layout identity or native UI is enabled.
 - **R1.0D3A shared verified-result availability observation and consumption
   (in review on `feat/r10d3a-result-availability`; base `6412be583`;
-  implementation/test commit `781f0d837`).** Adds the first internal shared
+  initial implementation/test commit `781f0d837`; PR #151 correction/tested
+  source `74bbd9308`).** Adds the first internal shared
   consumer of the merged D2B handle: immutable `MADVerifiedResultObservation`
   and per-entry observations separating metadata validation, structural
   observation (receipt/map/SQLite count, ordinary rowid table kind, ordered
@@ -176,10 +177,13 @@ and `TODO.md` is never edited by agents.
   retryable; inspections expose no rows and unchecked siblings inherit no
   verified status. No CLI/`serve`/native delivery, public v3 consumption, writer
   activation, layout identity or UI is enabled; `BUG-073`/`BUG-079`/`BUG-080`
-  remain open. Remaining next work: R1.0D3 consumer/delivery, context-binding and
-  save/edit decisions; R1.0D4 writer activation; R1.0D5 derived-layout identity;
-  R1.0D6 native withdrawal/recovery; owner `DESIGN-014`/`DESIGN-017` policy
-  decisions.
+  remain open. PR #151 correction adds immutable canonical selection capture and
+  ordered validation, non-damaging lazy map/capacity classification and terminal
+  damage preservation, operation-local completed work accounting, and test-only
+  SQL statement counters with corrected shared regressions. Remaining next work:
+  R1.0D3 consumer/delivery, context-binding and save/edit decisions; R1.0D4
+  writer activation; R1.0D5 derived-layout identity; R1.0D6 native
+  withdrawal/recovery; owner `DESIGN-014`/`DESIGN-017` policy decisions.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -195,7 +199,7 @@ and `TODO.md` is never edited by agents.
   merged in PR #146 at `8a3ae9103` (metadata only); R1.0D2B verified-result
   ownership/content verification merged in PR #148 at `301be271e` (internal
   engine path only); R1.0D3A internal availability observation/consumption in
-  review on `feat/r10d3a-result-availability` at `781f0d837` (internal only);
+  review on `feat/r10d3a-result-availability` at `74bbd9308` (initial `781f0d837`; internal only);
   R1.0D3 remaining consumer/delivery, context and save integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and

@@ -8,7 +8,8 @@ merged in PR #148 at `301be271e` (implementation commit `8cbe0f9f1`,
 independent-review correction `8b425f033`, SQLite open-binding correction
 `2674c5029`). R1.0D3A internal shared verified-result availability observation
 and consumption implemented in review on branch `feat/r10d3a-result-availability`
-(implementation/test commit `781f0d837`, base `6412be583`).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
+(initial implementation/test commit `781f0d837`, PR #151 correction/tested
+source `74bbd9308`, base `6412be583`).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
 production implementation of this revision-3 metadata read contract, canonical
 serialization, identity model and semantic validation only; that metadata
 infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`

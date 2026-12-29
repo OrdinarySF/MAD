@@ -1576,7 +1576,7 @@ scope was added.
 - **Tier 0/documentation:** `check_links.py`, `check_registers.py`, `check_registers_test.py`, `check_site_facts.py`, localization `audit.py` (0 new findings), `sync_catalog.py --check`, `check_translations.py --require-complete`, `check_source_lists.py`, `versions.py check` and `check_mad_skills.py` all passed after the correction documentation update.
 - **Evidence:** sanitized PR #148 artifacts updated at the final documentation-only PR head and identify tested source commit `8b425f033...`; complete raw correction logs and the private correction review are retained under `/Users/michael/Projects/Reports-Evidence/mad-r1.0d2b/correction/`. Remaining limitations: `DESIGN-014` automatic adapter/snapshot-cost acceptance remains with Michael; residual same-inode after-last-check mutation is unchanged; no D3–D6 surface is activated.
 
-### R1.0D3A shared verified-result availability observation and consumption (2026-12-28, branch `feat/r10d3a-result-availability`, implementation/test commit `781f0d837`, base `6412be583`, in review)
+### R1.0D3A shared verified-result availability observation and consumption (2026-12-28, branch `feat/r10d3a-result-availability`, initial implementation/test commit `781f0d837`, PR #151 correction/tested source `74bbd9308`, base `6412be583`, in review)
 
 The R1.0D3A assignment implements the first internal shared consumer of the
 merged D2B verified-result handle (PR #148 merged at `301be271e`): one engine
@@ -1653,16 +1653,46 @@ delivery, layout identity, snapshot or public v3 activation is changed.
   as structural damage or digest mismatch, and retry successfully after the
   transient condition clears. Optional `NSError **` parity is tested in paired
   observations; transitions/state updates are unconditional and independent of
-  the error slot. Whole-publication metadata/node validation remains the D2B
-  path, row content is verified per consumed entry, unchecked siblings inherit
-  no verified status, combined selections require every entry (a bad required
-  entry blocks combined partial success while healthy independent entry
-  selection remains usable where existing policy permits), and the internal
-  export-source factory/actual tables/enumerators consume through the same
-  verified path. Pins, short publication locks, claims, one-use SQLite
-  admission, deferred destruction, bounded maps and descriptor/snapshot adapter
-  selection are retained; deterministic concurrent-close/cancellation barriers
-  use bounded waits and balanced teardown.
+  the error slot. Lazy column-map IO/resource failures and capacity/unsupported
+  refusals (`column_map_read_failed`, `retained_map_bytes_exceeded`,
+  `column_map_too_large`) are classified before any invalidation and remain
+  `Unavailable`/`unchecked` with preserved category/cause and balanced map
+  reservations; confirmed digest/structure failures remain terminal and cannot
+  be overwritten by later concurrent success or unavailability. Whole-publication
+  metadata/node validation remains the D2B path, row content is verified per
+  consumed entry, unchecked siblings inherit no verified status, combined
+  selections require every entry (a bad required entry blocks combined partial
+  success while healthy independent entry selection remains usable where
+  existing policy permits), and the internal export-source factory/actual
+  tables/enumerators consume through the same verified path. Pins, short
+  publication locks, claims, one-use SQLite admission, deferred destruction,
+  bounded maps and descriptor/snapshot adapter selection are retained;
+  deterministic concurrent-close/cancellation barriers use bounded waits and
+  balanced teardown.
+- **PR #151 correction (tested source `74bbd9308`; supersedes initial
+  `781f0d837`).** Independent review findings were reproduced on the reviewed
+  source (27 failing checks with test-only support only in private evidence) and
+  corrected within the same internal boundary: caller-owned mutable selection
+  strings are captured as immutable canonical identifiers at observation and
+  option intake; `-validateObservation:error:` verifies owner, publication,
+  metadata validation, duplicate-free ordered selected-identity/entry
+  correspondence including generation, live handle and state epoch, without
+  turning validation into authorization. Temporary/capacity lazy map failures
+  are classified before invalidation and terminal damage is preserved against
+  later success/unavailability. Per-observation work fields use a thread-local
+  account of completed verified/copied bytes on the calling thread (zero on
+  reuse; concurrent operations do not contribute; partial failed attempts and
+  table/SQL decoding are excluded), while cumulative handle totals remain
+  separate. Test-only SQL statement counters show repeated SQL work separately
+  from hashing: a verified table load executes 5 statements (2 integrity
+  PRAGMAs, 1 `SELECT COUNT(*)`, 2 schema statements) per selected entry; table
+  creation after an observation repeats those 5 checks plus 2 enumerator
+  integrity PRAGMAs with 0 byte work; fresh observations repeat the load
+  statements plus one row-file hash per selected entry; enumerators repeat 2
+  integrity PRAGMAs without recount/schema statements, while full enumeration
+  retains its existing one row-file hash and page/reuse reads add no bytes. No
+  speculative SQL redesign or Linux/Apple/Windows adapter behavior change was
+  made.
 - **Compatibility and non-claims.** Ordinary v1/v2 behavior and ordinary v3
   refusal are unchanged; the verified path still refuses legacy/v1/v2 as
   `unverified_historical` and never falls back. No v3 writer, public consumer,
@@ -1688,20 +1718,31 @@ delivery, layout identity, snapshot or public v3 activation is changed.
   error:NULL parity, transient contention, injected snapshot finalization
   failure, cancellation and concurrent close, fresh-versus-reuse exact hashes/
   copies, legacy refusal and balanced pins/leases/descriptors/snapshot
-  directories. Verification at tested source commit `781f0d837` (clean tracked
-  source; later documentation-only commit identifies final PR head):
-  - **Linux focused Debug:** `MADVerifiedResultTests` **20 tests, 1,292 checks,
+  directories. Correction regressions add mutable observation/option identifier
+  mutation (including unknown ID and duplicate collapse), ordered
+  selection/generation tamper validation, deterministic one-shot lazy map read
+  failure with error:NULL/table access, capacity refusal/retry and healthy
+  siblings, overlapping-operation per-call work accounting, and test-only SQL
+  statement counter assertions. A private reviewed-head failing control (tests
+  plus test-only injection/counters only, no logic fixes) failed 27 checks;
+  corrected source passes 1,391 checks. Verification at tested source commit
+  `74bbd9308` (clean tracked source; later documentation-only commit identifies
+  final PR head; initial `781f0d837` evidence retained in the original PR
+  history):
+  - **Linux focused Debug:** `MADVerifiedResultTests` **20 tests, 1,391 checks,
     0 failed** (phase-b image, Ubuntu 24.04.5 LTS clang 18.1.3, Debug).
   - **Linux affected regressions (Debug):** `MADDataTableFastSelectTests`
-    43/1453/0, `MADDataTableRegressionTests` 79/3593/0,
+    43/1453/0, `MADDataTableRegressionTests` 79/3595/0,
     `MADPublicationIntegrityTests` 19/604/0, `MADReceiptV3Tests` 16/4042/0,
     `MADReportExporterTests` 78/1754/0.
-  - **Linux ASan+UBSan focused:** `MADVerifiedResultTests` **20 tests, 1,292
+  - **Linux ASan+UBSan focused:** `MADVerifiedResultTests` **20 tests, 1,391
     checks, 0 failed, exit 0**, no sanitizer findings (leak detection disabled
-    for GNUstep harness; instrumentation confirmed in built object).
-  - **Linux full source-build gate:** clean detached worktree at `781f0d837`,
-    image `mad-linux:r10d3a-gate` built from that clean tracked tree,
-    `MAD_LINUX_IMAGE=mad-linux:r10d3a-gate ./Linux/build.sh` **exit 0**:
+    for GNUstep harness; rebuilt through the `mad-linux:asan` compiler wrapper
+    with `-fsanitize=address,undefined -fno-omit-frame-pointer` and confirmed
+    ASan/UBSan symbols in the linked test binary).
+  - **Linux full source-build gate:** clean detached worktree at `74bbd9308`,
+    image `mad-linux:r10d3a-corr-gate` built from that clean tracked tree,
+    `MAD_LINUX_IMAGE=mad-linux:r10d3a-corr-gate ./Linux/build.sh` **exit 0**:
     **100% tests passed, 0 failed out of 138** CTest targets (9 documented
     NEEDs for GNUstep/Apple-only exclusions; `MADVerifiedResultTests` 20 tests,
     0 failed).
@@ -1715,53 +1756,45 @@ delivery, layout identity, snapshot or public v3 activation is changed.
     `MADVerifiedResultTests` **20 tests, 0 failures** (`TEST SUCCEEDED`),
     including `testVerifiedActiveDatabaseCoordinationAndLockPreservation` with
     its separate-process SQLite lock probe.
-  - **Native Windows:** isolated tree `C:\dev\MAD-r10d3a`, fresh header shims,
-    all seven changed source/test files matched commit `781f0d837` by SHA-256;
-    `Windows/Engine/build.ps1 -SkipToolchain -NoTest` exit 0 (**138
-    executables, 0 failures**). Affected native suites all exit 0:
-    `MADVerifiedResultTests` **20 tests, 1,068 checks, 0 failed** (fewer than
-    POSIX because descriptor-only/POSIX-fork assertions are platform-
-    conditional; Windows share-denial and snapshot-admission assertions ran),
-    `MADPublicationIntegrityTests` 19/604/0, `MADReceiptV3Tests` 16/4042/0,
-    `MADDataTableFastSelectTests` 43/1453/0, `MADDataTableRegressionTests`
-    79/3572/0, `MADReportExporterTests` 65/1368/0, smoke exit 0. Native
-    source build/test is distinct from hosted packaged Windows CI.
-  - **Tier 0:** links, registers and register tests (19 OK), site facts,
-    localization audit (0 new findings), catalog complete, translations
-    `--require-complete`, source inventories (12 frameworks/405 files),
-    versions check and skill guide check passed; receipt conformance 593/0 and
-    conformance tests 14 OK.
+  - **Native Windows:** isolated tree `C:\dev\MAD-r10d3a`, build directory removed and rebuilt from scratch (libraries, engine, tests and fresh header shims), all six changed source/test files matched commit `74bbd9308` by SHA-256; `Windows/Engine/build.ps1 -SkipToolchain -NoTest` exit 0 (**138 executables, 0 failures**). Affected native suites all exit 0: `MADVerifiedResultTests` **20 tests, 1,167 checks, 0 failed** (fewer than POSIX because descriptor-only/POSIX-fork assertions are platform-conditional; Windows share-denial and snapshot-admission assertions ran), `MADPublicationIntegrityTests` 19/604/0, `MADReceiptV3Tests` 16/4042/0, `MADDataTableFastSelectTests` 43/1453/0, `MADDataTableRegressionTests` 79/3572/0, `MADReportExporterTests` 65/1368/0, smoke 0 failures. Native source build/test is distinct from hosted packaged Windows CI.
+  - **Tier 0:** links 0 broken, registers passed (19 register tests OK), site facts 0 banned/moved/leaks, localization audit 0 new findings, catalog complete (1497 literal keys/30 constants), translations `--require-complete` clean, source inventories 12 frameworks/405 files, versions check passed, skill guide check 18 headers/129 anchors; receipt conformance 593 checks passed/0 failed and 14 conformance tests OK at the final docs-only PR head.
 - **Paired Release performance and limits.** Paired baseline (`6412be583`) vs
-  final source (`781f0d837`), `mad-linux:phase-b` image, Apple M4 16 GB host,
-  CMake Release `-O3 -DNDEBUG`, unchanged 331,603-row ledger, 500,000-row
-  synthetic and composed 20,000-row fixtures with three sequential runs per
-  side (baseline runs 1–3 followed by current runs 1–3; each prints three
-  in-harness iterations, 9 samples per loop metric; raw logs retained
-  privately): existing default paths hashed and copied identical bytes as
-  baseline (for example ledger `first_verified_access` 40,862,779 hashed /
-  20,430,848 copied, 20.129 vs 21.037 ms; synthetic snapshot 20.041 vs
-  19.977 ms; full enumeration 331,603/500,000 rows with one row-file hash).
-  Metadata-only open hashed 1,083/1,729 map bytes and copied 0; metadata
-  observation did 0 hash/copy work (≤0.007 ms); first consumption observation
-  on the metadata-only handle hashed 40,861,696/3,178,496 bytes (two row-file
-  passes) and copied 20,430,848/1,589,248 snapshot bytes (18.407/3.405 ms),
-  observed 331,603/20,000 rows and exposed no rows; first usable table added
-  0 hash/copy bytes; reuse observations and table reads were 0/0; fresh
-  observations hashed one row file (20,430,848/1,589,248); full enumeration
-  decoded 331,603/500,000/20,000 rows with one row-file hash per enumeration.
-  Cleanup removed every snapshot and released pins
+  corrected tested source (`74bbd9308`), `mad-linux:phase-b` image, Apple M4
+  16 GB host, CMake Release `-O3 -DNDEBUG`; retained baseline runs and three
+  corrected current runs are sequential (baseline then current, not
+  interleaved; nine samples per loop metric; raw logs retained privately).
+  Existing default paths hashed and copied identical bytes as baseline (for
+  example ledger `first_verified_access` 40,862,779 hashed / 20,430,848
+  copied, 20.129 vs 20.002 ms; synthetic snapshot 20.041 vs 19.424 ms; full
+  enumeration 331,603/500,000 rows with one row-file hash). Metadata-only
+  open hashed 1,083/1,729 map bytes and copied 0 (2.008/2.366 ms); metadata
+  observation did 0 hash/copy work (≤0.008 ms); first consumption
+  observation hashed 40,861,696/3,178,496 bytes (two row-file passes per
+  selected entry) and copied 20,430,848/1,589,248 snapshot bytes
+  (17.872/3.287 ms), observed 331,603/20,000 rows and executed 5 SQL check
+  statements for one entry or 10 for two entries (2 integrity + 1 recount +
+  2 schema per selected entry). First usable table added 0 hash/copy bytes
+  but repeated 7 check statements (4 integrity + 1 recount + 2 schema:
+  table load plus enumerator); reuse observation did 0 bytes/0 statements;
+  table row reuse did 0 bytes but repeated 2 integrity statements; fresh
+  observation hashed one row file per selected entry and repeated 5/10
+  check statements; full enumeration decoded 331,603/500,000/20,000 rows
+  with one row-file hash per enumeration and repeated 2 integrity statements
+  only (0 recount/schema). Cleanup removed every snapshot and released pins
   (`snapshot_used=1`, `removed=1`, `pins_released=1`, `close_ok=1`). Linux
   automatic resolves to the verified private snapshot (both harness adapter
-  labels), so first metadata-only structural observation pays snapshot copy
-  plus source/finalized-snapshot hashes, reuse zero and fresh one row file;
-  default-opened handles add no full hash/copy for structural observation, and
-  repeated table loading recounts once per new table (not per row/page).
-  Existing-path timing shifts were sub-millisecond to ~2 ms and mixed-sign,
-  including a single-run reverse-order control pair, with identical byte work;
-  main runs were sequential, not interleaved. Residual same-inode in-place
-  modification after the last verification boundary remains the disclosed D2B
-  limit; cell values are not validated by structural inspection; no
-  authenticity/keying or power-loss claim is made.
+  labels); default-opened handles add no full hash/copy for structural
+  observation; table loads repeat recount/schema once per new table and
+  enumerators repeat two integrity PRAGMAs without recount/schema statements,
+  while full enumeration retains its existing one row-file hash and page/reuse
+  reads add none. Test-only SQL tracing was enabled in corrected current benchmark
+  runs; counts include only actual load-path check statements, not row
+  SELECTs or decoding. Existing-path timing shifts were small and
+  mixed-sign, including a single-run reverse-order control pair, with
+  identical byte work. Residual same-inode in-place modification after the
+  last verification boundary remains the disclosed D2B limit; cell values
+  are not validated by structural inspection; no authenticity/keying or
+  power-loss claim is made.
 
 ## 7. Non-authorization
 

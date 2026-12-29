@@ -221,7 +221,8 @@ cooperative cancellation/test synchronization).
 
 - **R1.0D3A shared verified-result availability observation and consumption
   (in review on branch `feat/r10d3a-result-availability`; base `6412be583`;
-  implementation/test commit `781f0d837`).** Adds the first internal shared
+  initial implementation/test commit `781f0d837`; PR #151 correction/tested
+  source `74bbd9308`).** Adds the first internal shared
   consumer of the merged D2B handle: immutable `MADVerifiedResultObservation`
   and per-entry observations answering what was checked for a requested
   operation/selection, whether structure is available with declared versus
@@ -240,8 +241,13 @@ cooperative cancellation/test synchronization).
   surfaces are unchanged; `BUG-073`/`BUG-079`/`BUG-080` remain open pending
   delivered consumption (D3), writer activation (D4), per-consumed-entry layout
   identity (D5), native presentation/recovery (D6) and owner delivery/context/
-  save decisions. Verification and paired performance evidence are in the PR
-  and private review.
+  save decisions. PR #151 review correction fixes immutable canonical selection
+  capture and ordered validation, non-damaging lazy map/capacity classification
+  and terminal-damage preservation, and operation-local completed work
+  accounting, with test-only SQL statement counters reporting repeated load and
+  enumerator checks separately from hashing; verified by a 27-check reviewed-head
+  failing control and 1,391 corrected shared checks plus platform/gate evidence.
+  Verification and paired performance evidence are in the PR and private review.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -293,7 +299,7 @@ cooperative cancellation/test synchronization).
   SQLite lifetime integration merged in PR #148 at `301be271e` (internal engine
   path only, no public v3 consumption); R1.0D3A internal availability
   observation/consumption in review on `feat/r10d3a-result-availability` at
-  `781f0d837` (internal only, no public v3 consumption); R1.0D3 remaining
+  `74bbd9308` (initial `781f0d837`; internal only, no public v3 consumption); R1.0D3 remaining
   consumer/delivery, context and save decisions/integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`); R1.0E
