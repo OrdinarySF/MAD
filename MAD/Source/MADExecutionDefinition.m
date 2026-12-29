@@ -39,7 +39,7 @@
 #import "MADQL/MADQLDocumentAuthoring.h"
 #import "MADQL/MADQLSource.h"
 #import "MADQL/MADQLStatement.h"
-#import <MADAPI/MADDatabaseConnection.h>
+#import <MAD/MADDatabaseConnection+Constructor.h>
 #import <MADAPI/MADDatabaseDriverRegistry.h>
 #import <MADAPI/MADConnectionsPropertiesProtocol.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
