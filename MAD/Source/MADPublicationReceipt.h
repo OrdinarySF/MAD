@@ -200,6 +200,28 @@ FOUNDATION_EXPORT MADPublicationReceiptState MADPublicationReadReceiptWithParame
 		NSDictionary<NSString *, id> * _Nullable * _Nullable manifestOut,
 		NSError * _Nullable * _Nullable error);
 
+/// Strictly parses a legacy receipt data blob for a same-path restamp without
+/// writing anything.  Strict JSON integral-number tokens, a JSON object root
+/// and the supported legacy receipt version/shape are required; v3, unknown and
+/// malformed data are refused here before any replacement.  `manifestOut`
+/// receives the parsed dictionary only on success.
+FOUNDATION_EXPORT BOOL MADPublicationParseLegacyReceiptDataForRestamp(
+		NSData *data,
+		NSDictionary<NSString *, id> * _Nullable * _Nullable manifestOut,
+		NSError * _Nullable * _Nullable error);
+
+/// Validates a candidate legacy (version 1 or 2) manifest for a same-path
+/// restamp without writing: exact supported legacy version/shape, entry files
+/// and column maps, document parameter identity and `definitionSha256` equal to
+/// `candidateDefinitionSha256`.  The caller holds the shared publication lock
+/// and has checked the exact selected generation and previous document binding.
+FOUNDATION_EXPORT BOOL MADPublicationValidateLegacyRestampCandidate(
+		id<MADDocumentDataProtocol> document,
+		NSDictionary<NSString *, id> *manifest,
+		NSDictionary<NSString *, id> * _Nullable parameterValues,
+		NSString *candidateDefinitionSha256,
+		NSError * _Nullable * _Nullable error);
+
 FOUNDATION_EXPORT NSArray<NSString *> *MADPublicationManifestGenerationTokens(NSDictionary *manifest);
 /// Verifies that `generation` belongs to `manifest`, its map/rows match the
 /// retained digests, the document definition is unchanged and parameter

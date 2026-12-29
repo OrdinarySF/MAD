@@ -1960,6 +1960,201 @@ v1/v2/legacy and session behavior.
     streaming CLI paths remain row-streamed; no pagination work was added.
     Raw private evidence retains full samples; curated public evidence is in
     the PR artifacts.
+- **Merge reconciliation:** PR #154 was merged at
+  `d6867762bfdf18a3ffffbf19c4be348a02e57a09` (base `0c090a379`, reviewed head
+  `db36ca439`, tested source ancestor `cb0ab5f7e`); R1.0D3C is based on that
+  merged revision.
+
+### R1.0D3C result compatibility, save/restamp guards and age clock (2026-12-29, branch `feat/r10d3c-result-compatibility`, base `d6867762b`, review-ready; not merged)
+
+R1.0D3C adds the shared compatibility decision behind “can this report still
+use these rows?” without activating a v3 writer or public v3 consumption.
+
+- **Execution-definition projection.** `MAD/Source/MADExecutionDefinition.{h,m}`
+  implements deterministic `MAD-EXECUTION-DEFINITION-V1` for classic,
+  composed and MADQL definitions. Canonical binary encoding uses nil/empty
+  distinct strings, explicit booleans/int64/sequences/optionals and generic
+  values with no locale or object descriptions; fixed vectors computed by an
+  independent reference encoder match on Apple, Linux and Windows (see
+  verification below), and presentation-only data-field display text,
+  document revision and layout presentation properties are excluded. Query
+  fields, ordering, filters, joins, groups, sort, active projection,
+  parameter declarations, composition node closure/required-node plan and
+  stored source configuration are included; unreadable/ambiguous definitions
+  return nil/unavailable and never match.
+- **Effective source context and compatibility.** `MAD-EXECUTION-SOURCE-CONTEXT-V1`
+  observes real SQLite relative resolution and MADQL descriptors offline;
+  per-source canonical descriptors allow a trusted internal caller to derive
+  opaque source tokens without normalizing away the resolved location.
+  Compatibility comparison reports existing receipt categories
+  (`definition_incompatible`, `context_incompatible`, `inconsistent_metadata`),
+  unavailable evidence, and `presentation_only_revision_difference`.
+  `MADExecutionProvenance` and `MADExecutionPreviewPromotionCreate` separate
+  execution identity/time from publication identity/time; a complete preview
+  yields a new-publication plan preserving `executionIdentifier`/`executedAt`,
+  while missing provenance/time, invalid ordering/identity and changed
+  definition/source refuse with no writer or file mutation.
+- **Shipping save path / BUG-084.** Reproduced on baseline with the real UIKit
+  `MADocument` save API: a classic active-field binding edit restamped the
+  legacy receipt and kept old rows `resultVerified` after reopen/export; v3,
+  unknown and malformed receipt variants were temporarily replaced and restored
+  (inode/mtime changed). Candidate `MADocument` captures the execution-definition
+  digest with the result and refuses restamp unless the current projection
+  matches; `MADDocumentExecution` validates the complete candidate legacy
+  receipt before write and refuses unsupported/malformed receipts before any
+  replacement. Presentation-only legacy restamp remains as the permitted v1/v2
+  behavior; classic filter/field-binding edits, Save As relative-source rebind
+  and unsupported-receipt guards have real-save controls. `BUG-084` remains
+  open pending merge and MADQL same-path authoring reachability (`madql apply`
+  refuses `--out` equal to `--against`; tested edits use the new-path apply and
+  reopen/refresh path).
+- **Internal v3 ownership and tests.** The extended test-only harness derives
+  definition/source facts from the real document and trusted synthetic context
+  tokens; test-only provisioning/derivation never enters the shipping `mad`.
+  Presentation-only same-path write preserves receipt/map/row bytes/inodes/times
+  and execution/publication IDs/times; fresh trusted selection reuses A with
+  the revision warning; changed equal-count definition, context/source tokens,
+  parameter values/declarations, omitted required nodes and missing/corrupt
+  evidence refuse before output/provider contact/deletion with distinct
+  categories; `execution=360s/publication=60s` accepts at 3600s, refuses at
+  180s/1s, preserves `publishedAt`, invalid execution-after-publication metadata
+  refuses, and ordinary v1/v2 controls stay publication-time based.
+- **Compatibility review.** No persistent format, public response field or new
+  public v3 flag changed; fixed projection bytes are platform-independent; v1/v2
+  documents/readers retain behavior; v3 receipts remain immutable and unknown
+  projections refuse reuse. No SQL equivalence engine, credential policy,
+  offline authorization claim or policy change is introduced.
+- **Verification and performance.** Final tested source tree is
+  `bcc1143603f3a4a6bc0ef0e2029e0ea64e8e9067` (base `d6867762b`); later commits
+  are documentation-only and change no source or test file. Production source
+  is unchanged from `63641491a`, which differs only by the Windows test-fixture
+  SQLite path fix in `MAD/MADTests/MADExecutionDefinitionTestBody.h`.
+  - Linux Debug: D3C 127/0/0, D3B 205/0/0, shared `MADVerifiedResultTests` 22
+    tests / 1,434 checks; affected engine suites `MADReceiptV3Tests` 16/0,
+    `MADPublicationIntegrityTests` 19/0, `MADDataTableRegressionTests` 79/0,
+    `MADReportExporterTests` 78/0, `MADHeadlessDocumentTests` 8/0; ordinary
+    R10A 535/0, R10B 457/0, CLI surface 285/0, serve protocol 493/0, MADQL
+    document 319/0.
+  - Linux ASan/UBSan (leak detection disabled for GNUstep): D3C 127/0/0, D3B
+    205/0/0 and shared 22/1,434, no sanitizer findings.
+  - Linux clean full source gate at `bcc114360` (`MAD_LINUX_IMAGE=mad-linux:r10d3c-gate
+    ./Linux/build.sh`, build identity commit `bcc114360`, `dirty=false`):
+    138/138 CTest targets passed, 0 failed (9 documented NEEDs, 12 report
+    items).
+  - Apple Xcode MCP: iOS Simulator (iPhone 17, iOS 27.3) six affected suites
+    272/0 at `63641491a` and final shared `MADVerifiedResultTests` 22/0 at
+    `bcc114360`; native macOS six suites 257/0 at `63641491a` and final shared
+    22/0 at `bcc114360`.
+  - Native Windows source build from a `git archive` snapshot at `bcc114360`
+    (all 4,252 tracked-file SHA-256 hashes matched): 138 executables, 0
+    failures; `MADVerifiedResultTests` 22/0, `MADPublicationIntegrityTests`
+    19/0, `MADReceiptV3Tests` 16/0, `MADDataTableFastSelectTests` 43/0,
+    `MADDataTableRegressionTests` 79/0, `MADReportExporterTests` 65/0, smoke 0
+    failures; D3C 127/0 and D3B 205/0 process suites. A normal build without
+    `-VerifiedDeliveryHarness` succeeded and contained no harness executable,
+    response or object. Build-info commit is `unknown` because the snapshot
+    has no `.git`; source-tree hashes establish the revision.
+  - Receipt v3 conformance: 593 checks passed, 0 failed; 14 checker tests OK.
+    Tier 0 register checks plus 19 tests, links, site facts, localization
+    audit, catalog sync, translation checks, source lists (12 frameworks/406
+    files), MAD skills, versions and `git diff --check` are clean.
+  - Matched Linux Release performance (baseline `d6867762b` versus candidate
+    production tree `63641491a`, identical production/CLI/harness code to the
+    final tested tree; 5 samples): first summary median 47.832 versus 47.771 ms
+    (RSS 56,128 KiB both); first rows 48.104 versus 48.226 ms; repeated
+    same-handle serve inspection 1.925 versus 1.910 ms/request over 50 requests
+    with identical row/map/snapshot byte counters and no retained growth;
+    presentation-edit same-path serve write 9.618 versus 8.930 ms. Candidate
+    projection scaling at 4/16/64/128 fields was 305.6/952.6/3,554.4/7,051.6
+    us per snapshot (linear); source context stayed constant near 50 us and
+    digests remained identical after removing the source database. Linux
+    Release only; native Apple/Windows save timing was not separately
+    benchmarked. The save guard computes the definition outside the lock and
+    reads receipt/column-map metadata before writing (no row walk); the
+- **PR #155 review correction (2026-12-29, branch
+  `feat/r10d3c-result-compatibility`, reviewed head `7b967df5d`, tested source
+  `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`; not merged):** independent review
+  identified three correction areas; each was reproduced on the reviewed tree
+  before correction and re-verified on the corrected source (later commits are
+  documentation-only).
+  - **Legacy receipt JSON types.** The same-path restamp comparison sent
+    `isEqualToString:` to unchecked `generation`/`definitionSha256` values; a
+    present JSON null or number raised `NSInvalidArgumentException` through the
+    real UIKit save path (pre-existing on the base). Both fields are now
+    validated as strings before comparison or mutation under the existing lock,
+    preserving the previous binding and full candidate checks. Real iOS
+    save/reopen tests cover generation-null, definition-integer and combined
+    variants (red evidence: `NSNull`/`__NSCFNumber` exceptions on the reviewed
+    tree; green: no exception, persisted edit, no verified result or stale
+    cached export, and unchanged receipt bytes/inode/mtime), alongside the
+    preserved valid legacy restamp control, version refusals and classic
+    field-binding/filter cases.
+  - **Coherent preview evidence and session overrides.** The positive preview
+    test previously combined source identity key id 64 `1`s with context key id
+    64 `3`s, which receipt-v3 validation rejects; it is now a negative
+    regression with coherent trusted tokens for the positive case.
+    `completeForPublication` enforces observed source facts in defined order
+    (driver token at each position), source key-id/context-key coherence,
+    definition-snapshot declaration agreement, a required fingerprint when
+    declared and no fingerprint when undeclared, and refuses an active session
+    source override. Direct source-context comparison reports an active
+    override as unavailable evidence
+    (`session_source_override_evidence_unavailable`) because the stored
+    snapshot records only the override-present flag; the offline test proves
+    two different session endpoints share the stored digest yet refuse
+    compatibility/promotion, while clearing the override restores compatible
+    stored context. #154's serve verified-binding override refusal is preserved;
+    no credential persistence, writer or identity provider was added.
+  - **Owning database association.** The reviewed projection serialized
+    database records and queries separately without their association;
+    rebinding the reachable leaf `invoices` of a composed document to the
+    same-driver `rates` database (identical schema; fixed database
+    inventory/IDs/fields/query text) left the definition digest, source-context
+    digest, node plan and root projection shape unchanged and let the D3B
+    harness authorize the old publication while real refresh executed different
+    rows. Each classic/composed query projection now records
+    `optionalInt(owningDatabaseID)` after `query.identifier` (scheme and header
+    grammar updated). An independent Python reference encoder reproduces the
+    prior fixed vector
+    `02e9aa6dc9779b104ad8bb4584fa55185606475b32aa074c9e86e00e7802f1b4` and
+    yields the new fixed vector
+    `721d9216e24d1846b57588a601ca702650540627a3872b38c0e91a20ccb4ee40`;
+    shared tests pin the vector and digest sensitivity to leaf rebinding, and
+    the D3C process suite (through a test-only harness rebind mode) verifies
+    stale-delivery refusal, real rebound rows, the unchanged original control
+    and a new identity positive control.
+  - **Corrected verification (tested source
+    `c95fa847b5e2fd54c55e3b9d306453f74f5fea2d`, clean):** Linux Debug: shared
+    `MADVerifiedResultTests` 22 tests/1,463 checks, receipt 16/4,042,
+    publication 19/604, exporter 78/1,754, data-table 79/3,595, headless
+    document 8/42; D3C 139/0/0, D3B 205/0/0. Linux ASan/UBSan (leak detection
+    disabled for GNUstep): shared 22/1,463, D3C 139/0/0, D3B 205/0/0, no
+    sanitizer findings. Clean full Linux gate (`mad-linux:r10d3c-corr-gate`,
+    build identity commit c95fa847b, dirty=false): 138/138 CTest targets, 9
+    documented NEEDs, 12 report items. Apple iOS Simulator (iPhone 17, iOS
+    27.3): `MADDocumentTests` 33, `MADVerifiedResultTests` 22,
+    `MADReceiptV3Tests` 16, `MADPublicationIntegrityTests` 15 = 86/0. Native
+    macOS: the same four suites 18+22+16+15 = 71/0. Native macOS CLI + compiled
+    harness process suites (closing the prior local gap): D3C 139/0/0 and D3B
+    205/0/0. Native Windows source build from a git-archive snapshot verifying
+    all 4,252 tracked-file SHA-256 hashes plus the 7 changed files against
+    c95fa847b (pinned C-library cache reused from the same pinned build): 138
+    executables, 0 failures; smoke 0 failures; shared 22/0, receipt 16/0,
+    publication 19/0, exporter 65/0, data-table 79/0, headless document 10/0
+    with 7 existing needs; D3C 139/0/0, D3B 205/0/0. Receipt v3 conformance
+    593 checks passed/0 failed and checker tests OK; Tier 0 checks clean
+    (links, registers + tests, site facts, localization audit/catalog/
+    translations including --require-complete, source lists, skills, versions,
+    git diff --check).
+  - **Compatibility review.** No persistent format, public response field,
+    public v3 activation/writer or credential policy changed; v1/v2 documents
+    and receipts keep behavior; the projection grammar change is internal and
+    unshipped (v3 writer inactive), with the independent vector updated in
+    header grammar, design/register records and tests. Performance measurements
+    were not repeated because the fixes touch only constant-size per-query
+    projection bytes and small fixed validation loops (no row walk, query
+    execution, cache or rendering hot path); prior paired Release evidence
+    remains applicable.
 
 ## 7. Non-authorization
 

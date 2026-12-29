@@ -23,16 +23,25 @@
 #import "MADCLIAuthoringSupport.h"
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADHeadlessDocument.h>
+#import <MAD/RptqDatabase.h>
+#import <MAD/RptqDatabaseCredentals.h>
+#import <MAD/RptqQuery.h>
+#import <MAD/RptqQueryTable.h>
+#import <MAD/RptqStoreContext.h>
 #import <MADFoundation/MADPrivateStorage.h>
+#import <MADFoundation/MADSHA256.h>
 #import <MAD/MADPublicationReceipt.h>
 #import <MAD/MADQLError.h>
 #import <MAD/MADReceiptV3.h>
+#import <MAD/MADExecutionDefinition.h>
 #import <MAD/MADVerifiedResult.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADVerifiedRowAccess.h>
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
@@ -43,6 +52,94 @@ static NSString * const MADHarnessStageKey = @"MADHarnessStage";
 
 static NSString *MADHarnessString(id value) {
 	return [value isKindOfClass: [NSString class]] ? (NSString *)value : nil;
+}
+
+static NSData * _Nullable MADHarnessHexDecode(NSString *hex) {
+	if (![hex isKindOfClass:[NSString class]] || hex.length == 0 || (hex.length % 2) != 0) return nil;
+	NSMutableData *data = [NSMutableData dataWithLength:hex.length / 2];
+	uint8_t *bytes = data.mutableBytes;
+	for (NSUInteger i = 0; i < hex.length; i += 2) {
+		unichar hi = [hex characterAtIndex:i];
+		unichar lo = [hex characterAtIndex:i + 1];
+		int h = (hi >= '0' && hi <= '9') ? (hi - '0') : (hi >= 'a' && hi <= 'f') ? (hi - 'a' + 10)
+			: (hi >= 'A' && hi <= 'F') ? (hi - 'A' + 10) : -1;
+		int l = (lo >= '0' && lo <= '9') ? (lo - '0') : (lo >= 'a' && lo <= 'f') ? (lo - 'a' + 10)
+			: (lo >= 'A' && lo <= 'F') ? (lo - 'A' + 10) : -1;
+		if (h < 0 || l < 0) return nil;
+		bytes[i / 2] = (uint8_t)((h << 4) | l);
+	}
+	return data;
+}
+
+/// Deterministic test-only HMAC-SHA256 for synthetic source-identity tokens.
+/// This is not a product key provider: the caller supplies a fixed synthetic
+/// key in the fixture specification.
+static NSData *MADHarnessHMACSHA256(NSData *key, NSData *message) {
+	uint8_t block[64] = { 0 };
+	if (key.length > 64) {
+		NSData *hashed = [MADSHA256 digestOfData:key];
+		memcpy(block, hashed.bytes, hashed.length);
+	} else if (key.length > 0) {
+		memcpy(block, key.bytes, key.length);
+	}
+	uint8_t innerPad[64], outerPad[64];
+	for (NSUInteger i = 0; i < 64; i++) {
+		innerPad[i] = block[i] ^ 0x36;
+		outerPad[i] = block[i] ^ 0x5c;
+	}
+	MADSHA256 *inner = [[MADSHA256 alloc] init];
+	[inner updateWithBytes:innerPad length:64];
+	[inner updateWithData:message];
+	NSData *innerDigest = [inner finalizeDigest];
+	MADSHA256 *outer = [[MADSHA256 alloc] init];
+	[outer updateWithBytes:outerPad length:64];
+	[outer updateWithData:innerDigest];
+	return [outer finalizeDigest];
+}
+
+static NSArray<MADReceiptV3Source *> * _Nullable MADHarnessParseSources(NSArray *rawSources, NSError **error) {
+	if (![rawSources isKindOfClass:[NSArray class]]) return nil;
+	NSMutableArray *built = [NSMutableArray array];
+	for (id raw in rawSources) {
+		if (![raw isKindOfClass:[NSDictionary class]]) {
+			if (error) *error = [NSError errorWithDomain: @"MADVerifiedDeliveryHarness" code: 1 userInfo:@{
+				NSLocalizedDescriptionKey: @"Malformed source evidence." }];
+			return nil;
+		}
+		MADReceiptV3Source *source = [[MADReceiptV3Source alloc]
+			initWithDriver: MADHarnessString(raw[@"driver"]) ?: @""
+			identityScheme: MADHarnessString(raw[@"identityScheme"]) ?: @""
+		 identityAlgorithm: MADHarnessString(raw[@"identityAlgorithm"]) ?: @""
+			  identityKeyId: MADHarnessString(raw[@"identityKeyId"]) ?: @""
+			 identityDigest: MADHarnessString(raw[@"identityDigest"]) ?: @""];
+		[built addObject: source];
+	}
+	return [built copy];
+}
+
+static NSArray<MADReceiptV3Source *> * _Nullable MADHarnessDeriveSources(MADExecutionSourceContextSnapshot *snapshot,
+																		 NSString *keyId,
+																		 NSString *sourceKeyHex,
+																		 NSError **error) {
+	if (snapshot == nil) return nil;
+	NSData *key = MADHarnessHexDecode(sourceKeyHex);
+	if (key.length == 0 || keyId.length == 0) return nil;
+	NSData *domain = [@"MAD-SOURCE-IDENTITY-V1\n" dataUsingEncoding:NSUTF8StringEncoding];
+	NSMutableArray<MADReceiptV3Source *> *sources = [NSMutableArray array];
+	for (MADExecutionSourceFact *fact in snapshot.sourceFacts) {
+		NSMutableData *message = [NSMutableData dataWithData:domain];
+		[message appendData:fact.canonicalDescriptorData];
+		NSString *digest = [MADSHA256 hexStringForDigest:MADHarnessHMACSHA256(key, message)];
+		MADReceiptV3Source *source = [[MADReceiptV3Source alloc]
+			initWithDriver:fact.driverToken
+			identityScheme:@"MAD-SOURCE-IDENTITY-V1"
+		 identityAlgorithm:@"hmac-sha256"
+			  identityKeyId:keyId
+			 identityDigest:digest];
+		[sources addObject:source];
+	}
+	(void)error;
+	return [sources copy];
 }
 
 static NSString *MADHarnessStateToken(MADVerifiedResultStructureState state) {
@@ -127,6 +224,7 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 @property (nonatomic, strong, nullable) MADVerifiedResult *lastHandle;
 @property (nonatomic, assign) BOOL deliveryOpenedEarlyReport;
 @property (nonatomic, strong) id projectionReport;
+@property (nonatomic, strong, nullable) NSDictionary *lastFacts;
 @property (nonatomic, assign) int exitStatus;
 @end
 
@@ -226,28 +324,192 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 	}
 }
 
+- (nullable NSDictionary *)factsForDocumentURL:(NSURL *)documentURL
+							evidenceSourcesOut:(NSArray<MADReceiptV3Source *> * _Nullable * _Nullable)sourcesOut
+										 error:(NSError **)error {
+	if (sourcesOut != NULL) *sourcesOut = nil;
+	NSError *loadError = nil;
+	MADCLIDocument *loaded = [MADCLIDocument documentWithURL: documentURL error: &loadError];
+	if (loaded == nil) {
+		if (error) *error = loadError ?: [NSError errorWithDomain: MADHarnessErrorDomain code: 10 userInfo:@{
+			NSLocalizedDescriptionKey: @"The document could not be opened for engine facts." }];
+		return nil;
+	}
+	id<MADDocumentDataProtocol> document = loaded.document;
+	NSError *snapshotError = nil;
+	MADExecutionDefinitionSnapshot *definition =
+		[MADExecutionDefinitionSnapshot snapshotForDocument: document error: &snapshotError];
+	if (definition == nil) {
+		if (error) *error = snapshotError ?: [NSError errorWithDomain: MADHarnessErrorDomain code: 11 userInfo:@{
+			NSLocalizedDescriptionKey: @"The execution definition could not be captured." }];
+		return nil;
+	}
+	MADExecutionSourceContextSnapshot *sourceSnapshot =
+		[MADExecutionSourceContextSnapshot snapshotForDocument: document
+												   documentURL: documentURL
+														 error: &snapshotError];
+	if (sourceSnapshot == nil) {
+		if (error) *error = snapshotError ?: [NSError errorWithDomain: MADHarnessErrorDomain code: 12 userInfo:@{
+			NSLocalizedDescriptionKey: @"The effective source context could not be observed." }];
+		return nil;
+	}
+	NSString *revision = MADPublicationDocumentFingerprint(documentURL, NULL) ?: @"";
+	NSDictionary *trusted = [self.spec[@"trustedContext"] isKindOfClass: [NSDictionary class]]
+		? self.spec[@"trustedContext"] : @{};
+	NSString *keyId = MADHarnessString(trusted[@"keyId"]);
+	NSString *sourceKey = MADHarnessString(trusted[@"sourceKey"]);
+	NSArray<MADReceiptV3Source *> *derived = MADHarnessDeriveSources(sourceSnapshot, keyId, sourceKey, NULL);
+	if (sourcesOut != NULL) *sourcesOut = derived;
+	NSMutableArray *drivers = [NSMutableArray array];
+	NSMutableArray *descriptorDigests = [NSMutableArray array];
+	for (MADExecutionSourceFact *fact in sourceSnapshot.sourceFacts) {
+		[drivers addObject: fact.driverToken ?: @"unknown"];
+		[descriptorDigests addObject: fact.descriptorDigest ?: @""];
+	}
+	NSMutableDictionary *facts = [@{
+		@"mode": definition.modeToken ?: @"",
+		@"definitionScheme": definition.scheme ?: @"",
+		@"definitionDigest": definition.digest ?: @"",
+		@"requiredNodeIdentifiers": definition.requiredNodeIdentifiers ?: @[],
+		@"parameterDeclared": @(definition.parameterDeclared),
+		@"parameterDeclarationDigest": definition.parameterDeclarationDigest ?: @"",
+		@"sourceContextScheme": sourceSnapshot.scheme ?: @"",
+		@"sourceContextDigest": sourceSnapshot.digest ?: @"",
+		@"sourceCount": @(sourceSnapshot.sourceFacts.count),
+		@"sourceDrivers": [drivers copy],
+		@"sourceDescriptorDigests": [descriptorDigests copy],
+		@"observedSessionOverride": @(sourceSnapshot.observedSessionConnectionOverride),
+		@"documentRevision": revision,
+		@"observedFacts": @"definitionDigest,requiredNodeIdentifiers,parameterDeclarationDigest,sourceContextDigest,sourceDrivers,documentRevision",
+		@"injectedFacts": @"trustedContext keyId/binding/sourceKey derive synthetic source identity tokens; parameter fingerprint is caller-supplied test binding",
+	} mutableCopy];
+	if (derived != nil) {
+		NSMutableArray *tokenRecords = [NSMutableArray array];
+		for (MADReceiptV3Source *source in derived) {
+			[tokenRecords addObject: @{
+				@"driver": source.driver ?: @"",
+				@"identityScheme": source.identityScheme ?: @"",
+				@"identityAlgorithm": source.identityAlgorithm ?: @"",
+				@"identityKeyId": source.identityKeyId ?: @"",
+				@"identityDigest": source.identityDigest ?: @"",
+			}];
+		}
+		facts[@"derivedSources"] = [tokenRecords copy];
+	}
+	self.lastFacts = [facts copy];
+	return [facts copy];
+}
+
 - (MADVerifiedResultEvidence *)evidenceFromSpecWithError:(NSError **)error {
 	NSDictionary *evidenceSpec = self.spec[@"evidence"];
 	if (![evidenceSpec isKindOfClass: [NSDictionary class]]) evidenceSpec = @{};
+	BOOL derive = [evidenceSpec[@"deriveFromDocument"] isKindOfClass: [NSNumber class]] &&
+		[evidenceSpec[@"deriveFromDocument"] boolValue];
+	if (derive) {
+		NSString *docPath = MADHarnessString(self.spec[@"document"]);
+		if (docPath.length == 0) {
+			if (error) *error = [NSError errorWithDomain: MADHarnessErrorDomain code: 13 userInfo:@{
+				NSLocalizedDescriptionKey: @"A deriveFromDocument specification needs a document." }];
+			return nil;
+		}
+		NSURL *documentURL = [NSURL fileURLWithPath: docPath];
+		NSArray<MADReceiptV3Source *> *derivedSources = nil;
+		NSError *factError = nil;
+		NSDictionary *facts = [self factsForDocumentURL: documentURL
+									 evidenceSourcesOut: &derivedSources
+												  error: &factError];
+		if (facts == nil) {
+			if (error) *error = factError;
+			return nil;
+		}
+		NSDictionary *trusted = [self.spec[@"trustedContext"] isKindOfClass: [NSDictionary class]]
+			? self.spec[@"trustedContext"] : @{};
+		NSString *definitionDigest = facts[@"definitionDigest"];
+		NSString *contextKeyId = MADHarnessString(trusted[@"keyId"]);
+		NSString *contextBinding = MADHarnessString(trusted[@"binding"]);
+		NSArray<MADReceiptV3Source *> *expectedSources = derivedSources;
+		NSArray<NSString *> *nodeIdentifiers = facts[@"requiredNodeIdentifiers"];
+		id declaredRaw = facts[@"parameterDeclared"];
+		NSNumber *parameterDeclared = [declaredRaw isKindOfClass: [NSNumber class]] ? declaredRaw : nil;
+		NSString *declarationDigest = facts[@"parameterDeclarationDigest"];
+		MADReceiptV3Fingerprint *fingerprint = nil;
+		id rawFingerprint = evidenceSpec[@"parameterValueFingerprint"];
+		if ([rawFingerprint isKindOfClass: [NSDictionary class]]) {
+			fingerprint = [[MADReceiptV3Fingerprint alloc]
+				initWithScheme: MADHarnessString(rawFingerprint[@"scheme"]) ?: @""
+					 algorithm: MADHarnessString(rawFingerprint[@"algorithm"]) ?: @""
+						 keyId: MADHarnessString(rawFingerprint[@"keyId"]) ?: @""
+						digest: MADHarnessString(rawFingerprint[@"digest"]) ?: @""];
+		}
+		NSString *currentRevision = facts[@"documentRevision"];
+
+		id value = evidenceSpec[@"executionDefinitionDigest"];
+		if (value != nil) definitionDigest = [value isKindOfClass: [NSString class]] ? value : nil;
+		value = evidenceSpec[@"executionContextKeyId"];
+		if (value != nil) contextKeyId = [value isKindOfClass: [NSString class]] ? value : nil;
+		value = evidenceSpec[@"executionContextBinding"];
+		if (value != nil) contextBinding = [value isKindOfClass: [NSString class]] ? value : nil;
+		value = evidenceSpec[@"expectedSources"];
+		if (value != nil) {
+			if ([value isKindOfClass: [NSArray class]]) {
+				expectedSources = MADHarnessParseSources(value, error);
+				if (expectedSources == nil) return nil;
+			} else {
+				expectedSources = nil;
+			}
+		}
+		value = evidenceSpec[@"requiredNodeIdentifiers"];
+		if (value != nil) {
+			if ([value isKindOfClass: [NSArray class]]) {
+				NSMutableArray *nodes = [NSMutableArray array];
+				for (id node in (NSArray *)value) {
+					if ([node isKindOfClass: [NSString class]]) [nodes addObject: node];
+				}
+				nodeIdentifiers = [nodes copy];
+			} else {
+				nodeIdentifiers = nil;
+			}
+		}
+		value = evidenceSpec[@"parameterDeclared"];
+		if (value != nil) {
+			parameterDeclared = [value isKindOfClass: [NSNumber class]] ? value : nil;
+		}
+		value = evidenceSpec[@"parameterDeclarationDigest"];
+		if (value != nil) {
+			declarationDigest = [value isKindOfClass: [NSString class]] ? value : nil;
+		}
+		value = evidenceSpec[@"parameterValueFingerprint"];
+		if (value != nil) {
+			if ([value isKindOfClass: [NSDictionary class]]) {
+				fingerprint = [[MADReceiptV3Fingerprint alloc]
+					initWithScheme: MADHarnessString(value[@"scheme"]) ?: @""
+						 algorithm: MADHarnessString(value[@"algorithm"]) ?: @""
+							 keyId: MADHarnessString(value[@"keyId"]) ?: @""
+							digest: MADHarnessString(value[@"digest"]) ?: @""];
+			} else {
+				fingerprint = nil;
+			}
+		}
+		value = evidenceSpec[@"currentDocumentRevision"];
+		if (value != nil) {
+			currentRevision = [value isKindOfClass: [NSString class]] ? value : nil;
+		}
+		return [[MADVerifiedResultEvidence alloc]
+			initWithExecutionDefinitionDigest: definitionDigest
+					   executionContextKeyId: contextKeyId
+					executionContextBinding: contextBinding
+							  expectedSources: expectedSources
+					 requiredNodeIdentifiers: nodeIdentifiers
+						   parameterDeclared: parameterDeclared
+				  parameterDeclarationDigest: declarationDigest
+				  parameterValueFingerprint: fingerprint
+				  currentDocumentRevision: currentRevision];
+	}
 	NSArray *rawSources = evidenceSpec[@"sources"];
 	NSArray<MADReceiptV3Source *> *sources = nil;
 	if ([rawSources isKindOfClass: [NSArray class]]) {
-		NSMutableArray *built = [NSMutableArray array];
-		for (id raw in rawSources) {
-			if (![raw isKindOfClass: [NSDictionary class]]) {
-				if (error) *error = [NSError errorWithDomain: MADHarnessErrorDomain code: 1 userInfo: @{
-					NSLocalizedDescriptionKey: @"Malformed source evidence." }];
-				return nil;
-			}
-			MADReceiptV3Source *source = [[MADReceiptV3Source alloc]
-				initWithDriver: MADHarnessString(raw[@"driver"]) ?: @""
-				identityScheme: MADHarnessString(raw[@"identityScheme"]) ?: @""
-			 identityAlgorithm: MADHarnessString(raw[@"identityAlgorithm"]) ?: @""
-				  identityKeyId: MADHarnessString(raw[@"identityKeyId"]) ?: @""
-				 identityDigest: MADHarnessString(raw[@"identityDigest"]) ?: @""];
-			[built addObject: source];
-		}
-		sources = [built copy];
+		sources = MADHarnessParseSources(rawSources, error);
+		if (sources == nil) return nil;
 	}
 	NSNumber *parameterDeclared = nil;
 	id declaredRaw = evidenceSpec[@"parameterDeclared"];
@@ -443,6 +705,8 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 		@"publicationId": info[@"publicationId"] ?: @"",
 		@"generation": info[@"generation"] ?: @"",
 		@"publishedAt": handle.publishedAt ?: @"",
+		@"executedAt": handle.executedAt ?: @"",
+		@"warnings": handle.warnings ?: @[],
 		@"adapterUsed": adapter,
 		@"snapshotDirectoryURL": snapshotDirectory.path ?: [NSNull null],
 		@"snapshotDirectoryExists": @(snapshotExists),
@@ -473,6 +737,7 @@ static void MADHarnessWriteJSON(NSString *path, id object) {
 	report[@"handles"] = handles;
 	report[@"interlockEvents"] = self.interlockEvents;
 	report[@"provisioning"] = self.spec[@"__provisionReport"] ?: @{};
+	if (self.lastFacts != nil && [self.mode isEqualToString:@"definition"]) report[@"facts"] = self.lastFacts;
 	if (self.projectionReport != nil) report[@"projection"] = self.projectionReport;
 	MADHarnessWriteJSON(self.reportPath, report);
 }
@@ -730,6 +995,220 @@ normalizedParameterValues: normalized
 	return 0;
 }
 
+#pragma mark - Definition facts mode
+
+static int MADHarnessRunDefinition(MADHarnessProvider *provider, NSDictionary *spec) {
+	NSString *docPath = MADHarnessString(spec[@"document"]);
+	if (docPath.length == 0) return 2;
+	NSError *error = nil;
+	NSArray<MADReceiptV3Source *> *sources = nil;
+	NSDictionary *facts = [provider factsForDocumentURL:[NSURL fileURLWithPath: docPath]
+									evidenceSourcesOut:&sources
+												 error:&error];
+	if (facts == nil) {
+		provider.lastFacts = @{ @"error": MADHarnessErrorTokens(error) };
+		return 1;
+	}
+	id iterationsValue = spec[@"benchmarkIterations"];
+	if ([iterationsValue isKindOfClass: [NSNumber class]] && [iterationsValue integerValue] > 0) {
+		NSUInteger iterations = (NSUInteger)[iterationsValue integerValue];
+		NSURL *documentURL = [NSURL fileURLWithPath: docPath];
+		NSError *loadError = nil;
+		MADCLIDocument *loaded = [MADCLIDocument documentWithURL: documentURL error: &loadError];
+		if (loaded == nil) {
+			provider.lastFacts = @{ @"error": MADHarnessErrorTokens(loadError) };
+			return 1;
+		}
+		id<MADDocumentDataProtocol> document = loaded.document;
+		NSDate *start = [NSDate date];
+		MADExecutionDefinitionSnapshot *definition = nil;
+		for (NSUInteger i = 0; i < iterations; i++) {
+			definition = [MADExecutionDefinitionSnapshot snapshotForDocument: document error: &loadError];
+			if (definition == nil) break;
+		}
+		double definitionSeconds = -[start timeIntervalSinceNow];
+		start = [NSDate date];
+		MADExecutionSourceContextSnapshot *sourceContext = nil;
+		for (NSUInteger i = 0; i < iterations; i++) {
+			sourceContext = [MADExecutionSourceContextSnapshot snapshotForDocument: document
+																	   documentURL: documentURL
+																			 error: &loadError];
+			if (sourceContext == nil) break;
+		}
+		double sourceSeconds = -[start timeIntervalSinceNow];
+		if (definition == nil || sourceContext == nil) {
+			provider.lastFacts = @{ @"error": MADHarnessErrorTokens(loadError) };
+			return 1;
+		}
+		NSMutableDictionary *benchmarkFacts = [facts mutableCopy];
+		benchmarkFacts[@"benchmarkIterations"] = @(iterations);
+		benchmarkFacts[@"benchmarkDefinitionNanoseconds"] = @((long long)(definitionSeconds * 1e9));
+		benchmarkFacts[@"benchmarkSourceContextNanoseconds"] = @((long long)(sourceSeconds * 1e9));
+		benchmarkFacts[@"benchmarkDefinitionDigest"] = definition.digest ?: @"";
+		benchmarkFacts[@"benchmarkSourceContextDigest"] = sourceContext.digest ?: @"";
+		provider.lastFacts = [benchmarkFacts copy];
+	}
+	return 0;
+}
+
+#pragma mark - Test-only relative source document
+
+/// Writes a copy of an existing classic/MADQL document whose stored SQLite
+/// source is a relative filename instead of an absolute authoring path.  This
+/// provides deterministic test input for the engine's real relative-source
+/// resolver and Save As rebinding; it never modifies the source document.
+static int MADHarnessRelativizeDocument(NSDictionary *spec, NSString *reportPath) {
+	NSDictionary *request = [spec[@"relativize"] isKindOfClass: [NSDictionary class]]
+		? spec[@"relativize"] : @{};
+	NSString *sourcePath = MADHarnessString(request[@"source"]);
+	NSString *destinationPath = MADHarnessString(request[@"destination"]);
+	NSString *filename = MADHarnessString(request[@"filename"]);
+	NSMutableDictionary *report = [NSMutableDictionary dictionary];
+	if (sourcePath.length == 0 || destinationPath.length == 0 || filename.length == 0) {
+		report[@"error"] = @"missing relativize parameters";
+		MADHarnessWriteJSON(reportPath, report);
+		return 2;
+	}
+	NSURL *sourceURL = [NSURL fileURLWithPath: sourcePath];
+	NSURL *destinationURL = [NSURL fileURLWithPath: destinationPath];
+	NSError *error = nil;
+	MADCLIDocument *loaded = [MADCLIDocument documentWithURL: sourceURL error: &error];
+	if (loaded == nil || ![loaded.document isKindOfClass: [MADHeadlessDocument class]]) {
+		report[@"error"] = MADHarnessErrorTokens(error);
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	MADHeadlessDocument *document = (MADHeadlessDocument *)loaded.document;
+	RptqStoreContext *context = document.storeContext;
+	NSUInteger credentialCount = 0;
+	for (RptqDatabase *database in [context objectsForEntity: @"RptqDatabase"]) {
+		RptqDatabaseCredentals *credential = database.ownedByUser;
+		if (credential == nil) continue;
+		credential.host = filename;
+		credential.dbname = filename.lastPathComponent;
+		credential.key = [NSString stringWithFormat: @"sqlite3://%@", filename];
+		credentialCount += 1;
+	}
+	if (credentialCount == 0) {
+		report[@"error"] = @"no stored source credential";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	[[NSFileManager defaultManager] removeItemAtURL: destinationURL error: NULL];
+	error = nil;
+	if (![document writeToURL: destinationURL reproducible: YES error: &error]) {
+		report[@"error"] = MADHarnessErrorTokens(error);
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	report[@"ok"] = @YES;
+	report[@"credentialCount"] = @(credentialCount);
+	report[@"filename"] = filename;
+	MADHarnessWriteJSON(reportPath, report);
+	return 0;
+}
+
+#pragma mark - Test-only leaf database rebinding
+
+/// Rebinds one reachable leaf query to another stored database of the same
+/// document while leaving the database inventory, identifiers, schema tables,
+/// fields and query text unchanged.  Writes a new archive; the source document
+/// is never modified.  This exercises the query-to-database association that
+/// the refresh planner resolves through `leaf.inDatabase`.
+static int MADHarnessRebindQueryDatabase(NSDictionary *spec, NSString *reportPath) {
+	NSDictionary *request = [spec[@"rebind"] isKindOfClass: [NSDictionary class]]
+		? spec[@"rebind"] : @{};
+	NSString *sourcePath = MADHarnessString(request[@"source"]);
+	NSString *destinationPath = MADHarnessString(request[@"destination"]);
+	NSString *queryName = MADHarnessString(request[@"query"]);
+	NSString *targetFilename = MADHarnessString(request[@"targetSourceFilename"]);
+	NSMutableDictionary *report = [NSMutableDictionary dictionary];
+	if (sourcePath.length == 0 || destinationPath.length == 0 ||
+		queryName.length == 0 || targetFilename.length == 0) {
+		report[@"error"] = @"missing rebind parameters";
+		MADHarnessWriteJSON(reportPath, report);
+		return 2;
+	}
+	NSURL *sourceURL = [NSURL fileURLWithPath: sourcePath];
+	NSURL *destinationURL = [NSURL fileURLWithPath: destinationPath];
+	NSError *error = nil;
+	MADCLIDocument *loaded = [MADCLIDocument documentWithURL: sourceURL error: &error];
+	if (loaded == nil || ![loaded.document isKindOfClass: [MADHeadlessDocument class]]) {
+		report[@"error"] = MADHarnessErrorTokens(error);
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	MADHeadlessDocument *document = (MADHeadlessDocument *)loaded.document;
+	RptqStoreContext *context = document.storeContext;
+	if (context == nil) {
+		report[@"error"] = @"document has no store context";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	RptqQuery *query = nil;
+	for (RptqQuery *candidate in [context objectsForEntity: @"RptqQuery"]) {
+		if ([candidate.name isEqualToString: queryName]) { query = candidate; break; }
+	}
+	if (query == nil) {
+		report[@"error"] = @"query not found";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	for (RptqQueryTable *table in query.hasQueryTables) {
+		if (table.upstreamQuery != nil) {
+			report[@"error"] = @"query is not a leaf";
+			MADHarnessWriteJSON(reportPath, report);
+			return 1;
+		}
+	}
+	RptqDatabase *target = nil;
+	BOOL ambiguous = NO;
+	for (RptqDatabase *database in [context objectsForEntity: @"RptqDatabase"]) {
+		RptqDatabaseCredentals *credential = database.ownedByUser;
+		NSString *host = credential.host;
+		NSString *dbname = credential.dbname;
+		NSString *key = credential.key;
+		BOOL matches = (host != nil && [host hasSuffix: targetFilename]) ||
+			(dbname != nil && ([dbname isEqualToString: targetFilename] ||
+							   [dbname hasSuffix: targetFilename])) ||
+			(key != nil && [key hasSuffix: targetFilename]);
+		if (!matches) continue;
+		if (target != nil && target != database) { ambiguous = YES; break; }
+		target = database;
+	}
+	if (ambiguous || target == nil) {
+		report[@"error"] = ambiguous ? @"ambiguous target database" : @"target database not found";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	RptqDatabase *previous = query.inDatabase;
+	if (previous == nil || previous == target) {
+		report[@"error"] = @"query already uses target database or has no database";
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	[query setValue: target forKey: @"inDatabase"];
+	[[NSFileManager defaultManager] removeItemAtURL: destinationURL error: NULL];
+	error = nil;
+	if (![document writeToURL: destinationURL reproducible: YES error: &error]) {
+		report[@"error"] = MADHarnessErrorTokens(error);
+		MADHarnessWriteJSON(reportPath, report);
+		return 1;
+	}
+	report[@"ok"] = @YES;
+	report[@"query"] = queryName;
+	report[@"queryIdentifier"] = @(query.identifier);
+	report[@"previousDatabaseIdentifier"] = @(previous.identifier);
+	report[@"targetDatabaseIdentifier"] = @(target.identifier);
+	report[@"sameDriver"] = @(previous.databaseDriverTypeEnum == target.databaseDriverTypeEnum &&
+							  [previous.databaseDriverType isEqualToString: target.databaseDriverType] &&
+							  [previous.ownedByUser.driverID isEqualToString: target.ownedByUser.driverID]);
+	report[@"databaseCount"] = @([[context objectsForEntity: @"RptqDatabase"] count]);
+	report[@"queryCount"] = @([[context objectsForEntity: @"RptqQuery"] count]);
+	MADHarnessWriteJSON(reportPath, report);
+	return 0;
+}
+
 #pragma mark - Entry point
 
 int main(int argc, const char *argv[]) {
@@ -744,6 +1223,9 @@ int main(int argc, const char *argv[]) {
 		NSString *reportPath = nil;
 		BOOL provisionOnly = NO;
 		BOOL projectionMode = NO;
+		BOOL definitionMode = NO;
+		BOOL relativizeMode = NO;
+		BOOL rebindMode = NO;
 		NSMutableArray<NSString *> *cliArguments = [NSMutableArray array];
 		BOOL afterTerminator = NO;
 		for (int i = 1; i < argc; i++) {
@@ -755,6 +1237,9 @@ int main(int argc, const char *argv[]) {
 			if ([arg isEqualToString: @"--"]) { afterTerminator = YES; continue; }
 			if ([arg isEqualToString: @"--provision-only"]) { provisionOnly = YES; continue; }
 			if ([arg isEqualToString: @"--projection"]) { projectionMode = YES; continue; }
+			if ([arg isEqualToString: @"--definition"]) { definitionMode = YES; continue; }
+			if ([arg isEqualToString: @"--relativize-document"]) { relativizeMode = YES; continue; }
+			if ([arg isEqualToString: @"--rebind-query-database"]) { rebindMode = YES; continue; }
 			if ([arg isEqualToString: @"--spec"] && i + 1 < argc) {
 				specPath = [NSString stringWithUTF8String: argv[++i]] ?: nil;
 				continue;
@@ -766,7 +1251,7 @@ int main(int argc, const char *argv[]) {
 			[cliArguments addObject: arg];
 		}
 		if (specPath.length == 0) {
-			fprintf(stderr, "Usage: mad-verified-delivery-harness --spec FILE [--report FILE] [--provision-only | --projection | -- CLI-ARGS...]\n");
+			fprintf(stderr, "Usage: mad-verified-delivery-harness --spec FILE [--report FILE] [--provision-only | --projection | --definition | -- CLI-ARGS...]\n");
 			return 2;
 		}
 		NSData *specData = [NSData dataWithContentsOfFile: specPath];
@@ -777,6 +1262,12 @@ int main(int argc, const char *argv[]) {
 			return 2;
 		}
 		NSMutableDictionary *spec = [specObject mutableCopy];
+		if (relativizeMode) {
+			return MADHarnessRelativizeDocument([spec copy], reportPath);
+		}
+		if (rebindMode) {
+			return MADHarnessRebindQueryDatabase([spec copy], reportPath);
+		}
 		NSMutableDictionary *provisionReport = [NSMutableDictionary dictionary];
 		BOOL provisioned = MADHarnessProvisionFromSpec(spec, provisionReport);
 		spec[@"__provisionReport"] = [provisionReport copy];
@@ -784,6 +1275,13 @@ int main(int argc, const char *argv[]) {
 		MADHarnessProvider *provider = [[MADHarnessProvider alloc] init];
 		provider.spec = [spec copy];
 		provider.reportPath = reportPath;
+		if (definitionMode) {
+			provider.mode = @"definition";
+			int status = MADHarnessRunDefinition(provider, [spec copy]);
+			provider.exitStatus = status;
+			[provider writeReport];
+			return status;
+		}
 		if (provisionOnly) {
 			provider.mode = @"provision";
 			provider.exitStatus = provisioned ? 0 : 1;

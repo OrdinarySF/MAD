@@ -188,12 +188,18 @@ typedef NS_ENUM(NSInteger, MADDocumentPublicationLoadState) {
 /// generation receipt.
 - (nullable NSDate *)publishedAtForResult:(nullable MADDataResult *)result;
 
-/// Rewrites the generation receipt's definition fingerprint after an explicit
-/// same-path save of an unchanged refreshed definition, preserving the original
-/// publication time and verifying the prior fingerprint first.
+/// Rewrites a supported legacy (version 1 or 2) generation receipt's definition
+/// fingerprint after an explicit same-path save whose execution definition is
+/// proven unchanged, preserving the original publication time.  The exact
+/// selected generation and previous document binding must match, the caller's
+/// captured execution-definition digest must equal the current engine
+/// projection, and the complete candidate legacy receipt (version/shape, files,
+/// parameters and new fingerprint) is validated before any file replacement;
+/// v3, unknown and malformed receipts are refused without ever being written.
 - (BOOL)restampReceiptAfterSaveFromDigest:(NSString *)previousDigest
 							   toDigest:(NSString *)committedDigest
-								  error:(NSError * _Nullable * _Nullable)error;
+	expectedExecutionDefinitionDigest:(nullable NSString *)expectedExecutionDefinitionDigest
+								 error:(NSError * _Nullable * _Nullable)error;
 
 /// Read-only parameter binding used to verify parameterized receipts.
 - (nullable NSDictionary<NSString *, id> *)effectiveParameterValues;

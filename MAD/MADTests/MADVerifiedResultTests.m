@@ -58,6 +58,7 @@ static NSString *MADVRXCTFormatMessage(const char *format, ...) {
 	} while (0)
 
 #include "MADVerifiedResultTestBody.h"
+#include "MADExecutionDefinitionTestBody.h"
 
 @interface MADVerifiedResultTests : XCTestCase
 @end
@@ -67,5 +68,9 @@ static NSString *MADVRXCTFormatMessage(const char *format, ...) {
 #define MAD_VR_XCT_METHOD(name) - (void)name { name(); }
 MAD_VR_FOR_EACH_TEST(MAD_VR_XCT_METHOD)
 #undef MAD_VR_XCT_METHOD
+
+#define MAD_ED_XCT_METHOD(name) - (void)name { name(); }
+MAD_ED_FOR_EACH_TEST(MAD_ED_XCT_METHOD)
+#undef MAD_ED_XCT_METHOD
 
 @end

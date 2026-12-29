@@ -672,18 +672,27 @@ class Fixture:
 
     def build_publication(self, variant="healthy", destination=None, evidence_overrides=None,
                           options_overrides=None, binding=None, document_sha_override=None,
-                          interlocks=None, projection=None, zero=None):
+                          interlocks=None, projection=None, zero=None,
+                          definition_digest=None, sources=None, context_key=None,
+                          context_binding=None, published_at=None, executed_at=None,
+                          required_node_identifiers=None, derive_evidence=False,
+                          trusted_context=None, evidence_extra=None,
+                          omit_node_qids=None, extra_receipt_fields=None):
         self.publication_counter += 1
         staging = (destination or self.case / f"publication-{variant}-{self.publication_counter}").resolve()
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
         self.current_pub_id = str(uuid.uuid4())
-        self.current_def_digest = DEFINITION_DIGEST
+        self.current_def_digest = definition_digest or DEFINITION_DIGEST
+        context_key = context_key or CONTEXT_KEY
+        context_binding = context_binding or CONTEXT_BINDING
         doc_sha = hashlib.sha256(self.doc.read_bytes()).hexdigest()
         now = int(time.time())
-        published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60))
-        executed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 360))
+        if published_at is None:
+            published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 60))
+        if executed_at is None:
+            executed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 360))
         zero_flag = (variant == "zero") if zero is None else zero
         entries = {}
         tag_counter = 6100 + self.publication_counter * 20
@@ -718,11 +727,21 @@ class Fixture:
             node = dict(entry)
             node["queryIdentifier"] = qid
             node_entries[qid] = node
+        if omit_node_qids:
+            omit_set = {str(qid) for qid in omit_node_qids}
+            node_entries = {qid: entry for qid, entry in node_entries.items() if qid not in omit_set}
         capabilities = [
             "content-integrity-sha-256", "execution-context-binding-v1",
             "execution-definition-digest-v1", "publication-associations-v1",
             "receipt-metadata-sha-256", "row-storage-mad-sqlite-result-v1",
         ]
+        receipt_sources = sources if sources is not None else [{
+            "driver": "sqlite3",
+            "identity": {
+                "scheme": "MAD-SOURCE-IDENTITY-V1", "algorithm": "hmac-sha256",
+                "keyId": context_key, "digest": SOURCE_DIGEST,
+            },
+        }]
         receipt = {
             "version": 3,
             "publication": {"state": "committed"},
@@ -734,18 +753,12 @@ class Fixture:
             "executionDefinition": {"scheme": "MAD-EXECUTION-DEFINITION-V1", "digest": self.current_def_digest},
             "executionContext": {
                 "scheme": "MAD-EXECUTION-CONTEXT-V1", "scope": "user-local",
-                "keyId": CONTEXT_KEY, "binding": CONTEXT_BINDING,
+                "keyId": context_key, "binding": context_binding,
             },
             "rowStorage": {"format": "mad-sqlite-result", "version": 1},
             "requiredCapabilities": capabilities,
             "integrityAlgorithm": "sha-256",
-            "sources": [{
-                "driver": "sqlite3",
-                "identity": {
-                    "scheme": "MAD-SOURCE-IDENTITY-V1", "algorithm": "hmac-sha256",
-                    "keyId": CONTEXT_KEY, "digest": SOURCE_DIGEST,
-                },
-            }],
+            "sources": receipt_sources,
             "generation": root_entry["generation"],
             "rowFile": root_entry["rowFile"],
             "columnMapFile": root_entry["columnMapFile"],
@@ -754,6 +767,8 @@ class Fixture:
             "integrity": root_entry["integrity"],
             "nodes": node_entries,
         }
+        if extra_receipt_fields:
+            receipt.update(extra_receipt_fields)
         if self.parameterized:
             receipt["parameter"] = {
                 "declarationDigest": self.genuine_parameter_digest,
@@ -811,22 +826,36 @@ class Fixture:
         self.current_receipt = receipt
         self.current_published_at = published_at
 
-        evidence = {
-            "executionDefinitionDigest": self.current_def_digest,
-            "executionContextKeyId": CONTEXT_KEY,
-            "executionContextBinding": CONTEXT_BINDING,
-            "sources": [{
-                "driver": "sqlite3", "identityScheme": "MAD-SOURCE-IDENTITY-V1",
-                "identityAlgorithm": "hmac-sha256", "identityKeyId": CONTEXT_KEY,
-                "identityDigest": SOURCE_DIGEST,
-            }],
-            "requiredNodeIdentifiers": sorted(node_entries.keys(), key=lambda x: int(x)),
-            "parameterDeclared": bool(self.parameterized),
-            "parameterDeclarationDigest": self.genuine_parameter_digest if self.parameterized else None,
-            "parameterValueFingerprint": (dict(self.genuine_parameter_fingerprint)
-                                          if self.parameterized else None),
-            "currentDocumentRevision": doc_sha,
-        }
+        evidence_sources = [{
+            "driver": source["driver"],
+            "identityScheme": source["identity"]["scheme"],
+            "identityAlgorithm": source["identity"]["algorithm"],
+            "identityKeyId": source["identity"]["keyId"],
+            "identityDigest": source["identity"]["digest"],
+        } for source in receipt_sources]
+        if derive_evidence:
+            evidence = {"deriveFromDocument": True}
+        else:
+            evidence = {
+                "executionDefinitionDigest": self.current_def_digest,
+                "executionContextKeyId": context_key,
+                "executionContextBinding": context_binding,
+                "sources": evidence_sources,
+                "requiredNodeIdentifiers": (sorted(required_node_identifiers, key=lambda x: int(x))
+                                            if required_node_identifiers is not None
+                                            else sorted(node_entries.keys(), key=lambda x: int(x))),
+                "parameterDeclared": bool(self.parameterized),
+                "parameterDeclarationDigest": self.genuine_parameter_digest if self.parameterized else None,
+                "parameterValueFingerprint": (dict(self.genuine_parameter_fingerprint)
+                                              if self.parameterized else None),
+                "currentDocumentRevision": doc_sha,
+            }
+        if evidence_extra:
+            for key, value in evidence_extra.items():
+                if value is None:
+                    evidence.pop(key, None)
+                else:
+                    evidence[key] = value
         if evidence_overrides:
             for key, value in evidence_overrides.items():
                 if value is None:
@@ -855,6 +884,8 @@ class Fixture:
                 "normalizedParameterValues": None,
             }),
         }
+        if trusted_context is not None:
+            spec["trustedContext"] = trusted_context
         if interlocks:
             spec["interlocks"] = interlocks
         if projection is not None:
@@ -868,9 +899,11 @@ class Fixture:
             "entries": entries,
             "node_entries": node_entries,
             "published_at": published_at,
+            "executed_at": executed_at,
             "publication_id": self.current_pub_id,
             "doc_sha": doc_sha,
             "files": files,
+            "evidence": evidence,
         }
 
     def _node_qid_for_role(self, role):

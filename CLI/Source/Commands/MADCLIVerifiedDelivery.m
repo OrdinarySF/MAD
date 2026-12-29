@@ -308,6 +308,7 @@ NSDictionary<NSString *, NSString *> *MADCLIVerificationObjectForView(MADCLIVeri
 @property (nonatomic, readwrite, copy) NSString *documentFingerprint;
 @property (nonatomic, readwrite, copy) NSString *publicationId;
 @property (nonatomic, readwrite, copy) NSString *publishedAt;
+@property (nonatomic, readwrite, copy) NSString *executedAt;
 @property (nonatomic, readwrite, strong) MADVerifiedResult *handle;
 @property (nonatomic, readwrite) BOOL isClosed;
 @property (nonatomic, copy, nullable) NSString *storedParameterDeclarationDigest;
@@ -421,6 +422,7 @@ static BOOL MADCLIVerifiedValidateParameterBinding(NSArray<MADQLParameterDeclara
 		_storedNormalizedParameterValues = [normalizedParameterValues copy];
 		_publicationId = [handle.publicationId copy];
 		_publishedAt = [handle.publishedAt copy] ?: @"";
+		_executedAt = [handle.executedAt copy] ?: @"";
 	}
 	return self;
 }

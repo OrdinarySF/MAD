@@ -2622,6 +2622,57 @@ MADPublicationReceiptState MADPublicationReadReceiptWithParameters(
 	return MADPublicationReceiptStateValid;
 }
 
+BOOL MADPublicationParseLegacyReceiptDataForRestamp(
+		NSData *data,
+		NSDictionary<NSString *, id> **manifestOut,
+		NSError **error) {
+	if (manifestOut != NULL) *manifestOut = nil;
+	if (![data isKindOfClass:[NSData class]] || data.length == 0) {
+		if (error) *error = MADReceiptError(@"The generation receipt is missing or empty.");
+		return NO;
+	}
+	if (!MADReceiptJSONDataNumberTokensAreIntegral(data)) {
+		if (error) *error = MADReceiptUnsupportedError(@"The generation receipt contains a non-integer JSON number; refresh it under this build.");
+		return NO;
+	}
+	id object = nil;
+	@try {
+		object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+	} @catch (__unused NSException *exception) {
+		object = nil;
+	}
+	if (![object isKindOfClass:[NSDictionary class]]) {
+		if (error) *error = MADReceiptError(@"The generation receipt is malformed or truncated; refresh the document.");
+		return NO;
+	}
+	if (manifestOut != NULL) *manifestOut = object;
+	return YES;
+}
+
+BOOL MADPublicationValidateLegacyRestampCandidate(
+		id<MADDocumentDataProtocol> document,
+		NSDictionary<NSString *, id> *manifest,
+		NSDictionary<NSString *, id> *parameterValues,
+		NSString *candidateDefinitionSha256,
+		NSError **error) {
+	if (document == nil || ![manifest isKindOfClass:[NSDictionary class]]) {
+		if (error) *error = MADReceiptError(@"The generation receipt has no readable manifest.");
+		return NO;
+	}
+	long long version = 0;
+	id versionValue = manifest[@"version"];
+	if (!MADReceiptJSONInteger(versionValue, &version) || (version != 1 && version != 2)) {
+		if (error) *error = MADReceiptUnsupportedError(@"The generation receipt uses an unsupported version; refresh it under this build.");
+		return NO;
+	}
+	if (!MADReceiptIsLowerHex64(candidateDefinitionSha256)) {
+		if (error) *error = MADReceiptError(@"The saved definition fingerprint is unavailable.");
+		return NO;
+	}
+	return MADReceiptValidateDocument(document, manifest, parameterValues ?: @{}, YES,
+									 candidateDefinitionSha256, error);
+}
+
 MADPublicationReceiptState MADPublicationReadReceipt(id<MADDocumentDataProtocol> document,
 													 NSDictionary<NSString *, id> **manifestOut,
 													 NSError **error) {

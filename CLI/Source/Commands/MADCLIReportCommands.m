@@ -526,11 +526,17 @@ static BOOL MADCLICheckPublicationAge(MADCLIContext *context, NSDate *published,
 	return YES;
 }
 
-static BOOL MADCLICheckVerifiedResultAge(MADCLIContext *context, NSString *publishedAt, NSError **error) {
+static BOOL MADCLICheckVerifiedResultAge(MADCLIContext *context, NSString *executedAt, NSError **error) {
 	if (![context.options hasOptionNamed: @"max-age-seconds"]) return YES;
-	NSDate *published = publishedAt.length > 0
-		? MADPublicationManifestPublishedAt(@{ @"publishedAt": publishedAt }) : nil;
-	return MADCLICheckPublicationAge(context, published, error);
+	NSDate *executed = executedAt.length > 0
+		? MADPublicationManifestPublishedAt(@{ @"publishedAt": executedAt }) : nil;
+	if (executed == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+										   @"The result has no verified execution time; refresh it.",
+										   @"result", nil, nil);
+		return NO;
+	}
+	return MADCLICheckPublicationAge(context, executed, error);
 }
 
 /// Acquires an optional trusted verified delivery for `url`.  Returns YES with
@@ -3722,7 +3728,7 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 								forQueryIdentifier: queryIdentifier error: &deliveryError]) {
 			return MADCLIVerifiedFailureOutcome(delivery, nil, deliveryError, @"read");
 		}
-		if (!MADCLICheckVerifiedResultAge(context, delivery.publishedAt, &deliveryError)) {
+		if (!MADCLICheckVerifiedResultAge(context, delivery.executedAt, &deliveryError)) {
 			[delivery closeWithError: NULL];
 			return MADCLIOutcomeForFailure(deliveryError, @"E_STALE", @"read");
 		}
@@ -4035,7 +4041,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 				@"export", nil, nil);
 			return MADCLIOutcomeForFailure(unsupported, @"E_UNSUPPORTED", @"export");
 		}
-		if (!MADCLICheckVerifiedResultAge(context, verifiedDelivery.publishedAt, &verifiedError)) {
+		if (!MADCLICheckVerifiedResultAge(context, verifiedDelivery.executedAt, &verifiedError)) {
 			[verifiedDelivery closeWithError: NULL];
 			return MADCLIOutcomeForFailure(verifiedError, @"E_STALE", @"result");
 		}

@@ -24,6 +24,7 @@
 #import "MADPublication.h"
 #import "MADPublicationReceipt.h"
 #import "MADDocumentExecution.h"
+#import "MADExecutionDefinition.h"
 #import "MADocumentResult.h"
 #import "RptqStoreContext.h"
 #import "MADNotificationFileUpdate.h"
@@ -151,6 +152,7 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 @property (nonatomic, copy, nullable) NSString *sourceDigestAtOpen;
 @property (nonatomic, assign) NSUInteger resultQueryChangeRevision;
 @property (nonatomic, assign) BOOL resultVerified;
+@property (nonatomic, copy, nullable) NSString *resultExecutionDefinitionDigest;
 @property (nonatomic, copy, nullable) NSString *resultExpectedDiskDigest;
 @property (nonatomic, copy, nullable) NSString *resultRowSemanticsSnapshot;
 @property (nonatomic, copy, nullable) NSString *refreshExpectedRowSemanticsSnapshot;
@@ -194,11 +196,23 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 
 @end
 
+static NSString * _Nullable MADocumentExecutionDefinitionDigest(MADocument *document) {
+	if (document == nil) return nil;
+	RptqStoreContext *context = document.storeContext;
+	if (context == nil || [context objectsForEntity:NSStringFromClass([RptqDocument class])].count == 0) {
+		return nil;
+	}
+	MADExecutionDefinitionSnapshot *snapshot = [MADExecutionDefinitionSnapshot snapshotForDocument:document error:NULL];
+	return snapshot.digest;
+}
+
 static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 	if (document == nil) return @"";
 	NSString *fingerprint = MADPublicationRowSemanticsFingerprint(document,
 		[document publicationParameterValues]);
-	return fingerprint ?: @"";
+	NSString *definitionDigest = MADocumentExecutionDefinitionDigest(document);
+	if (fingerprint.length == 0 || definitionDigest.length != 64) return @"";
+	return [NSString stringWithFormat:@"MAD-ROW-SEMANTICS-SNAPSHOT-V3\n%@\n%@", fingerprint, definitionDigest];
 }
 
 @implementation MADocument
@@ -292,10 +306,12 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 - (void)captureLoadedResultIdentity {
 	RptqStoreContext *context = self.documentStore.context;
 	self.resultQueryChangeRevision = context != nil ? context.queryChangeRevision : 0;
+	self.resultExecutionDefinitionDigest = MADocumentExecutionDefinitionDigest(self);
 	self.resultRowSemanticsSnapshot = self.currentResult != nil ? MADocumentRowSemanticsSnapshot(self) : nil;
 	self.previewStateCacheValid = NO;
 	self.resultVerified = (self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified &&
-						   self.currentResult != nil);
+						   self.currentResult != nil &&
+						   self.resultExecutionDefinitionDigest.length == 64);
 	self.resultExpectedDiskDigest = [self.fileURL.path length] > 0 && self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified
 		? MADPublicationFileSHA256(self.fileURL) : nil;
 	if (self.execution.publicationLoadState == MADDocumentPublicationLoadStateVerified) {
@@ -678,6 +694,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		?: MADocumentRowSemanticsSnapshot(self);
 	self.previewStateCacheValid = NO;
 	self.resultVerified = NO;
+	self.resultExecutionDefinitionDigest = MADocumentExecutionDefinitionDigest(self);
 	self.resultExpectedDiskDigest = nil;
 	MADDataResult *current = self.currentResult;
 	if (current == nil) return;
@@ -691,6 +708,7 @@ static NSString *MADocumentRowSemanticsSnapshot(MADocument *document) {
 		// checked when used, and the next clean refresh publishes durably.
 		return;
 	}
+	if (self.resultExecutionDefinitionDigest.length != 64) return;
 	NSError *verifyError = nil;
 	if ([self.execution verifyResult:current
 						 queryIdentifier:0
@@ -1229,6 +1247,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 		self.sourceDigestAtOpen = committedDigest;
 		self.resultQueryChangeRevision = self.storeContext.queryChangeRevision;
 		self.resultVerified = NO;
+		self.resultExecutionDefinitionDigest = nil;
 		self.resultExpectedDiskDigest = nil;
 		self.refreshPrepared = NO;
 		@synchronized (self) {
@@ -1253,13 +1272,18 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 			}
 		}
 	}
-	if (self.resultVerified &&
-		queryRevision == self.resultQueryChangeRevision &&
+	NSString *currentDefinitionDigest = MADocumentExecutionDefinitionDigest(self);
+	BOOL queryCompatible = (queryRevision == self.resultQueryChangeRevision);
+	BOOL definitionCompatible = currentDefinitionDigest.length == 64 &&
+		self.resultExecutionDefinitionDigest.length == 64 &&
+		[currentDefinitionDigest isEqualToString:self.resultExecutionDefinitionDigest];
+	if (self.resultVerified && queryCompatible && definitionCompatible &&
 		previousDigest.length > 0 && committedDigest.length > 0 &&
 		![previousDigest isEqualToString:committedDigest]) {
 		NSError *restampError = nil;
 		if ([self.execution restampReceiptAfterSaveFromDigest:previousDigest
 													 toDigest:committedDigest
+						   expectedExecutionDefinitionDigest:self.resultExecutionDefinitionDigest
 														error:&restampError]) {
 			self.resultExpectedDiskDigest = committedDigest;
 		} else {
@@ -1267,7 +1291,7 @@ completionHandler:(void (^ __nullable)(BOOL))completionHandler {
 			self.resultVerified = NO;
 			self.resultExpectedDiskDigest = nil;
 		}
-	} else if (self.resultVerified && queryRevision != self.resultQueryChangeRevision) {
+	} else if (_resultVerified && (!queryCompatible || !definitionCompatible || self.isCurrentResultStaleForQueryChange)) {
 		self.resultVerified = NO;
 		self.resultExpectedDiskDigest = nil;
 	}

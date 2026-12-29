@@ -104,7 +104,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, copy) NSString *documentURLPath;
 @property (nonatomic, readonly, copy) NSString *documentFingerprint;
 @property (nonatomic, readonly, copy) NSString *publicationId;
+/// Publication time from validated receipt metadata (unchanged public meaning).
 @property (nonatomic, readonly, copy) NSString *publishedAt;
+/// Execution time from validated receipt metadata; the result-age clock.
+@property (nonatomic, readonly, copy) NSString *executedAt;
 @property (nonatomic, readonly, strong) MADVerifiedResult *handle;
 @property (nonatomic, readonly) BOOL isClosed;
 
