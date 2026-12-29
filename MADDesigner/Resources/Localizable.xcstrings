@@ -59470,6 +59470,48 @@
           }
         }
       }
+    },
+    "The report definition changed after this result was refreshed. Refresh the report before reusing its result.": {
+      "comment": "Restamp refusal when the execution definition is incompatible with the captured result.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Berichtsdefinition hat sich geändert, seit dieses Ergebnis aktualisiert wurde. Aktualisieren Sie den Bericht, bevor Sie sein Ergebnis wiederverwenden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The report definition changed after this result was refreshed. Refresh the report before reusing its result."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La definición del informe cambió después de actualizarse este resultado. Actualice el informe antes de reutilizar su resultado."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この結果が更新された後にレポート定義が変更されました。結果を再利用する前にレポートを更新してください。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A definição do relatório mudou depois que este resultado foi atualizado. Atualize o relatório antes de reutilizar o resultado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新此结果后报表定义已更改。请先刷新报表再复用其结果。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

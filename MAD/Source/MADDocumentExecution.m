@@ -7,6 +7,7 @@
 #import "MADDocumentExecution.h"
 #import "MADDocumentDataProtocol.h"
 #import "MADDocumentStore.h"
+#import "MADExecutionDefinition.h"
 #import "MADRefreshTelemetry.h"
 #import "MADReportExportSource.h"
 #import "RptqDatabaseSchemaField.h"
@@ -1176,6 +1177,7 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 
 - (BOOL)restampReceiptAfterSaveFromDigest:(NSString *)previousDigest
 								 toDigest:(NSString *)committedDigest
+	expectedExecutionDefinitionDigest:(NSString *)expectedExecutionDefinitionDigest
 									error:(NSError * _Nullable * _Nullable)error {
 	if (previousDigest.length != 64 || committedDigest.length != 64) {
 		if (error) *error = [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
@@ -1201,6 +1203,25 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			message:NSLocalizedString(@"The saved result could not be verified for the saved report.", @"Restamp failure when the owning document has been released.")];
 		return NO;
 	}
+	// Shared engine compatibility decision: the caller's captured execution
+	// definition must match the independently obtained current definition before
+	// any legacy receipt restamp can be considered.  This work runs outside the
+	// publication lock.
+	if (expectedExecutionDefinitionDigest.length != 64) {
+		if (error) *error = [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
+			message:NSLocalizedString(@"The saved result could not be verified for the saved report.", @"Restamp refusal when execution-definition evidence is unavailable.")];
+		return NO;
+	}
+	NSError *definitionError = nil;
+	MADExecutionDefinitionSnapshot *currentDefinition =
+		[MADExecutionDefinitionSnapshot snapshotForDocument:(id<MADDocumentDataProtocol>)host error:&definitionError];
+	if (currentDefinition == nil ||
+		![currentDefinition.digest isEqualToString:expectedExecutionDefinitionDigest]) {
+		if (error) *error = [self executionErrorWithCode:MADDocumentExecutionErrorStaleResult
+			message:NSLocalizedString(@"The report definition changed after this result was refreshed. Refresh the report before reusing its result.",
+				@"Restamp refusal when the execution definition is incompatible with the captured result.")];
+		return NO;
+	}
 	NSDictionary *parameters = [self effectiveParameterValues];
 	__block NSError *restampError = nil;
 	__block NSDictionary *validatedManifest = nil;
@@ -1212,13 +1233,10 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			return NO;
 		}
 		NSData *data = [NSData dataWithContentsOfURL:manifestURL options:0 error:NULL];
-		id object = nil;
-		if (data != nil) {
-			@try { object = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]; }
-			@catch (__unused NSException *exception) { object = nil; }
-		}
-		if (![object isKindOfClass:[NSDictionary class]]) {
-			if (blockError) *blockError = [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
+		NSDictionary *object = nil;
+		NSError *parseError = nil;
+		if (!MADPublicationParseLegacyReceiptDataForRestamp(data, &object, &parseError)) {
+			if (blockError) *blockError = parseError ?: [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
 				message:NSLocalizedString(@"The saved result could not be verified for the saved report.", @"Restamp failure when the receipt cannot be read.")];
 			return NO;
 		}
@@ -1231,6 +1249,16 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 			return NO;
 		}
 		manifest[@"definitionSha256"] = committedDigest;
+		// Require an explicit supported legacy version/shape and full candidate
+		// validity before replacing generation.json: v3, unknown and malformed
+		// receipts are never written, even temporarily.
+		NSError *candidateError = nil;
+		if (!MADPublicationValidateLegacyRestampCandidate((id<MADDocumentDataProtocol>)host, manifest,
+														  parameters, committedDigest, &candidateError)) {
+			if (blockError) *blockError = candidateError ?: [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
+				message:NSLocalizedString(@"The saved result could not be verified for the saved report.", @"Restamp candidate validation failed.")];
+			return NO;
+		}
 		NSData *updated = [NSJSONSerialization dataWithJSONObject:manifest options:0 error:NULL];
 		if (updated == nil) {
 			if (blockError) *blockError = [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified
@@ -1249,6 +1277,8 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 		NSError *validationError = nil;
 		MADPublicationReceiptState state = MADPublicationReadReceiptWithParameters(host, parameters, &validated, &validationError);
 		if (state != MADPublicationReceiptStateValid || validated == nil) {
+			// Only a concurrent change between candidate validation and write can
+			// reach this restore path; restore the previously read legacy bytes.
 			(void)[MADPrivateStorage writePrivateData:data toURL:manifestURL error:NULL];
 			if (blockError) {
 				*blockError = validationError ?: [self executionErrorWithCode:MADDocumentExecutionErrorNotVerified

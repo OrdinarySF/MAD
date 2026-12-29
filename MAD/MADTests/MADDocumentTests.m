@@ -17,10 +17,38 @@
 #import <UIKit/UIGraphics.h>
 #import <UIKit/UIImage.h>
 #import <MAD/MADocument.h>
+#import <MAD/MADocumentResult.h>
+#import <MAD/MADHeadlessDocument.h>
+#import <MAD/MADOperationRefresh.h>
+#import <MAD/MADOperationRefreshInitialize.h>
+#import <MAD/MADOperationRefreshInitalizeMainDataTable.h>
+#import <MAD/MADPublicationReceipt.h>
+#import <MAD/MADExecutionDefinition.h>
+#import <MAD/MADReportExportSource.h>
 #import <MAD/MADQueryFull.h>
 #import <MAD/MADConstants.h>
 #import <MAD/MADDatabaseConnection+Constructor.h>
+#import <MAD/RptqQuery.h>
+#import <MAD/RptqQuery+Extras.h>
+#import <MAD/RptqQueryPredicate+Extras.h>
+#import <MAD/MADPredicateOperator.h>
+#import <MAD/RptqQueryTable.h>
+#import <MAD/RptqQueryTable+Extras.h>
+#import <MAD/RptqQueryField.h>
+#import <MAD/RptqQueryField+Extras.h>
+#import <MAD/RptqDatabase.h>
+#import <MAD/RptqDatabase+Extras.h>
+#import <MAD/RptqDatabaseCredentals.h>
+#import <MAD/RptqDatabaseCredentals.h>
+#import <MAD/RptqDatabaseSchemaTable.h>
+#import <MAD/RptqDatabaseSchemaField.h>
+#import <MAD/RptqDocumentElementLabelDataField.h>
+#import <MADFoundation/MADOperationQueue.h>
+#import <MADFoundation/MADPrivateStorage.h>
 #import <MADAPI/MADDatabaseConnection.h>
+#import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <sqlite3.h>
+#include <sys/stat.h>
 #endif
 #import <MAD/MADStore.h>
 #import <MAD/MADStoreGraph.h>
@@ -1105,5 +1133,573 @@
 	uint8_t bytes[16] = { 0 };
 	XCTAssertTrue(MADFileFormatHeaderIsSupported(bytes, sizeof(bytes), NULL));
 }
+
+#if TARGET_OS_IPHONE
+
+#pragma mark - R1.0D3C document save compatibility controls
+
+static NSString *MADDCNewDirectory(void) {
+	NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"mad-d3c-%@", NSUUID.UUID.UUIDString]];
+	[[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL];
+	return path;
+}
+
+static BOOL MADDCExecSQL(NSURL *url, NSArray<NSString *> *statements) {
+	sqlite3 *database = NULL;
+	int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
+	if (sqlite3_open_v2(url.path.fileSystemRepresentation, &database, flags, NULL) != SQLITE_OK) {
+		if (database != NULL) sqlite3_close(database);
+		return NO;
+	}
+	BOOL ok = YES;
+	for (NSString *statement in statements) {
+		char *message = NULL;
+		if (sqlite3_exec(database, statement.UTF8String, NULL, NULL, &message) != SQLITE_OK) {
+			if (message != NULL) sqlite3_free(message);
+			ok = NO;
+			break;
+		}
+		if (message != NULL) sqlite3_free(message);
+	}
+	sqlite3_close(database);
+	return ok;
+}
+
+static BOOL MADDCRefresh(id<MADDocumentDataProtocol> document, NSError **outError) {
+	MADOperationRefreshInitializeMainDataTable *initializeTable =
+		[[MADOperationRefreshInitializeMainDataTable alloc] initWithDocument:document];
+	MADOperationRefreshInitialize *initialize = [[MADOperationRefreshInitialize alloc] initWithDocument:document];
+	[initialize addDependency:initializeTable];
+	MADOperationRefresh *refresh = [[MADOperationRefresh alloc] initWithDocument:document];
+	[refresh addDependency:initializeTable];
+	[refresh addDependency:initialize];
+	MADOperationQueue *queue = [[MADOperationQueue alloc] init];
+	queue.maxConcurrentOperationCount = 1;
+	[queue addOperation:initializeTable];
+	[queue addOperation:initialize];
+	[queue addOperation:refresh];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:60];
+	while (queue.operationCount > 0 && deadline.timeIntervalSinceNow > 0) {
+		[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+	}
+	NSMutableArray *allErrors = [NSMutableArray array];
+	for (NSOperation *operation in @[initializeTable, initialize, refresh]) {
+		if ([operation respondsToSelector:@selector(errors)]) {
+			NSArray *errors = [(id)operation errors];
+			if (errors.count > 0) [allErrors addObjectsFromArray:errors];
+		}
+	}
+	if (allErrors.count > 0) {
+		if (outError != NULL) *outError = allErrors.firstObject;
+		return NO;
+	}
+	return queue.operationCount == 0;
+}
+
+static RptqQueryField *MADDCQueryFieldNamed(RptqStoreContext *context, NSString *schemaName) {
+	for (RptqQuery *query in [context objectsForEntity:@"RptqQuery"]) {
+		for (RptqQueryTable *table in query.hasQueryTables) {
+			for (RptqQueryField *field in table.hasQueryFields) {
+				if ([field.databaseSchemaField.name isEqualToString:schemaName]) return field;
+			}
+		}
+	}
+	return nil;
+}
+
+static RptqDocumentElementLabelDataField *MADDCLabelForQueryField(RptqStoreContext *context, RptqQueryField *field) {
+	for (RptqDocumentElementLabelDataField *label in [context objectsForEntity:@"RptqDocumentElementLabelDataField"]) {
+		if (label.referencesQueryField.identifier == field.identifier) return label;
+	}
+	return nil;
+}
+
+static MADocument * _Nullable MADDCOpenRefreshedClassicWithSource(NSString *directory,
+																 NSArray<NSString *> *activeFieldNames,
+																 BOOL relativeSource,
+																 NSError **outError) {
+	NSURL *sourceURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"ledger.sqlite3"]];
+	NSArray<NSString *> *statements = @[
+		@"CREATE TABLE ledger(entry_id INTEGER PRIMARY KEY, region TEXT, label TEXT, qty INTEGER, amount TEXT, note TEXT);",
+		@"INSERT INTO ledger VALUES (1,'North','alpha',5,'1250.00','first');",
+		@"INSERT INTO ledger VALUES (2,'South','Caf\u00e9',-2,'-40.25',NULL);",
+		@"INSERT INTO ledger VALUES (3,'East','A''quote',0,'100.00','third');",
+		@"INSERT INTO ledger VALUES (4,'West','delta',10,'500.00','fourth');",
+	];
+	if (!MADDCExecSQL(sourceURL, statements)) {
+		if (outError != NULL) *outError = [NSError errorWithDomain:@"MADCCTest" code:1 userInfo:@{ NSLocalizedDescriptionKey: @"source setup failed" }];
+		return nil;
+	}
+	NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+	MADDatabaseConnectionSqlite3 *connection = [[MADDatabaseConnectionSqlite3 alloc] initWithUrl:sourceURL];
+	NSError *error = nil;
+	MADHeadlessDocument *authored = [MADHeadlessDocument createDocumentAtURL:documentURL
+													   withDatabaseConnection:connection
+																 credentials:nil
+																	   error:&error];
+	if (authored == nil) {
+		if (outError != NULL) *outError = error;
+		return nil;
+	}
+	RptqStoreContext *context = authored.storeContext;
+	RptqDocument *model = [RptqDocument newDocumentReadFromManagedObjectContext:context];
+	RptqDatabase *database = model.hasDatabaseSchemas.anyObject;
+	RptqDatabaseSchemaTable *schemaTable = nil;
+	for (RptqDatabaseSchemaTable *candidate in database.hasTables) {
+		if ([candidate.name isEqualToString:@"ledger"]) { schemaTable = candidate; break; }
+	}
+	if (schemaTable == nil) {
+		if (outError != NULL) *outError = [NSError errorWithDomain:@"MADCCTest" code:2 userInfo:@{ NSLocalizedDescriptionKey: @"schema missing" }];
+		return nil;
+	}
+	RptqQueryTable *queryTable = [RptqQueryTable newQueryTableForSchemaTable:schemaTable
+																	 database:database
+													  forManagedObjectContext:context];
+	NSMutableSet *queryFields = [NSMutableSet set];
+	NSMutableDictionary<NSString *, RptqQueryField *> *byName = [NSMutableDictionary dictionary];
+	for (RptqDatabaseSchemaField *schemaField in schemaTable.hasFields) {
+		RptqQueryField *queryField = [RptqQueryField newQueryField:context];
+		queryField.inQueryTable = queryTable;
+		queryField.databaseSchemaField = schemaField;
+		[queryFields addObject:queryField];
+		byName[schemaField.name] = queryField;
+	}
+	queryTable.hasQueryFields = queryFields;
+	for (NSString *fieldName in activeFieldNames) {
+		RptqQueryField *field = byName[fieldName];
+		if (field == nil) continue;
+		RptqDocumentElementLabelDataField *label =
+			(RptqDocumentElementLabelDataField *)[context insertObjectForEntity:@"RptqDocumentElementLabelDataField" identifier:0];
+		label.type = MADPrintPageElementTypeLabelDynamic;
+		label.referencesQueryField = field;
+		label.text = fieldName;
+	}
+	if (relativeSource) {
+		RptqDatabaseCredentals *credential = database.ownedByUser;
+		if (credential != nil) {
+			credential.host = @"ledger.sqlite3";
+			credential.dbname = @"ledger.sqlite3";
+			credential.key = @"sqlite3://ledger.sqlite3";
+		}
+	}
+	if (![context save:&error] || ![authored writeToURL:documentURL reproducible:NO error:&error]) {
+		if (outError != NULL) *outError = error;
+		return nil;
+	}
+	MADocument *document = [[MADocument alloc] initWithFileURL:documentURL];
+	if (![document readFromURL:documentURL error:&error]) {
+		if (outError != NULL) *outError = error;
+		return nil;
+	}
+	if (!MADDCRefresh(document, &error)) {
+		if (outError != NULL) *outError = error;
+		return nil;
+	}
+	return document;
+}
+
+static MADocument * _Nullable MADDCOpenRefreshedClassic(NSString *directory,
+													NSArray<NSString *> *activeFieldNames,
+													NSError **outError) {
+	return MADDCOpenRefreshedClassicWithSource(directory, activeFieldNames, NO, outError);
+}
+
+static NSString *MADDCGenerationPath(MADocument *document) {
+	NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
+	return cacheDirectory != nil ? [cacheDirectory.path stringByAppendingPathComponent:@"generation.json"] : nil;
+}
+
+static BOOL MADDCWriteDocumentInPlace(MADocument *document, NSURL *documentURL, NSError **error) {
+	return [document writeContents:nil
+					 andAttributes:nil
+					   safelyToURL:documentURL
+				  forSaveOperation:UIDocumentSaveForOverwriting
+							 error:error];
+}
+
+static NSArray<NSDictionary<NSString *, id> *> * _Nullable MADDCReadExportRows(
+		MADReportExportSource *source, NSError **error) {
+	MADReportRowReader *reader = [source rowReaderFromRow:0 limit:NSNotFound error:error];
+	if (reader == nil) return nil;
+	NSMutableArray<NSDictionary<NSString *, id> *> *rows = [NSMutableArray array];
+	NSDictionary<NSString *, id> *row = nil;
+	while ((row = [reader nextRowWithError:error]) != nil) {
+		[rows addObject:row];
+	}
+	[reader close];
+	return error != NULL && *error != nil ? nil : [rows copy];
+}
+
+- (void)testPresentationOnlyLayoutEditRestampsLegacyReceiptAndKeepsVerifiedRows {
+	NSString *directory = MADDCNewDirectory();
+	NSError *error = nil;
+	MADocument *document = MADDCOpenRefreshedClassic(directory, @[@"entry_id", @"label", @"region"], &error);
+	XCTAssertNotNil(document, @"author/refresh failed: %@", error);
+	NSError *snapshotError = nil;
+	MADExecutionDefinitionSnapshot *snapshot = [MADExecutionDefinitionSnapshot snapshotForDocument:document error:&snapshotError];
+	XCTAssertNotNil(snapshot, @"definition snapshot failed: %@", snapshotError);
+	XCTAssertTrue(document.resultVerified, @"fresh classic refresh must be verified");
+	NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+	NSString *receiptPath = MADDCGenerationPath(document);
+	NSData *receiptBefore = [NSData dataWithContentsOfFile:receiptPath];
+	NSDictionary *receiptBeforeObject = [NSJSONSerialization JSONObjectWithData:receiptBefore options:0 error:NULL];
+	NSData *documentBefore = [NSData dataWithContentsOfURL:documentURL];
+
+	RptqStoreContext *context = document.storeContext;
+	RptqQueryField *entryField = MADDCQueryFieldNamed(context, @"entry_id");
+	RptqDocumentElementLabelDataField *label = MADDCLabelForQueryField(context, entryField);
+	XCTAssertNotNil(label);
+	label.text = @"Edited presentation title";
+	label.fontsize = 15.0;
+	XCTAssertTrue([context save:&error], @"store save failed: %@", error);
+
+	error = nil;
+	XCTAssertTrue(MADDCWriteDocumentInPlace(document, documentURL, &error), @"save failed: %@", error);
+	NSData *documentAfter = [NSData dataWithContentsOfURL:documentURL];
+	XCTAssertFalse([documentAfter isEqualToData:documentBefore], @"presentation edit must change saved bytes");
+	XCTAssertTrue(document.resultVerified, @"presentation-only edit keeps the verified result");
+	NSData *receiptAfter = [NSData dataWithContentsOfFile:receiptPath];
+	NSDictionary *receiptAfterObject = [NSJSONSerialization JSONObjectWithData:receiptAfter options:0 error:NULL];
+	XCTAssertNotNil(receiptAfterObject);
+	XCTAssertNotEqualObjects(receiptAfterObject[@"definitionSha256"], receiptBeforeObject[@"definitionSha256"],
+							 @"legacy presentation-only restamp records the new saved definition bytes");
+	XCTAssertEqualObjects(receiptAfterObject[@"publishedAt"], receiptBeforeObject[@"publishedAt"],
+						  @"a restamp keeps the original publication time");
+	XCTAssertEqualObjects(receiptAfterObject[@"generation"], receiptBeforeObject[@"generation"],
+						  @"a presentation-only restamp keeps the generation");
+	NSURL *cacheDirectory = [NSURL fileURLWithPath:[receiptPath stringByDeletingLastPathComponent]];
+	NSData *rowBytesBefore = [NSData dataWithContentsOfURL:[cacheDirectory URLByAppendingPathComponent:receiptBeforeObject[@"rowFile"]]];
+	NSData *mapBytesBefore = [NSData dataWithContentsOfURL:[cacheDirectory URLByAppendingPathComponent:receiptBeforeObject[@"columnMapFile"]]];
+	XCTAssertNotNil(rowBytesBefore);
+	XCTAssertNotNil(mapBytesBefore);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:[cacheDirectory URLByAppendingPathComponent:receiptAfterObject[@"rowFile"]]],
+						  rowBytesBefore, @"presentation save leaves row bytes unchanged");
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:[cacheDirectory URLByAppendingPathComponent:receiptAfterObject[@"columnMapFile"]]],
+						  mapBytesBefore, @"presentation save leaves map bytes unchanged");
+	[document closeWithCompletionHandler:nil];
+	document = nil;
+
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:documentURL];
+	XCTAssertTrue([reopened readFromURL:documentURL error:&error], @"reopen failed: %@", error);
+	XCTAssertTrue(reopened.resultVerified, @"reopened presentation-only save keeps verified rows");
+	RptqQueryField *reopenedEntryField = MADDCQueryFieldNamed(reopened.storeContext, @"entry_id");
+	RptqDocumentElementLabelDataField *reopenedLabel = MADDCLabelForQueryField(reopened.storeContext, reopenedEntryField);
+	XCTAssertNotNil(reopenedLabel);
+	XCTAssertEqualObjects(reopenedLabel.text, @"Edited presentation title", @"edited presentation text persisted");
+	XCTAssertEqual(reopenedLabel.fontsize, 15.0, @"edited presentation font size persisted");
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument:reopened error:&error];
+	XCTAssertNotNil(source, @"export source: %@", error);
+	XCTAssertEqual(source.numberOfRows, (NSUInteger)4);
+	NSMutableArray<NSString *> *names = [NSMutableArray array];
+	for (NSString *key in source.columnKeys) [names addObject:[source columnName:key]];
+	XCTAssertEqualObjects([names sortedArrayUsingSelector:@selector(compare:)],
+						  (@[@"entry_id", @"label", @"region"]));
+	NSString *sourcePath = [directory stringByAppendingPathComponent:@"ledger.sqlite3"];
+	NSString *offlinePath = [directory stringByAppendingPathComponent:@"ledger.offline"];
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtPath:sourcePath toPath:offlinePath error:&error]);
+	NSArray<NSDictionary<NSString *, id> *> *rows = MADDCReadExportRows(source, &error);
+	XCTAssertNotNil(rows, @"offline rows read: %@", error);
+	XCTAssertEqual(rows.count, (NSUInteger)4, @"presentation-only rows remain usable offline");
+	if (rows.count == 4) {
+		NSString *entryKey = nil, *labelKey = nil;
+		for (NSString *key in source.columnKeys) {
+			if ([[source columnName:key] isEqualToString:@"entry_id"]) entryKey = key;
+			if ([[source columnName:key] isEqualToString:@"label"]) labelKey = key;
+		}
+		XCTAssertEqualObjects(rows[0][entryKey], @1);
+		XCTAssertEqualObjects(rows[0][labelKey], @"alpha");
+		XCTAssertEqualObjects(rows[3][entryKey], @4);
+		XCTAssertEqualObjects(rows[3][labelKey], @"delta");
+	}
+	[reopened closeWithCompletionHandler:nil];
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtPath:offlinePath toPath:sourcePath error:&error]);
+}
+
+- (void)testLayoutFieldBindingEditDoesNotRestampStaleResult {
+	NSString *directory = MADDCNewDirectory();
+	NSError *error = nil;
+	MADocument *document = MADDCOpenRefreshedClassic(directory, @[@"entry_id", @"label", @"region"], &error);
+	XCTAssertNotNil(document, @"author/refresh failed: %@", error);
+	NSError *snapshotError = nil;
+	MADExecutionDefinitionSnapshot *snapshot = [MADExecutionDefinitionSnapshot snapshotForDocument:document error:&snapshotError];
+	XCTAssertNotNil(snapshot, @"definition snapshot failed: %@", snapshotError);
+	XCTAssertTrue(document.resultVerified, @"fresh classic refresh must be verified");
+	NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+	NSString *receiptPath = MADDCGenerationPath(document);
+	NSData *receiptBefore = [NSData dataWithContentsOfFile:receiptPath];
+	NSDictionary *receiptBeforeObject = [NSJSONSerialization JSONObjectWithData:receiptBefore options:0 error:NULL];
+	NSData *documentBefore = [NSData dataWithContentsOfURL:documentURL];
+	MADDataResult *resultBefore = document.currentResult;
+	NSSet *columnsBefore = [NSSet setWithArray:resultBefore.columnKeys];
+	XCTAssertEqual(resultBefore.numberOfRows, (NSUInteger)4);
+
+	// A supported Designer field-binding edit: point the label that selected
+	// `region` at `entry_id` instead.  The classic active-field compiler drops
+	// `region` from the materialized SELECT.
+	RptqStoreContext *context = document.storeContext;
+	RptqQueryField *regionField = MADDCQueryFieldNamed(context, @"region");
+	RptqQueryField *entryField = MADDCQueryFieldNamed(context, @"entry_id");
+	RptqDocumentElementLabelDataField *regionLabel = MADDCLabelForQueryField(context, regionField);
+	XCTAssertNotNil(regionLabel);
+	regionLabel.referencesQueryField = entryField;
+	XCTAssertTrue([context save:&error], @"store save failed: %@", error);
+
+	error = nil;
+	XCTAssertTrue(MADDCWriteDocumentInPlace(document, documentURL, &error), @"save failed: %@", error);
+	NSData *documentAfter = [NSData dataWithContentsOfURL:documentURL];
+	XCTAssertFalse([documentAfter isEqualToData:documentBefore], @"persisted edit changes saved bytes");
+	NSData *receiptAfter = [NSData dataWithContentsOfFile:receiptPath];
+	XCTAssertEqualObjects(receiptAfter, receiptBefore,
+						  @"an execution-affecting edit must not rewrite the committed receipt");
+	XCTAssertFalse(document.resultVerified,
+				   @"old rows must not acquire current verified status for the edited definition");
+	[document closeWithCompletionHandler:nil];
+	document = nil;
+
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:documentURL];
+	XCTAssertTrue([reopened readFromURL:documentURL error:&error], @"reopen failed: %@", error);
+	XCTAssertFalse(reopened.resultVerified,
+				   @"reopened old rows must not verify against the edited definition");
+	NSError *verifyError = nil;
+	XCTAssertFalse([reopened verifyCurrentResultForExportWithError:&verifyError],
+				   @"export must refuse the stale result after the edit");
+	XCTAssertNotNil(verifyError);
+
+	error = nil;
+	XCTAssertTrue(MADDCRefresh(reopened, &error), @"explicit refresh after the edit failed: %@", error);
+	XCTAssertTrue(reopened.resultVerified);
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument:reopened error:&error];
+	XCTAssertNotNil(source, @"export source: %@", error);
+	XCTAssertEqual(source.numberOfRows, (NSUInteger)4);
+	NSMutableArray<NSString *> *names = [NSMutableArray array];
+	for (NSString *key in source.columnKeys) [names addObject:[source columnName:key]];
+	XCTAssertEqualObjects([names sortedArrayUsingSelector:@selector(compare:)],
+						  (@[@"entry_id", @"label"]),
+						  @"the refreshed result follows the edited active-field projection");
+	XCTAssertNotEqualObjects([NSSet setWithArray:source.columnKeys], columnsBefore,
+							 @"the old three-column result is not substituted");
+	[reopened closeWithCompletionHandler:nil];
+}
+
+- (void)testRestampNeverRewritesV3UnknownOrMalformedReceipt {
+	NSArray<NSNumber *> *variants = @[@3, @99, @(-1)];
+	for (NSNumber *variant in variants) {
+		NSString *directory = MADDCNewDirectory();
+		NSError *error = nil;
+		MADocument *document = MADDCOpenRefreshedClassic(directory, @[@"entry_id", @"label"], &error);
+		XCTAssertNotNil(document, @"author/refresh failed: %@", error);
+		NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+		NSString *receiptPath = MADDCGenerationPath(document);
+		NSData *genuine = [NSData dataWithContentsOfFile:receiptPath];
+		NSMutableDictionary *manifest = [[NSJSONSerialization JSONObjectWithData:genuine options:NSJSONReadingMutableContainers error:NULL] mutableCopy];
+		XCTAssertNotNil(manifest);
+		if (variant.integerValue < 0) {
+			[manifest removeObjectForKey:@"columns"];
+			[manifest removeObjectForKey:@"sources"];
+		} else {
+			manifest[@"version"] = variant;
+		}
+		NSData *replacement = [NSJSONSerialization dataWithJSONObject:manifest options:0 error:NULL];
+		NSError *privacyError = nil;
+		XCTAssertTrue([MADPrivateStorage writePrivateData:replacement
+													toURL:[NSURL fileURLWithPath:receiptPath]
+													error:&privacyError],
+					  @"private receipt replacement: %@", privacyError);
+		struct stat beforeStat;
+		XCTAssertEqual(stat(receiptPath.fileSystemRepresentation, &beforeStat), 0);
+		NSData *beforeBytes = [NSData dataWithContentsOfFile:receiptPath];
+
+		RptqStoreContext *context = document.storeContext;
+		RptqQueryField *entryField = MADDCQueryFieldNamed(context, @"entry_id");
+		RptqDocumentElementLabelDataField *label = MADDCLabelForQueryField(context, entryField);
+		label.text = [NSString stringWithFormat:@"Edited %@", variant];
+		XCTAssertTrue([context save:&error]);
+		XCTAssertTrue(MADDCWriteDocumentInPlace(document, documentURL, &error), @"save failed: %@", error);
+		XCTAssertFalse(document.resultVerified, @"unsupported receipt cannot keep a verified result");
+
+		struct stat afterStat;
+		XCTAssertEqual(stat(receiptPath.fileSystemRepresentation, &afterStat), 0);
+		XCTAssertEqualObjects([NSData dataWithContentsOfFile:receiptPath], beforeBytes,
+							  @"variant %@ receipt bytes unchanged", variant);
+		XCTAssertEqual(afterStat.st_ino, beforeStat.st_ino,
+					   @"variant %@ receipt file was never replaced even temporarily", variant);
+		XCTAssertEqual(afterStat.st_mtimespec.tv_sec, beforeStat.st_mtimespec.tv_sec,
+					   @"variant %@ receipt mtime unchanged", variant);
+		XCTAssertEqual(afterStat.st_mtimespec.tv_nsec, beforeStat.st_mtimespec.tv_nsec,
+					   @"variant %@ receipt mtime nanoseconds unchanged", variant);
+		[document closeWithCompletionHandler:nil];
+	}
+}
+
+- (void)testClassicQueryFilterEditDoesNotRestampStaleResult {
+	NSString *directory = MADDCNewDirectory();
+	NSError *error = nil;
+	MADocument *document = MADDCOpenRefreshedClassic(directory, @[@"entry_id", @"label", @"region"], &error);
+	XCTAssertNotNil(document, @"author/refresh failed: %@", error);
+	XCTAssertTrue(document.resultVerified, @"fresh classic refresh must be verified");
+	NSURL *documentURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+	NSString *receiptPath = MADDCGenerationPath(document);
+	NSData *receiptBefore = [NSData dataWithContentsOfFile:receiptPath];
+	NSData *documentBefore = [NSData dataWithContentsOfURL:documentURL];
+	MADReportExportSource *sourceBefore = [MADReportExportSource sourceWithDocument:document error:&error];
+	XCTAssertNotNil(sourceBefore, @"baseline export source: %@", error);
+	XCTAssertEqual(sourceBefore.numberOfRows, (NSUInteger)4);
+
+	// A supported Designer predicate edit through the same factory the query
+	// builder uses: keep only ledger rows with entry_id >= 3.
+	RptqStoreContext *context = document.storeContext;
+	RptqQuery *query = [context objectsForEntity:@"RptqQuery"].firstObject;
+	RptqQueryField *entryField = MADDCQueryFieldNamed(context, @"entry_id");
+	XCTAssertNotNil(query);
+	XCTAssertNotNil(entryField);
+	error = nil;
+	RptqQueryPredicate *predicate = [RptqQueryPredicate
+		newQueryPredicateFactoryWithLeftFieldID:entryField.identifier
+							   comparsonOperator:MADPredicateOperatorGreaterThanOrEqualTo
+									andRightValue:@"3"
+						forManagedObjectContext:context
+										  error:&error];
+	XCTAssertNotNil(predicate, @"predicate factory failed: %@", error);
+	if (predicate != nil) [query addHasQueryPredicateObject:predicate];
+	XCTAssertTrue([context save:&error], @"store save failed: %@", error);
+
+	error = nil;
+	XCTAssertTrue(MADDCWriteDocumentInPlace(document, documentURL, &error), @"save failed: %@", error);
+	NSData *documentAfter = [NSData dataWithContentsOfURL:documentURL];
+	XCTAssertFalse([documentAfter isEqualToData:documentBefore], @"persisted predicate edit changes saved bytes");
+	NSData *receiptAfter = [NSData dataWithContentsOfFile:receiptPath];
+	XCTAssertEqualObjects(receiptAfter, receiptBefore,
+						  @"query filter edit must not rewrite the committed receipt");
+	XCTAssertFalse(document.resultVerified,
+				   @"old rows must not stay verified after the query filter changed");
+	[document closeWithCompletionHandler:nil];
+	document = nil;
+
+	MADocument *reopened = [[MADocument alloc] initWithFileURL:documentURL];
+	XCTAssertTrue([reopened readFromURL:documentURL error:&error], @"reopen failed: %@", error);
+	XCTAssertFalse(reopened.resultVerified, @"reopened old rows must not acquire current status");
+	NSError *verifyError = nil;
+	XCTAssertFalse([reopened verifyCurrentResultForExportWithError:&verifyError],
+				   @"export must refuse the stale result after the filter edit");
+	XCTAssertNotNil(verifyError);
+	error = nil;
+	XCTAssertTrue(MADDCRefresh(reopened, &error), @"explicit refresh after filter edit failed: %@", error);
+	XCTAssertTrue(reopened.resultVerified);
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument:reopened error:&error];
+	XCTAssertNotNil(source, @"export source after refresh: %@", error);
+	XCTAssertEqual(source.numberOfRows, (NSUInteger)2, @"entry_id >= 3 keeps rows 3 and 4");
+	NSMutableArray<NSString *> *names = [NSMutableArray array];
+	for (NSString *key in source.columnKeys) [names addObject:[source columnName:key]];
+	XCTAssertEqualObjects([names sortedArrayUsingSelector:@selector(compare:)],
+						  (@[@"entry_id", @"label", @"region"]));
+	NSArray<NSDictionary<NSString *, id> *> *rows = MADDCReadExportRows(source, &error);
+	XCTAssertNotNil(rows, @"read refreshed rows: %@", error);
+	XCTAssertEqual(rows.count, (NSUInteger)2);
+	if (rows.count == 2) {
+		NSString *entryKey = nil, *labelKey = nil;
+		for (NSString *key in source.columnKeys) {
+			if ([[source columnName:key] isEqualToString:@"entry_id"]) entryKey = key;
+			if ([[source columnName:key] isEqualToString:@"label"]) labelKey = key;
+		}
+		XCTAssertNotNil(entryKey);
+		XCTAssertNotNil(labelKey);
+		XCTAssertEqualObjects(rows[0][entryKey], @3);
+		XCTAssertEqualObjects(rows[0][labelKey], @"A'quote");
+		XCTAssertEqualObjects(rows[1][entryKey], @4);
+		XCTAssertEqualObjects(rows[1][labelKey], @"delta");
+	}
+	[reopened closeWithCompletionHandler:nil];
+}
+
+- (void)testSaveAsRebindsRelativeSourceAndDoesNotInheritResult {
+	NSString *directory = MADDCNewDirectory();
+	NSError *error = nil;
+	MADocument *document = MADDCOpenRefreshedClassicWithSource(
+		directory, @[@"entry_id", @"label", @"region"], YES, &error);
+	XCTAssertNotNil(document, @"author/refresh failed: %@", error);
+	RptqStoreContext *context = document.storeContext;
+	RptqDatabase *database = [context objectsForEntity:@"RptqDatabase"].firstObject;
+	XCTAssertEqualObjects(database.ownedByUser.host, @"ledger.sqlite3",
+						  @"test document stores the SQLite source by relative filename");
+	XCTAssertTrue(document.resultVerified);
+	NSURL *originalURL = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:@"Doc.mad"]];
+	NSData *originalBytes = [NSData dataWithContentsOfURL:originalURL];
+	MADReportExportSource *sourceA = [MADReportExportSource sourceWithDocument:document error:&error];
+	XCTAssertNotNil(sourceA, @"original export source: %@", error);
+	XCTAssertEqual(sourceA.numberOfRows, (NSUInteger)4);
+
+	NSString *destination = MADDCNewDirectory();
+	NSArray<NSString *> *destStatements = @[
+		@"CREATE TABLE ledger(entry_id INTEGER PRIMARY KEY, region TEXT, label TEXT, qty INTEGER, amount TEXT, note TEXT);",
+		@"INSERT INTO ledger VALUES (10,'Dest','beta-one',1,'10.00','d1');",
+		@"INSERT INTO ledger VALUES (11,'Dest','beta-two',2,'20.50','d2');",
+	];
+	XCTAssertTrue(MADDCExecSQL([NSURL fileURLWithPath:[destination stringByAppendingPathComponent:@"ledger.sqlite3"]],
+							   destStatements));
+	NSURL *destinationURL = [NSURL fileURLWithPath:[destination stringByAppendingPathComponent:@"Saved.mad"]];
+	error = nil;
+	XCTAssertTrue([document writeContents:nil
+							andAttributes:nil
+							  safelyToURL:destinationURL
+						 forSaveOperation:UIDocumentSaveForCreating
+									error:&error],
+				  @"Save As failed: %@", error);
+	XCTAssertTrue([[NSFileManager defaultManager] fileExistsAtPath:destinationURL.path]);
+	XCTAssertEqualObjects([NSData dataWithContentsOfURL:originalURL], originalBytes,
+						  @"Save As must not modify the original document");
+	XCTAssertFalse(document.resultVerified, @"Save As must not inherit current results");
+	XCTAssertNil(document.currentResult, @"Save As rebinds to an empty cache namespace");
+	[document closeWithCompletionHandler:nil];
+	document = nil;
+
+	MADocument *saved = [[MADocument alloc] initWithFileURL:destinationURL];
+	XCTAssertTrue([saved readFromURL:destinationURL error:&error], @"reopen saved document: %@", error);
+	XCTAssertFalse(saved.resultVerified, @"saved destination starts without inherited verified status");
+	NSError *verifyError = nil;
+	XCTAssertFalse([saved verifyCurrentResultForExportWithError:&verifyError],
+				   @"saved destination cannot export inherited rows");
+	XCTAssertNotNil(verifyError);
+	error = nil;
+	XCTAssertTrue(MADDCRefresh(saved, &error), @"explicit refresh of saved document failed: %@", error);
+	XCTAssertTrue(saved.resultVerified);
+	MADReportExportSource *sourceB = [MADReportExportSource sourceWithDocument:saved error:&error];
+	XCTAssertNotNil(sourceB, @"saved destination export source: %@", error);
+	XCTAssertEqual(sourceB.numberOfRows, (NSUInteger)2,
+				   @"explicit refresh resolves the destination dataset, not the original");
+	NSArray<NSDictionary<NSString *, id> *> *rowsB = MADDCReadExportRows(sourceB, &error);
+	XCTAssertNotNil(rowsB, @"read destination rows: %@", error);
+	XCTAssertEqual(rowsB.count, (NSUInteger)2);
+	if (rowsB.count == 2) {
+		NSString *entryKey = nil, *labelKey = nil;
+		for (NSString *key in sourceB.columnKeys) {
+			if ([[sourceB columnName:key] isEqualToString:@"entry_id"]) entryKey = key;
+			if ([[sourceB columnName:key] isEqualToString:@"label"]) labelKey = key;
+		}
+		XCTAssertNotNil(entryKey);
+		XCTAssertNotNil(labelKey);
+		XCTAssertEqualObjects(rowsB[0][entryKey], @10);
+		XCTAssertEqualObjects(rowsB[0][labelKey], @"beta-one");
+		XCTAssertEqualObjects(rowsB[1][entryKey], @11);
+		XCTAssertEqualObjects(rowsB[1][labelKey], @"beta-two");
+	}
+	[saved closeWithCompletionHandler:nil];
+
+	// The original report and its publication remain usable offline.
+	NSString *originalSource = [directory stringByAppendingPathComponent:@"ledger.sqlite3"];
+	NSString *offlineSource = [directory stringByAppendingPathComponent:@"ledger.offline"];
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtPath:originalSource toPath:offlineSource error:&error],
+				  @"move original source offline: %@", error);
+	MADocument *originalReopened = [[MADocument alloc] initWithFileURL:originalURL];
+	XCTAssertTrue([originalReopened readFromURL:originalURL error:&error], @"reopen original: %@", error);
+	XCTAssertTrue(originalReopened.resultVerified, @"original publication remains verified offline");
+	MADReportExportSource *sourceOriginal = [MADReportExportSource sourceWithDocument:originalReopened error:&error];
+	XCTAssertNotNil(sourceOriginal, @"original offline export source: %@", error);
+	XCTAssertEqual(sourceOriginal.numberOfRows, (NSUInteger)4);
+	[originalReopened closeWithCompletionHandler:nil];
+	XCTAssertTrue([[NSFileManager defaultManager] moveItemAtPath:offlineSource toPath:originalSource error:&error]);
+}
+
+#endif
 
 @end
