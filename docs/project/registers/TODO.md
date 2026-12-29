@@ -48,3 +48,24 @@ Printing on paper (paginated bands) should be just one paradigm for viewing a `.
 * **Background refresh & notifications** — Run long database refreshes in the background and post a local notification on completion.
 * **Automatic report thumbnails** — Render and store `thumbnail@2x.png` in `AdditionalContent/` on save/refresh for the file explorer.
 * **Designer & Query UI polish** — Borders styled consistently with margin/padding; horizontal scrolling for long generated SQL text; query-visualization graph layout and caching improvements; paging slider hover effect; About popover tint; cloud activity indicator cleanup.
+
+## 7. Extensibility
+
+A paginated report is one way to present a query result. Let users explore and present the same data in other ways without rebuilding the query.
+
+* **Data view** — Show the query result directly as a table, independent of the printed layout.
+* **Data explorer** — Let users browse, sort, filter, and inspect the full result, with a clear distinction between a sample and all rows.
+* **Charts and other visualizations** — Offer additional views of the same data and keep values, groups, and totals consistent across views and exports.
+* **Data labels** — Support more display formats for dates and render additional data types, including geographic (GIS) data, without changing the underlying values.
+* **Database and export support** — Expand the range of databases MAD can read and formats it can export.
+* **Plugin system** — Let developers add views, visualizations, data label renderers, exporters, and database drivers. Build on the goals in sections 3 and 5.
+
+## 8. Connection Setup & Refresh for Shared Reports
+
+One person should be able to design a report and share it with fifty people who only need to open it and press **Refresh**. A viewer should be able to set up access without knowing how the designer's computer was configured.
+
+* **Portable connections** — Describe what each data source needs without relying on a matching local driver name or ODBC data source name (DSN). Where a driver is required, detect missing drivers and architecture mismatches and explain which compatible driver to install.
+* **Guided first refresh** — Show each required source, match it to a suitable local connection, and guide the viewer through any missing settings or sign-in. Remember successful setup for future refreshes. Keep credentials out of the shared report.
+* **Test report access** — Check more than the login. Distinguish reaching the server, signing in, opening the database, and reading the tables or views the report needs. Tell the viewer when sign-in worked but permission to read a required object is missing.
+* **Localized, actionable errors** — Identify the affected source and failed step in the viewer's language. Explain what the viewer can fix, what to ask an administrator for, and how to retry. Distinguish a temporary outage from a setup problem and never present a partial refresh as complete.
+* **Support handoff** — Let viewers preview and copy a diagnostic summary with a stable error code and the failed step. Exclude credentials, connection strings, and report data.

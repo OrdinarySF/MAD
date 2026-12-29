@@ -28,7 +28,7 @@ Written 2026-10-01 against `master` at `073bb2e24`; reordered the same day again
 
 ## Current roadmap (2026-12-20)
 
-Refreshed 2026-12-28. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
+Refreshed 2026-12-29. This is the current planning snapshot. The 2026-10-01 plan below is kept as historical
 context and its anchors remain valid; where it conflicts with this section or
 [STATUS.md](../STATUS.md), the current snapshot and the registers govern. Planning order
 is not authorization to start work; `TASKS.md` remains the approved engineering queue,
@@ -81,6 +81,20 @@ and `TODO.md` is never edited by agents.
   and ordinary readers are unchanged (no public v3 consumption), and
   `BUG-073`/`BUG-079`/`BUG-080` remain open. `DESIGN-014` automatic-adapter and
   snapshot-copy cost decisions remain with Michael.
+- PR #151 merged R1.0D3A internal shared verified-result availability
+  observation and consumption at master `bfae2a299` (base `6412be583`;
+  implementation/test commit `781f0d837`; PR #151 correction/tested source
+  `74bbd9308`; final documentation-only head `4e4e1488c`). D3A established the
+  internal availability checks separating metadata validation, structural
+  observation (receipt/map/SQLite count, ordinary rowid table kind, ordered
+  physical schema and declared types; not every cell), internal digest facts and
+  consumer-facing content/consumption readiness; confirmed structure/binding
+  failures invalidate affected entries while cancellation, contention and
+  resource failures stay non-damaging and retryable. Public receipt v3 reading
+  and writing remain inactive: existing writers still emit v1/v2, ordinary
+  readers still refuse v3, and no CLI/`serve`/native consumer, save policy,
+  layout identity or native withdrawal is enabled. `BUG-073`/`BUG-079`/`BUG-080`
+  remain open and `DESIGN-014`/`DESIGN-016`/`DESIGN-017` remain pending.
 - The R0 engineering assessment and the R1.0 Authoritative Result Integrity
   experimental investigation (2026-12-21, assessed at `bfa9cbfd`) are complete, and
   Stage R1.0G established the governance baseline: `UI_COVERAGE.md` (authoritative
@@ -152,6 +166,18 @@ and `TODO.md` is never edited by agents.
   corrected head includes the independent oracle, corruption/receipt/stream stress
   coverage, ASan+UBSan/TSan checks and a cold/warm/budget performance recheck.
 
+### Maintainer priorities (2026-12-29)
+
+- Protect correct report results, saved work, stable shared architecture and
+  ordinary workflows before adding new surface.
+- Prioritize independent expected answers for numerical and relational/reporting
+  correctness (R1.1 and R1.2).
+- Bound R1.0E and R1.3 around credible failures and defer speculative recovery
+  scenarios. An interrupted refresh may require a manual retry but must never
+  claim partial data is complete.
+- Preserve existing gates, historical decisions and the path back to 3E.3C field
+  types and storage.
+
 ### Candidates
 
 - **R1.0D2A receipt v3 metadata infrastructure (merged in PR #146 at
@@ -162,28 +188,20 @@ and `TODO.md` is never edited by agents.
   v1/v2 and existing readers refuse v3 generation receipts as unsupported;
   no verified-result ownership, file content verification, consumer/delivery
   integration, writer activation, layout identity or native UI is enabled.
-- **R1.0D3A shared verified-result availability observation and consumption
-  (in review on `feat/r10d3a-result-availability`; base `6412be583`;
-  initial implementation/test commit `781f0d837`; PR #151 correction/tested
-  source `74bbd9308`).** Adds the first internal shared
-  consumer of the merged D2B handle: immutable `MADVerifiedResultObservation`
-  and per-entry observations separating metadata validation, structural
-  observation (receipt/map/SQLite count, ordinary rowid table kind, ordered
-  physical schema and declared types; not every cell), internal digest facts
-  and consumer-facing content/consumption readiness; metadata-only open depth;
-  structural observation through real verified tables; confirmed structure/
-  binding failures invalidate affected entries without stale success reuse while
-  cancellation, contention and resource failures remain non-damaging and
-  retryable; inspections expose no rows and unchecked siblings inherit no
-  verified status. No CLI/`serve`/native delivery, public v3 consumption, writer
-  activation, layout identity or UI is enabled; `BUG-073`/`BUG-079`/`BUG-080`
-  remain open. PR #151 correction adds immutable canonical selection capture and
-  ordered validation, non-damaging lazy map/capacity classification and terminal
-  damage preservation, operation-local completed work accounting, and test-only
-  SQL statement counters with corrected shared regressions. Remaining next work:
-  R1.0D3 consumer/delivery, context-binding and save/edit decisions; R1.0D4
-  writer activation; R1.0D5 derived-layout identity; R1.0D6 native
-  withdrawal/recovery; owner `DESIGN-014`/`DESIGN-017` policy decisions.
+- **R1.0D3B CLI and `serve` verified-result delivery (proposed next
+  assignment; not started or authorized).** Deliver the shared D3A observation
+  and consumption through the CLI and `serve` surfaces with its own assignment
+  and owner approval. Carry forward the need to distinguish previously verified
+  facts on a reused handle from checks performed by metadata inspection itself,
+  and test that distinction before public exposure. Keep context/save
+  integration, native consumption, layout identity (D5), safe withdrawal and
+  gated writer activation (D4) visible; preserve open
+  `BUG-073`/`BUG-079`/`BUG-080` and owner decisions `DESIGN-014`/`DESIGN-016`/
+  `DESIGN-017`. It must not make v3 default, remove v1/v2 readers prematurely,
+  claim streamed bytes are retractable or silently accept legacy/context-
+  incompatible data in unattended paths. Public receipt v3 reading and writing
+  remain inactive until the required readers are delivered and the D4 activation
+  gate is satisfied.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -198,17 +216,21 @@ and `TODO.md` is never edited by agents.
   descriptor fix at `154235ac0`; R1.0D2A receipt v3 metadata infrastructure
   merged in PR #146 at `8a3ae9103` (metadata only); R1.0D2B verified-result
   ownership/content verification merged in PR #148 at `301be271e` (internal
-  engine path only); R1.0D3A internal availability observation/consumption in
-  review on `feat/r10d3a-result-availability` at `74bbd9308` (initial `781f0d837`; internal only);
-  R1.0D3 remaining consumer/delivery, context and save integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
-  identity; R1.0D publication content integrity implementation (`BUG-073`,
-  `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and
-  required readers/
-  verified consumption before gated v3 writer activation (no permanent
-  dual-write); R1.0E pinned verification and
-  durability/performance acceptance (`DEBT-016`, `DEBT-017`); R1.1 independent
-  numerical verification; R1.2 relational and reporting correctness; R1.3
-  expanded fault injection and recovery; 3E.3C field-type and storage
+  engine path only); R1.0D3A internal availability observation/consumption
+  merged in PR #151 at `bfae2a299` (base `6412be583`; implementation
+  `781f0d837`, PR #151 correction/tested source `74bbd9308`, final docs head
+  `4e4e1488c`; internal only, public receipt v3 reading and writing inactive);
+  R1.0D3B CLI and `serve` delivery proposed next (not started); R1.0D3
+  remaining context/save integration and native consumption; R1.0D4 gated
+  writer/commit activation; R1.0D5 derived layout identity and safe withdrawal;
+  R1.0D publication content integrity implementation (`BUG-073`, `BUG-079`,
+  `BUG-080`, `BUG-084`) with the D1 digest component independent and required
+  readers/verified consumption before gated v3 writer activation (no permanent
+  dual-write); R1.0E pinned verification and durability/performance acceptance
+  bounded around credible failures (`DEBT-016`, `DEBT-017`); R1.1 independent
+  numerical expected answers; R1.2 relational and reporting correctness; R1.3
+  expanded fault injection and recovery bounded around credible failures
+  (speculative recovery scenarios deferred); 3E.3C field-type and storage
   architecture. Each stage needs a separate assignment and owner approval.
   Approved directions (D1–D4) are recorded in
   `docs/project/design/MAD_RESULT_INTEGRITY.md`; R1.0C revision-3 proposals
@@ -257,6 +279,21 @@ Candidates are evidenced directions awaiting scope approval, not self-starting t
     the measured serial-worker head-of-line blocking and obsolete worker
     computation). Do not ship further scheduling changes before the owner's
     `DEBT-015` cancellation/prioritization decision.
+
+### Wishlist pilot candidate (2026-12-29)
+
+- [TODO.md §7 Extensibility](TODO.md#7-extensibility) keeps the data view and
+  data explorer visible alongside charts, data labels, database/export support
+  and a future plugin system;
+  [§8 Connection Setup & Refresh for Shared Reports](TODO.md#8-connection-setup--refresh-for-shared-reports)
+  describes opening and refreshing a shared report.
+- Proposed pilot: a recipient opens a shared report on another machine, sets up
+  access and refreshes without copying the designer's environment. It should
+  include localized guidance for missing drivers, authentication and successful
+  login with denied table access, plus safe support details.
+- This is a pilot candidate only: no new deadline, plugin design or approved
+  implementation stage. Existing gates, owner decisions and sequencing are
+  unchanged.
 
 ### Owner decisions
 
