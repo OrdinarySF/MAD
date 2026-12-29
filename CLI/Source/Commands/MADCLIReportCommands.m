@@ -75,6 +75,7 @@
 
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
 #import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
 #import <MADMySQL/MADDatabaseConnectionMySql.h>
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
@@ -3537,21 +3538,26 @@ static MADCLIOutcome *MADCLIResultDeliverPrepared(MADCLIContext *context,
 				NSDictionary *envelopeShell = [shellOutcome envelopeForCommand: context.commandPath];
 				outcome = [MADCLIOutcome success];
 				outcome.JSONStreamWriter = ^BOOL(FILE *output, NSError * _Nullable __autoreleasing *streamError) {
-					NSError *writeError = MADCLIWriteContentAtomicallyToStdout(output, ^NSError * _Nullable(FILE *file) {
-						return [MADCLIRowWriter writeJSONForColumns: selectedColumns
-													   shellObject: envelopeShell
-														rowsMarker: rowsMarker
-														   nextRow: nextRow
-															toFile: file];
-					});
+					NSError *writeError = MADCLIWriteContentAtomicallyToStdoutWithValidation(output,
+						^NSError * _Nullable(FILE *file) {
+							return [MADCLIRowWriter writeJSONForColumns: selectedColumns
+														   shellObject: envelopeShell
+															rowsMarker: rowsMarker
+															   nextRow: nextRow
+																toFile: file];
+						},
+						^NSError * _Nullable(void) {
+							if (revalidate == nil) return nil;
+							MADVerifiedRowAccessRunTestInterlock(@"json_stdout_before_final_revalidation");
+							NSError *revalidateError = nil;
+							if (!revalidate(&revalidateError)) {
+								return MADCLIVerifiedDeliveryError(revalidateError, @"output");
+							}
+							return nil;
+						});
 					[cursor close];
 					if (writeError != nil) {
 						if (streamError != NULL) *streamError = writeError;
-						return NO;
-					}
-					NSError *revalidateError = nil;
-					if (revalidate != nil && !revalidate(&revalidateError)) {
-						if (streamError != NULL) *streamError = MADCLIVerifiedDeliveryError(revalidateError, @"output");
 						return NO;
 					}
 					return YES;
@@ -3988,6 +3994,13 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 				[verifiedDelivery closeWithError: NULL];
 				return MADCLIUsageFailure(@"Verified-result exports are offline; omit credential and transport options.");
 			}
+		}
+		if (!cached && !hasGeneration) {
+			[verifiedDelivery closeWithError: NULL];
+			NSError *liveUnsupported = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+				@"Verified-result export is offline; use --cached or --generation to export the verified result.",
+				@"export", nil, nil);
+			return MADCLIOutcomeForFailure(liveUnsupported, @"E_UNSUPPORTED", @"export");
 		}
 		NSError *verifiedError = nil;
 		if (![verifiedDelivery bindToDocumentAtURL: url document: document

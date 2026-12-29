@@ -167,6 +167,13 @@ FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteStringToFile(NSString *string, 
 FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
 		NSError * _Nullable (^contentWriter)(FILE *file));
 
+/// As above, but runs `validation` (when non-nil) after the content writer has
+/// serialized and flushed into the private spool and before any byte is copied
+/// to `output`.  A validation error is returned without writing the spool.
+FOUNDATION_EXPORT NSError * _Nullable MADCLIWriteContentAtomicallyToStdoutWithValidation(FILE *output,
+		NSError * _Nullable (^contentWriter)(FILE *file),
+		NSError * _Nullable (^ _Nullable validation)(void));
+
 /// Replace `destinationURL` with the completed sibling staging file without
 /// exposing a partial file.  On failure the previous destination is untouched.
 FOUNDATION_EXPORT BOOL MADCLIReplaceOutputFile(NSURL *stagedURL,
