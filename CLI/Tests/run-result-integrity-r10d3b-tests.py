@@ -2190,6 +2190,336 @@ def section_parameterized(mad: Mad, harness: Harness, work: Path):
     f.cleanup_cache()
 
 
+def section_serve_request_binding(mad: Mad, harness: Harness, work: Path):
+    """H: every verified serve read/export validates the request against the trusted binding."""
+    f = Fixture(mad, work, "H-serve-binding", parameterized=True)
+    pub = f.build_publication("healthy")
+    expected_machine = expected_plain_machine_rows()
+    param_keys = ["amount", "entry_id", "label", "note", "qty", "region"]
+    expected_csv = expected_csv_bytes(param_keys, expected_machine)
+    sentinel = f.case / "sentinel.csv"
+    sentinel.write_bytes(SENTINEL)
+    report_path = f.case / "serve-request-bind-report.json"
+    with ServeHarnessSession(f, harness, pub["spec"], report_path) as serve:
+        opened = serve.request("open", {"path": str(f.doc), "params": {"minimum": 1}})
+        handle = (opened.get("result") or {}).get("handle")
+        initial = serve.request("node-result", {"handle": handle, "exact": True})
+        initial_payload = initial.get("result") or {}
+        generation = initial_payload.get("generation")
+        r41 = serve.request("node-result", {"handle": handle, "params": {"minimum": 2}, "exact": True}, req_id=41)
+        r42 = serve.request("node-result", {"handle": handle, "parameterValues": {"minimum": 2}, "summary": True}, req_id=42)
+        r43 = serve.request("export", {"handle": handle, "format": "csv", "generation": generation,
+                                       "parameters": {"minimum": 2}, "path": "sentinel.csv"}, req_id=43)
+        r44 = serve.request("export", {"handle": handle, "format": "csv",
+                                       "parameters": {"minimum": 2}}, req_id=44)
+        r45 = serve.request("node-result", {"handle": handle, "params": {"minimum": 1},
+                                            "parameters": {"minimum": 1}, "exact": True}, req_id=45)
+        r46 = serve.request("node-result", {"handle": handle, "params": ["minimum", 1], "exact": True}, req_id=46)
+        r47 = serve.request("export", {"handle": handle, "format": "csv", "generation": generation,
+                                       "params": {"minimum": 2}, "path": "sentinel.csv"}, req_id=47)
+        matching_params = serve.request("node-result", {"handle": handle, "params": {"minimum": 1}, "exact": True})
+        omitted_rows = serve.request("node-result", {"handle": handle, "exact": True})
+        inline_ok = serve.request("export", {"handle": handle, "format": "csv"})
+        export_matching = serve.request("export", {"handle": handle, "format": "csv", "generation": generation,
+                                                   "parameters": {"minimum": 1}})
+        closed = serve.request("close", {"handle": handle})
+        shutdown = serve.request("shutdown", {})
+
+    def refused(resp, req_id):
+        return (resp.get("id") == req_id and resp.get("ok") is False
+                and (resp.get("error") or {}).get("code") == 4
+                and "result" not in resp and bool((resp.get("error") or {}).get("message")))
+
+    inline_result = inline_ok.get("result") or {}
+    export_result = export_matching.get("result") or {}
+    debris = [p.name for p in f.case.iterdir() if p.name.startswith(".mad-export-")]
+    check("H serve open and initial verified exact read return all six literal rows",
+          opened.get("ok") is True and initial.get("ok") is True
+          and initial_payload.get("rows") == expected_machine
+          and initial_payload.get("rowCount") == 6 and len(generation or "") > 0,
+          {"open": opened, "initial": initial})
+    check("H changed request params alias refuses before row output (id41)",
+          refused(r41, 41), r41)
+    check("H changed request parameterValues alias refuses summary (id42)",
+          refused(r42, 42), r42)
+    check("H changed request parameters alias refuses reviewed export preserving sentinel (id43)",
+          refused(r43, 43) and sentinel.read_bytes() == SENTINEL, {"response": r43, "sentinel": sentinel.read_bytes()[:80]})
+    check("H changed request parameters refuses inline export without generation (id44)",
+          refused(r44, 44), r44)
+    check("H duplicate parameter alias control is rejected (id45)", refused(r45, 45), r45)
+    check("H malformed parameter alias control is rejected (id46)", refused(r46, 46), r46)
+    check("H changed request params alias refuses reviewed export preserving sentinel (id47)",
+          refused(r47, 47) and sentinel.read_bytes() == SENTINEL, {"response": r47, "sentinel": sentinel.read_bytes()[:80]})
+    check("H no export staging debris after parameter refusals", not debris, debris)
+    check("H matching parameters still deliver exact rows on the same handle",
+          matching_params.get("ok") is True
+          and (matching_params.get("result") or {}).get("rows") == expected_machine
+          and (matching_params.get("result") or {}).get("generation") == generation,
+          matching_params)
+    check("H omitted parameters still use the trusted session binding",
+          omitted_rows.get("ok") is True
+          and (omitted_rows.get("result") or {}).get("rows") == expected_machine
+          and (omitted_rows.get("result") or {}).get("generation") == generation,
+          omitted_rows)
+    check("H matching inline export without explicit parameters returns exact verified bytes",
+          inline_ok.get("ok") is True and inline_result.get("generation") == generation
+          and (inline_result.get("data") or "").encode("utf-8") == expected_csv,
+          {"result": inline_ok, "bytes": len((inline_result.get("data") or "").encode("utf-8"))})
+    check("H matching explicit reviewed export returns exact verified bytes",
+          export_matching.get("ok") is True and export_result.get("generation") == generation
+          and (export_result.get("data") or "").encode("utf-8") == expected_csv,
+          {"result": export_matching})
+    check("H close and shutdown succeed", closed.get("ok") is True and shutdown.get("ok") is True,
+          {"close": closed, "shutdown": shutdown})
+    check_cleanup("H serve request binding cleans up", report_data(report_path))
+    f.cleanup_cache()
+
+
+def section_session_transitions(mad: Mad, harness: Harness, work: Path):
+    """I: refresh/write/source transitions retire the old verified delivery explicitly."""
+    expected = expected_plain_machine_rows()
+    f = Fixture(mad, work, "I-session-transition")
+    pub = f.build_publication("healthy")
+    gen_a = pub["receipt"]["generation"]
+    sentinel = f.case / "sentinel.csv"
+    sentinel.write_bytes(SENTINEL)
+    other_source = f.case / "other.sqlite3"
+    shutil.copyfile(f.source, other_source)
+    report_path = f.case / "transition-report.json"
+    with ServeHarnessSession(f, harness, pub["spec"], report_path) as serve:
+        open1 = serve.request("open", {"path": str(f.doc)})
+        h1 = (open1.get("result") or {}).get("handle")
+        open2 = serve.request("open", {"path": str(f.doc)})
+        h2 = (open2.get("result") or {}).get("handle")
+        before1 = serve.request("node-result", {"handle": h1, "exact": True})
+        before2 = serve.request("node-result", {"handle": h2, "exact": True})
+        apply_conn = serve.request("apply-connection", {"handle": h1, "driver": "sqlite3",
+                                                        "file": str(other_source)})
+        after_apply = serve.request("node-result", {"handle": h1, "exact": True})
+        refreshed = serve.request("refresh", {"handle": h1, "rows": 1})
+        summary_after = serve.request("node-result", {"handle": h1, "summary": True})
+        rows_after = serve.request("node-result", {"handle": h1, "exact": True})
+        export_after = serve.request("export", {"handle": h1, "format": "csv", "generation": gen_a,
+                                                "path": "sentinel.csv"})
+        plain_after = serve.request("export", {"handle": h1, "format": "csv"})
+        other_after = serve.request("node-result", {"handle": h2, "exact": True})
+        close1 = serve.request("close", {"handle": h1})
+        close2 = serve.request("close", {"handle": h2})
+        shutdown = serve.request("shutdown", {})
+    refreshed_result = refreshed.get("result") or {}
+    debris = [p.name for p in f.case.iterdir() if p.name.startswith(".mad-export-")]
+    check("I verified handle baseline exact rows match literal values",
+          open1.get("ok") is True and before1.get("ok") is True
+          and (before1.get("result") or {}).get("rows") == expected
+          and (before1.get("result") or {}).get("generation") == gen_a,
+          {"open": open1, "before": before1})
+    check("I apply-connection source override refuses before side effects and handle stays valid",
+          apply_conn.get("ok") is False and (apply_conn.get("error") or {}).get("code") == 4
+          and "result" not in apply_conn and after_apply.get("ok") is True
+          and (after_apply.get("result") or {}).get("rows") == expected,
+          {"apply": apply_conn, "after": after_apply})
+    check("I same-handle refresh rows=1 produces visibly different B",
+          refreshed.get("ok") is True and refreshed_result.get("rowCount") == 1
+          and refreshed_result.get("published") is False
+          and refreshed_result.get("generation") not in (None, gen_a),
+          refreshed)
+    check("I summary after refresh refuses retired verified delivery",
+          summary_after.get("ok") is False and (summary_after.get("error") or {}).get("code") == 4
+          and "result" not in summary_after, summary_after)
+    check("I rows after refresh refuse retired verified delivery",
+          rows_after.get("ok") is False and (rows_after.get("error") or {}).get("code") == 4
+          and "result" not in rows_after, rows_after)
+    check("I reviewed export after refresh refuses and preserves sentinel",
+          export_after.get("ok") is False and (export_after.get("error") or {}).get("code") == 4
+          and "result" not in export_after and sentinel.read_bytes() == SENTINEL,
+          {"export": export_after, "sentinel": sentinel.read_bytes()[:80]})
+    check("I plain export after refresh refuses and creates no output",
+          plain_after.get("ok") is False and (plain_after.get("error") or {}).get("code") == 4
+          and "result" not in plain_after, plain_after)
+    check("I refresh transition leaves no staging debris", not debris, debris)
+    check("I other verified handle remains valid and unchanged after sibling refresh",
+          before2.get("ok") is True and other_after.get("ok") is True
+          and (other_after.get("result") or {}).get("rows") == expected
+          and (other_after.get("result") or {}).get("generation") == gen_a,
+          {"before": before2, "after": other_after})
+    check("I close and shutdown succeed after retirement",
+          close1.get("ok") is True and close2.get("ok") is True and shutdown.get("ok") is True,
+          {"close1": close1, "close2": close2, "shutdown": shutdown})
+    check_cleanup("I refresh transition session cleans up", report_data(report_path))
+    f.cleanup_cache()
+
+    # Save As actually rebinds the session to another path with the same schema.
+    f2 = Fixture(mad, work, "I-write-rebind")
+    pub2 = f2.build_publication("healthy")
+    gen2 = pub2["receipt"]["generation"]
+    new_doc = f2.case / "Rebound.mad"
+    sentinel2 = f2.case / "sentinel2.csv"
+    sentinel2.write_bytes(SENTINEL)
+    report2 = f2.case / "write-rebind-report.json"
+    with ServeHarnessSession(f2, harness, pub2["spec"], report2) as serve:
+        opened = serve.request("open", {"path": str(f2.doc)})
+        h = (opened.get("result") or {}).get("handle")
+        before = serve.request("node-result", {"handle": h, "exact": True})
+        wrote = serve.request("write", {"handle": h, "out": str(new_doc)})
+        summary_after = serve.request("node-result", {"handle": h, "summary": True})
+        rows_after = serve.request("node-result", {"handle": h, "exact": True})
+        export_after = serve.request("export", {"handle": h, "format": "csv", "generation": gen2,
+                                                "path": "sentinel2.csv"})
+        closed = serve.request("close", {"handle": h})
+        shutdown = serve.request("shutdown", {})
+    wrote_result = wrote.get("result") or {}
+    debris2 = [p.name for p in f2.case.iterdir() if p.name.startswith(".mad-export-")]
+    check("I write Save As actually rebinds to the new path with same schema",
+          opened.get("ok") is True and before.get("ok") is True
+          and (before.get("result") or {}).get("rows") == expected
+          and wrote.get("ok") is True and new_doc.is_file()
+          and Path(wrote_result.get("path") or "").resolve() == new_doc.resolve(),
+          {"write": wrote, "new_doc_exists": new_doc.is_file()})
+    check("I summary after Save As rebind refuses retired verified delivery",
+          summary_after.get("ok") is False and (summary_after.get("error") or {}).get("code") == 4
+          and "result" not in summary_after, summary_after)
+    check("I rows after Save As rebind refuse retired verified delivery",
+          rows_after.get("ok") is False and (rows_after.get("error") or {}).get("code") == 4
+          and "result" not in rows_after, rows_after)
+    check("I export after Save As rebind refuses and preserves sentinel",
+          export_after.get("ok") is False and (export_after.get("error") or {}).get("code") == 4
+          and "result" not in export_after and sentinel2.read_bytes() == SENTINEL
+          and not debris2,
+          {"export": export_after, "sentinel": sentinel2.read_bytes()[:80], "debris": debris2})
+    check("I Save As leaves saved source document unchanged",
+          hashlib.sha256(f2.doc.read_bytes()).hexdigest() == pub2["doc_sha"],
+          {"doc_sha": pub2["doc_sha"]})
+    check("I close and shutdown succeed after Save As",
+          closed.get("ok") is True and shutdown.get("ok") is True,
+          {"close": closed, "shutdown": shutdown})
+    check_cleanup("I write rebind session cleans up", report_data(report2))
+    f2.cleanup_cache()
+
+
+def section_cli_export_live_cache(mad: Mad, harness: Harness, work: Path):
+    """J: verified offline export only serves explicit cached/reviewed requests; ordinary live stays live."""
+    f = Fixture(mad, work, "J-export-live")
+    pub = f.build_publication("healthy")
+    expected_a = expected_csv_bytes(PLAIN_KEYS, expected_plain_machine_rows())
+    b_rows = [(entry_id, region, "live-B" if entry_id == 1 else label, qty, amount, note)
+              for (entry_id, region, label, qty, amount, note) in ROWS]
+    expected_b = expected_csv_bytes(PLAIN_KEYS, expected_plain_machine_rows(b_rows))
+    con = sqlite3.connect(f.source)
+    con.execute("UPDATE ledger SET label = ? WHERE entry_id = 1", ("live-B",))
+    con.commit()
+    con.close()
+    sentinel = f.case / "default-live.csv"
+    sentinel.write_bytes(SENTINEL)
+    missing = f.case / "not-created.csv"
+    p_default, r_default = f.run_harness(harness, pub["spec"], f.case / "exp-default.json",
+                                         ["export", f.doc.name, "--format", "csv", "--out", str(sentinel)])
+    p_missing, r_missing = f.run_harness(harness, pub["spec"], f.case / "exp-missing.json",
+                                         ["export", f.doc.name, "--format", "csv", "--out", str(missing)])
+    p_stdout, r_stdout = f.run_harness(harness, pub["spec"], f.case / "exp-stdout.json",
+                                       ["export", f.doc.name, "--format", "csv"])
+    cached_out = f.case / "cached.csv"
+    p_cached, r_cached = f.run_harness(harness, pub["spec"], f.case / "exp-cached.json",
+                                       ["export", f.doc.name, "--cached", "--format", "csv", "--out", str(cached_out)])
+    gen_out = f.case / "generation.csv"
+    p_gen, r_gen = f.run_harness(harness, pub["spec"], f.case / "exp-generation.json",
+                                 ["export", f.doc.name, "--generation", pub["receipt"]["generation"],
+                                  "--format", "csv", "--out", str(gen_out)])
+    f.source.unlink()
+    no_source_sentinel = f.case / "no-source.csv"
+    no_source_sentinel.write_bytes(SENTINEL)
+    p_nosrc, r_nosrc = f.run_harness(harness, pub["spec"], f.case / "exp-no-source.json",
+                                     ["export", f.doc.name, "--format", "csv", "--out", str(no_source_sentinel)])
+    check("J default verified export refuses unsupported live request before output",
+          p_default.returncode == 6 and sentinel.read_bytes() == SENTINEL
+          and p_default.stdout == "" and bool(p_default.stderr.strip()),
+          {"rc": p_default.returncode, "stdout": p_default.stdout[:200], "stderr": p_default.stderr[:300],
+           "sentinel": sentinel.read_bytes()[:80]})
+    check("J default verified export leaves no new destination",
+          p_missing.returncode == 6 and not missing.exists(),
+          {"rc": p_missing.returncode, "exists": missing.exists()})
+    check("J default verified stdout export emits no data bytes",
+          p_stdout.returncode == 6 and p_stdout.stdout == "",
+          {"rc": p_stdout.returncode, "stdout": p_stdout.stdout[:200]})
+    check("J default verified export refuses before source access",
+          p_nosrc.returncode == 6 and no_source_sentinel.read_bytes() == SENTINEL,
+          {"rc": p_nosrc.returncode, "stderr": p_nosrc.stderr[:200]})
+    check("J explicit cached export still delivers verified A bytes despite source B",
+          p_cached.returncode == 0 and cached_out.exists()
+          and cached_out.read_bytes() == expected_a
+          and b"live-B" not in cached_out.read_bytes(),
+          {"rc": p_cached.returncode, "bytes": cached_out.stat().st_size if cached_out.exists() else None})
+    check("J explicit matching generation export still delivers verified A bytes",
+          p_gen.returncode == 0 and gen_out.exists() and gen_out.read_bytes() == expected_a
+          and b"live-B" not in gen_out.read_bytes(),
+          {"rc": p_gen.returncode, "bytes": gen_out.stat().st_size if gen_out.exists() else None})
+    for label, rep in (("default", r_default), ("missing", r_missing), ("stdout", r_stdout),
+                       ("cached", r_cached), ("generation", r_gen), ("no-source", r_nosrc)):
+        check_cleanup(f"J verified export {label} cleans up", rep)
+    check("J verified export leaves saved document unchanged",
+          hashlib.sha256(f.doc.read_bytes()).hexdigest() == pub["doc_sha"], {})
+    f.cleanup_cache()
+
+    # Ordinary live export keeps refreshing by default; --cached keeps the published result.
+    ordinary = Fixture(mad, work, "J-ordinary-live")
+    ordinary.refresh()
+    con = sqlite3.connect(ordinary.source)
+    con.execute("UPDATE ledger SET label = ? WHERE entry_id = 1", ("live-B",))
+    con.commit()
+    con.close()
+    cached_out2 = ordinary.case / "ordinary-cached.csv"
+    cp = ordinary.run(["export", ordinary.doc.name, "--cached", "--format", "csv", "--out", str(cached_out2)])
+    live_out = ordinary.case / "ordinary-live.csv"
+    lp = ordinary.run(["export", ordinary.doc.name, "--format", "csv", "--out", str(live_out)])
+    check("J ordinary cached export keeps published A before live refresh",
+          cp.returncode == 0 and cached_out2.exists() and cached_out2.read_bytes() == expected_a,
+          {"rc": cp.returncode, "stderr": cp.stderr[:200]})
+    check("J ordinary live export refreshes B by default",
+          lp.returncode == 0 and live_out.exists() and live_out.read_bytes() == expected_b
+          and b"live-B" in live_out.read_bytes(),
+          {"rc": lp.returncode, "stderr": lp.stderr[:200]})
+    ordinary.cleanup_cache()
+
+
+def section_json_stdout_final_validation(mad: Mad, harness: Harness, work: Path):
+    """K: final verified validation runs before any success byte is copied to stdout."""
+    f = Fixture(mad, work, "K-json-stdout")
+    pub_bad = f.build_publication("healthy", interlocks=[
+        {"stage": "json_stdout_before_final_revalidation", "after": 1, "action": "invalidate"}])
+    expected_machine = expected_plain_machine_rows()
+    report_path = f.case / "json-final-fail.json"
+    proc, report = f.run_harness(harness, pub_bad["spec"], report_path,
+                                 ["result", f.doc.name, "--json"])
+    try:
+        payload = json.loads(proc.stdout or "")
+    except Exception:
+        payload = None
+    spool_residue = [p.name for p in (f.home / "tmp").glob("mad-cli-stdout-*")]
+    check("K final validation failure after serialization emits exactly one error envelope",
+          proc.returncode == 4 and isinstance(payload, dict) and payload.get("ok") is False
+          and "result" not in payload
+          and (payload.get("error") or {}).get("code") == "E_GENERATION"
+          and "1250.00" not in proc.stdout and "rows" not in proc.stdout,
+          {"rc": proc.returncode, "stdout": proc.stdout[:800], "stderr": proc.stderr[:300]})
+    check("K final validation failure leaves no stdout spool residue", not spool_residue, spool_residue)
+    check_cleanup("K final validation failure cleans up ownership", report)
+    pub_good = f.build_publication("healthy")
+    good_report = f.case / "json-final-ok.json"
+    proc_good, report_good = f.run_harness(harness, pub_good["spec"], good_report,
+                                           ["result", f.doc.name, "--json"])
+    try:
+        good_payload = json.loads(proc_good.stdout or "")
+    except Exception:
+        good_payload = {}
+    check("K final validation success path emits complete JSON rows",
+          proc_good.returncode == 0 and good_payload.get("rows") == expected_machine
+          and good_payload.get("rowCount") == 6
+          and good_payload.get("generation") == pub_good["receipt"]["generation"],
+          {"rc": proc_good.returncode, "stdout": proc_good.stdout[:400]})
+    check_cleanup("K final validation success cleans up ownership", report_good)
+    f.cleanup_cache()
+
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mad", default=os.environ.get("MAD_BIN"))
@@ -2209,6 +2539,10 @@ def main() -> int:
         section_destinations_stdout(mad, harness, work)
         section_composed_and_serve(mad, harness, work)
         section_parameterized(mad, harness, work)
+        section_serve_request_binding(mad, harness, work)
+        section_session_transitions(mad, harness, work)
+        section_cli_export_live_cache(mad, harness, work)
+        section_json_stdout_final_validation(mad, harness, work)
         section_compatibility(mad, harness, work)
     finally:
         if not args.keep:
