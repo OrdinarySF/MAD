@@ -1325,6 +1325,20 @@ def section_cli_result_export(mad: Mad, harness: Harness, work: Path):
           and verify_json.read_bytes() == ordinary_json.read_bytes(),
           {"rc": proc.returncode})
 
+    ordinary_text = ordinary.case / "ordinary.txt"
+    ordinary.run(["export", ordinary.doc.name, "--cached", "--format", "text",
+                  "--out", str(ordinary_text)])
+    verify_text = f.case / "verify.txt"
+    proc, report = f.run_harness(harness, pub["spec"], f.case / "export-text.json",
+                                 ["export", f.doc.name, "--cached", "--format", "text",
+                                  "--out", str(verify_text)])
+    check("B text export bytes match ordinary writer output",
+          proc.returncode == 0 and verify_text.exists() and ordinary_text.exists()
+          and verify_text.read_bytes() == ordinary_text.read_bytes()
+          and len(verify_text.read_bytes()) > 0,
+          {"rc": proc.returncode, "stderr": proc.stderr[:200]})
+    check_cleanup("B text export cleans up", report)
+
     # Invalid arguments / contract comparisons (ordinary vs verified).
     def invocation_result(fixture, harness_obj, spec, args):
         if harness_obj is None:
