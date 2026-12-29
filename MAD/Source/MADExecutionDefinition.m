@@ -517,6 +517,12 @@ static BOOL MADEDAAppendQueryProjection(NSMutableData *data,
 										NSError **error)
 {
 	MADEDAAppendInt64(data, query.identifier);
+	// The refresh planner resolves a leaf's connection through query.inDatabase.
+	// Record the stable owning database identifier so rebinding a reachable query
+	// to another stored database (with identical schema and source inventory)
+	// cannot keep the same execution-definition identity.
+	RptqDatabase *owningDatabase = query.inDatabase;
+	MADEDAAppendOptionalInt64(data, owningDatabase != nil, owningDatabase != nil ? owningDatabase.identifier : 0);
 	MADEDAAppendString(data, query.name);
 	MADEDAAppendBool(data, query.override);
 	MADEDAAppendString(data, query.sqlSourceText);
@@ -1172,6 +1178,18 @@ static NSData * _Nullable MADEDACanonicalMADQLSourceData(MADQLDocumentSource *so
 					 reason:@"source_context_evidence_unavailable"
 				   warnings:@[]];
 	}
+	// A session-only connection override replaces the effective endpoint for
+	// this process, but the snapshot records only that an override is present in
+	// addition to the stored configuration.  Two different override endpoints
+	// therefore share a stored-configuration digest; the effective binding cannot
+	// be established and must not be reported as compatible.
+	if (captured.observedSessionConnectionOverride || current.observedSessionConnectionOverride) {
+		return [[MADExecutionCompatibilityResult alloc]
+			initWithOutcome:MADExecutionCompatibilityOutcomeEvidenceUnavailable
+			  categoryToken:nil
+					 reason:@"session_source_override_evidence_unavailable"
+				   warnings:@[]];
+	}
 	if (![captured.digest isEqualToString:current.digest]) {
 		return [[MADExecutionCompatibilityResult alloc]
 			initWithOutcome:MADExecutionCompatibilityOutcomeContextIncompatible
@@ -1355,17 +1373,43 @@ static BOOL MADEDAIsValidFingerprint(MADReceiptV3Fingerprint *fingerprint)
 - (BOOL)completeForPublication
 {
 	if (self.definitionSnapshot == nil || self.sourceContextSnapshot == nil) return NO;
+	// An active session connection override means the effective endpoint used by
+	// this execution is not represented by the stored source snapshot, so the
+	// binding needed for a future publication cannot be established.
+	if (self.sourceContextSnapshot.observedSessionConnectionOverride) return NO;
 	if (!MADEDAIsLowerHex64(self.documentRevisionSha256)) return NO;
 	if (!MADEDAIsUUIDString(self.executionIdentifier)) return NO;
 	if (!MADEDAParseUTCTimestamp(self.executedAt, NULL)) return NO;
 	if (!MADEDAIsLowerHex64(self.executionContextKeyId)) return NO;
 	if (!MADEDAIsLowerHex64(self.executionContextBinding)) return NO;
 	if (self.sources == nil) return NO;
-	if (self.sources.count != self.sourceContextSnapshot.sourceFacts.count) return NO;
+	NSArray<MADExecutionSourceFact *> *facts = self.sourceContextSnapshot.sourceFacts;
+	if (self.sources.count != facts.count) return NO;
+	for (NSUInteger i = 0; i < self.sources.count; i++) {
+		MADReceiptV3Source *source = self.sources[i];
+		MADExecutionSourceFact *fact = facts[i];
+		if (![source isKindOfClass:[MADReceiptV3Source class]]) return NO;
+		// Reuse the receipt v3 internal invariant: a source identity key id must
+		// match the execution-context key id (source_key_mismatch otherwise).
+		if (![source.identityKeyId isEqualToString:self.executionContextKeyId]) return NO;
+		// Observed source facts are ordered; each trusted token must describe the
+		// fact at the same position (source_driver_mismatch otherwise).
+		if (![source.driver isEqualToString:fact.driverToken]) return NO;
+	}
 	if (self.parameterDeclared == nil) return NO;
-	if (self.parameterDeclared.boolValue) {
+	BOOL declared = self.parameterDeclared.boolValue;
+	// Declaration facts are captured by the engine in the definition snapshot; the
+	// caller-supplied facts must agree with them rather than contradict them.
+	if (declared != self.definitionSnapshot.parameterDeclared) return NO;
+	if (self.parameterDeclarationDigest != nil &&
+		![self.parameterDeclarationDigest isEqualToString:self.definitionSnapshot.parameterDeclarationDigest]) {
+		return NO;
+	}
+	if (declared) {
 		if (!MADEDAIsLowerHex64(self.parameterDeclarationDigest)) return NO;
 		if (!MADEDAIsValidFingerprint(self.parameterValueFingerprint)) return NO;
+	} else if (self.parameterValueFingerprint != nil) {
+		return NO;
 	}
 	return YES;
 }

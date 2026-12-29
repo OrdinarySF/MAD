@@ -18,17 +18,18 @@
 //      definition digest and root node), its parameter declarations in declared
 //      order, and its stored source configuration in ordinal order.
 //    * Classic composed documents: the root query and every reachable query
-//      closure, each query's tables, all query fields with output key/index,
-//      ordered outputs for composing nodes, links, filters (including literal
-//      values), groups (weight order and field), sort, and the ordered active
-//      projection of each leaf query (layout field references, links, groups
-//      and upstream-required fields, ordered as the classic compiler orders
-//      them), plus every database's stored source configuration.
+//      closure, each query's owning database identifier, tables, all query
+//      fields with output key/index, ordered outputs for composing nodes,
+//      links, filters (including literal values), groups (weight order and
+//      field), sort, and the ordered active projection of each leaf query
+//      (layout field references, links, groups and upstream-required fields,
+//      ordered as the classic compiler orders them), plus every database's
+//      stored source configuration.
 //    * Classic single-query documents: the selected default query (the only
 //      query in its database; an ambiguous default query refuses) with the same
-//      query semantics, its ordered active-field projection and the classic
-//      50-row design cap policy, plus every database's stored source
-//      configuration.
+//      query semantics, its owning database identifier, its ordered active-field
+//      projection and the classic 50-row design cap policy, plus every
+//      database's stored source configuration.
 //
 //  Proven presentation exclusions (they do not enter the projection unless the
 //  actual execution path consumes them): section/band geometry and order,
@@ -85,7 +86,9 @@
 //                                  string(server), string(domain), string(url)]
 //        int64(rootQueryIdentifier)   (for classic: the default query)
 //        sequence(queries)        sorted by identifier:
-//                                 int64(identifier), string(name),
+//                                 int64(identifier),
+//                                 optionalInt(owningDatabaseID),
+//                                 string(name),
 //                                 bool(override), string(sqlSourceText),
 //                                 string(overrideText),
 //                                 sequence(tables) sorted by identifier:
@@ -142,6 +145,13 @@
 //  bytes are exposed so a trusted internal caller may derive opaque
 //  MAD-SOURCE-IDENTITY-V1 tokens with its own key; this engine never persists
 //  or derives a key, and offline observations never prove live permissions.
+//  A session-only connection override replaces the effective endpoint for this
+//  process without changing the stored configuration or transport settings, so
+//  the snapshot records only that an override is present.  Two different
+//  override endpoints can therefore share a stored-configuration digest; the
+//  effective binding cannot be established and compatibility reports
+//  EvidenceUnavailable with `session_source_override_evidence_unavailable`
+//  rather than claiming a match.
 //
 //  Source-context canonical byte stream:
 //    raw bytes "MAD-EXECUTION-SOURCE-CONTEXT-V1\n"
@@ -172,23 +182,29 @@
 //    definition mismatch -> definition_incompatible / execution_definition_mismatch;
 //    source context mismatch -> context_incompatible / source_context_mismatch;
 //    parameter declaration mismatch -> definition_incompatible /
-//      parameter_declaration_mismatch; missing facts -> EvidenceUnavailable
-//      with no category token and an *_evidence_unavailable reason.
+//      parameter_declaration_mismatch; an active session source override or
+//      missing facts -> EvidenceUnavailable with no category token and an
+//      *_evidence_unavailable reason.
 //
 //  MADExecutionProvenance is an immutable capture of the execution inputs that
 //  produced a result, and MADExecutionPreviewPromotionCreate evaluates whether a
 //  captured preview may become a new publication while preserving its original
 //  execution identity/time (new publication ID/time, never fabricated
-//  executedAt).  completeForPublication requires definition/source snapshots,
-//  a lowercase SHA-256 document revision, a fresh UUID execution identifier,
-//  a strict UTC executedAt, lowercase SHA-256 context keyId/binding, one
-//  trusted source token per observed source fact, an explicit parameterDeclared
-//  flag and, when parameters are declared, a lowercase SHA-256 declaration
-//  digest and a complete value fingerprint.  Promotion additionally requires
-//  the current definition, effective source context and parameter declaration
-//  to match, a new valid publication UUID distinct from the execution
-//  identifier and a publication date not earlier than executedAt.  No writer
-//  is changed by this header and no file is created or modified.
+//  executedAt).  completeForPublication requires definition/source snapshots
+//  with no active session source override, a lowercase SHA-256 document
+//  revision, a fresh UUID execution identifier, a strict UTC executedAt,
+//  lowercase SHA-256 context keyId/binding, one trusted source token per
+//  observed source fact in the same defined order with the matching driver
+//  token and a source identity keyId equal to the execution context keyId
+//  (the receipt v3 source_key_mismatch/source_driver_mismatch invariants), an
+//  explicit parameterDeclared flag coherent with the engine-captured definition
+//  snapshot, and, when parameters are declared, a matching lowercase SHA-256
+//  declaration digest and a complete value fingerprint (no fingerprint when
+//  undeclared).  Promotion additionally requires the current definition,
+//  effective source context and parameter declaration to match, a new valid
+//  publication UUID distinct from the execution identifier and a publication
+//  date not earlier than executedAt.  No writer is changed by this header and
+//  no file is created or modified.
 //
 
 #ifndef MAD_MADExecutionDefinition_h
@@ -270,6 +286,9 @@ typedef NS_ENUM(NSInteger, MADExecutionDefinitionErrorCode) {
 /// Lowercase SHA-256 of the canonical snapshot byte stream.
 @property (nonatomic, readonly, copy) NSString *digest;
 @property (nonatomic, readonly, copy) NSArray<MADExecutionSourceFact *> *sourceFacts;
+/// YES while a session-only source override is installed.  The override endpoint
+/// is not captured, so effective binding cannot be established from this snapshot;
+/// comparison and publication eligibility refuse rather than treat it as a match.
 @property (nonatomic, readonly) BOOL observedSessionConnectionOverride;
 - (instancetype)init NS_UNAVAILABLE;
 + (instancetype)new NS_UNAVAILABLE;
@@ -310,6 +329,8 @@ typedef NS_ENUM(NSInteger, MADExecutionCompatibilityOutcome) {
 									   capturedDocumentRevision:(nullable NSString *)capturedRevision;
 
 /// Compares a captured effective source-context snapshot with current facts.
+/// An active session connection override in either snapshot is reported as
+/// unavailable evidence (`session_source_override_evidence_unavailable`).
 + (MADExecutionCompatibilityResult *)evaluateCapturedSourceContext:(nullable MADExecutionSourceContextSnapshot *)captured
 												currentSourceContext:(nullable MADExecutionSourceContextSnapshot *)current;
 
@@ -338,7 +359,10 @@ typedef NS_ENUM(NSInteger, MADExecutionCompatibilityOutcome) {
 @property (nonatomic, readonly, copy, nullable) NSString *parameterDeclarationDigest;
 @property (nonatomic, readonly, strong, nullable) MADReceiptV3Fingerprint *parameterValueFingerprint;
 /// YES only when every fact needed to preserve this execution in a future v3
-/// publication is present and internally coherent.
+/// publication is present and internally coherent.  False for an active session
+/// source override, a source token whose key id or ordered driver disagrees with
+/// the execution context or observed facts, and declaration facts that
+/// contradict the captured definition snapshot or omit a required fingerprint.
 @property (nonatomic, readonly) BOOL completeForPublication;
 + (instancetype)new NS_UNAVAILABLE;
 
