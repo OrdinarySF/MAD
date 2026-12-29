@@ -62,6 +62,32 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable instancetype)verifiedSourceWithTable:(MADDataTableFast *)table
 										   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
+/// Engine-internal verified-result export source bound to the requested
+/// document query for presentation metadata (driver, SQL description, column
+/// names/tables/types/scales).  Rows, row count and column order still come
+/// exclusively from the verified table; the table's columns must resolve to
+/// the query's declared schema fields and agree on type family and scale.
+/// When `fullStreamFreshContentVerification` is NO the caller has already
+/// performed fresh whole-entry verification for this delivery boundary, so a
+/// full-stream reader revalidates identity/epoch without repeating the
+/// whole-file hash.  Existing D2B `verifiedSourceWithTable:` keeps the fresh
+/// full-stream verification default.
++ (nullable instancetype)verifiedSourceWithTable:(MADDataTableFast *)table
+										document:(id <MADDocumentDataProtocol>)document
+										   query:(nullable RptqQuery *)query
+				fullStreamFreshContentVerification:(BOOL)fullStreamFreshContentVerification
+										   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Cross-checks a loaded result table's logical columns, type families and
+/// decimal scales against the declared schema of the query that produced it,
+/// scoped by query identifier (0 selects the report root).  Shared by document
+/// result loading and the verified-result presentation binding so both apply
+/// one canonical definition check.
++ (BOOL)validateResultTable:(MADDataTableFast *)table
+			queryIdentifier:(int64_t)queryIdentifier
+				   document:(nullable id <MADDocumentDataProtocol>)document
+					  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
 /// The error every node-scoped read/export returns when the node has no committed
 /// result (it has not been refreshed).  Shared so the data exporters and the render
 /// exporters refuse an unrefreshed node the same way.

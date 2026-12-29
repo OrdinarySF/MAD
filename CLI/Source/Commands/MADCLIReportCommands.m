@@ -23,6 +23,7 @@
 #import "MADCLILabelsCommands.h"
 #import "MADCLIAuthoringSupport.h"
 #import "MADCLIQueryCommands.h"
+#import "MADCLIVerifiedDelivery.h"
 
 #import <MADAPI/MADDatabaseConnection.h>
 #import <MAD/MADDocumentDataProtocol.h>
@@ -73,6 +74,8 @@
 #import <MADFoundation/MADEndpointDescriptor.h>
 
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADSqlite3/MADDataTableFast.h>
+#import <MADSqlite3/MADVerifiedRowAccess.h>
 #import <MADMySQL/MADDatabaseConnectionMySql.h>
 #import <MADPostgres/MADDatabaseConnectionPostgres.h>
 #import <MADTdsClient/MADDatabaseConnectionSQLServer.h>
@@ -475,6 +478,83 @@ static NSError *MADCLIQueryError(NSString *message) {
 
 static NSString *MADCLITextOfObject(id object) {
 	return [object isKindOfClass: [NSString class]] ? object : @"";
+}
+
+static void MADCLICloseVerifiedSource(MADReportExportSource * _Nullable source) {
+	if (source == nil) return;
+	[source.fallbackTable closeConnections];
+}
+
+static MADCLIOutcome *MADCLIVerifiedFailureOutcome(MADCLIVerifiedDelivery * _Nullable delivery,
+												   MADReportExportSource * _Nullable source,
+												   NSError * _Nullable underlying,
+												   NSString *phase) {
+	MADCLICloseVerifiedSource(source);
+	if (delivery != nil) [delivery closeWithError:NULL];
+	NSError *wrapped = MADCLIVerifiedDeliveryError(underlying, phase);
+	return MADCLIOutcomeForFailure(wrapped, @"E_GENERATION", phase);
+}
+
+static BOOL MADCLICheckPublicationAge(MADCLIContext *context, NSDate *published, NSError **error) {
+	if (published == nil) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+										   @"The result has no verified publication time; refresh it.",
+										   @"result", nil, nil);
+		return NO;
+	}
+	NSError *ageError = nil;
+	NSNumber *maximum = [context.options integerForOptionNamed: @"max-age-seconds" minimum: 0
+													   maximum: NSIntegerMax error: &ageError];
+	if (maximum == nil) {
+		if (error) *error = ageError ?: MADCLIUsageError(@"--max-age-seconds needs a non-negative number.");
+		return NO;
+	}
+	NSTimeInterval age = -[published timeIntervalSinceNow];
+	if (age < -300) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+										   @"The publication time is in the future; the clock cannot be trusted.",
+										   @"result", nil, nil);
+		return NO;
+	}
+	if (age > maximum.doubleValue) {
+		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
+										   [NSString stringWithFormat: @"The result is %.0f seconds old; the limit is %@.",
+											age, maximum],
+										   @"result", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
+static BOOL MADCLICheckVerifiedResultAge(MADCLIContext *context, NSString *publishedAt, NSError **error) {
+	if (![context.options hasOptionNamed: @"max-age-seconds"]) return YES;
+	NSDate *published = publishedAt.length > 0
+		? MADPublicationManifestPublishedAt(@{ @"publishedAt": publishedAt }) : nil;
+	return MADCLICheckPublicationAge(context, published, error);
+}
+
+/// Acquires an optional trusted verified delivery for `url`.  Returns YES with
+/// `provisioned` NO for the ordinary receipt path; returns NO with an error
+/// when provisioning exists but was refused.  The caller owns a returned delivery.
+static BOOL MADCLIAcquireVerifiedDelivery(MADCLIContext *context,
+										  NSURL *url,
+										  MADCLIVerifiedDelivery * _Nullable * _Nullable deliveryOut,
+										  BOOL *provisionedOut,
+										  NSError **error) {
+	if (deliveryOut != NULL) *deliveryOut = nil;
+	if (provisionedOut != NULL) *provisionedOut = NO;
+	id<MADCLIVerifiedDeliveryProviding> provider = context.verifiedDeliveryProvider;
+	if (provider == nil) return YES;
+	NSError *providerError = nil;
+	MADCLIVerifiedDelivery *delivery = [provider verifiedDeliveryForDocumentAtURL: url error: &providerError];
+	if (delivery == nil && providerError == nil) return YES;
+	if (provisionedOut != NULL) *provisionedOut = YES;
+	if (delivery == nil) {
+		if (error != NULL) *error = providerError;
+		return NO;
+	}
+	if (deliveryOut != NULL) *deliveryOut = delivery;
+	return YES;
 }
 
 #pragma mark - Drivers and types
@@ -1702,7 +1782,7 @@ static NSDictionary *MADCLIResultJSONShellObject(NSArray<MADQueryColumn *> *colu
 	return object;
 }
 
-static NSDictionary *MADCLIResultSummaryObject(MADQueryResult *result, RptqQuery *query, NSString *structure) {
+static NSDictionary *MADCLIResultSummaryObject(MADQueryResult *result, RptqQuery *query, NSDictionary<NSString *, NSString *> *verification) {
 	NSMutableArray<NSDictionary *> *columns = [NSMutableArray arrayWithCapacity: result.columns.count];
 	for (MADQueryColumn *column in result.columns) {
 		[columns addObject: @{
@@ -1719,7 +1799,7 @@ static NSDictionary *MADCLIResultSummaryObject(MADQueryResult *result, RptqQuery
 		@"rowCount": @(result.rowCount),
 		@"columns": columns,
 		@"summary": @YES,
-		@"verification": MADCLIVerificationObject(structure, NO),
+		@"verification": verification ?: MADCLIVerificationObject(@"unavailable", NO),
 	};
 }
 
@@ -2097,8 +2177,73 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 
 		__block NSError *cacheDiagnosticError = nil;
 		__block NSString *cacheStructure = @"none";
+		NSDictionary *verifiedCacheObject = nil;
+		NSString *verifiedCacheText = nil;
+		MADCLIVerifiedDelivery *inspectDelivery = nil;
+		BOOL inspectVerifiedProvisioned = NO;
+		NSError *inspectProviderError = nil;
+		if (!MADCLIAcquireVerifiedDelivery(context, url, &inspectDelivery, &inspectVerifiedProvisioned, &inspectProviderError)) {
+			inspectVerifiedProvisioned = YES;
+			inspectDelivery = nil;
+		}
 		MADCLIGenerationPins *inspectPins = nil;
-		if (MADCLIDocumentIsHeadless(document)) {
+		if (inspectVerifiedProvisioned) {
+			NSString *cachePath = document.urlDataTableCache.path ?: @"";
+			NSString *verifiedCacheDetail = nil;
+			MADCLIVerifiedResultView *cacheView = nil;
+			NSError *cacheError = nil;
+			if (inspectDelivery != nil) {
+				NSArray<MADQLParameterDeclaration *> *declarations = nil;
+				NSError *declarationError = nil;
+				if (!MADPublicationParameterDeclarationsForDocument(document, &declarations, NULL, &declarationError)) {
+					cacheError = declarationError;
+				} else if (declarations.count > 0) {
+					verifiedCacheDetail = @"The cache is parameterized; read it with mad result or mad export using --param and --params.";
+				} else if (![inspectDelivery bindToDocumentAtURL: url document: document
+									   normalizedParameterValues: nil error: &cacheError]) {
+					verifiedCacheDetail = MADCLIVerifiedDetailText(cacheError);
+				} else {
+					cacheView = [inspectDelivery structureViewForQueryIdentifier: @"0" freshContent: NO error: &cacheError];
+					if (!cacheView.structurallyAvailable || cacheView.failureError != nil || cacheView.cancelled) {
+						cacheError = cacheView.failureError ?: cacheError;
+					}
+				}
+			} else {
+				cacheError = inspectProviderError;
+			}
+			if (verifiedCacheDetail == nil && cacheError == nil && cacheView != nil) {
+				NSNumber *observed = cacheView.observedRowCount ?: cacheView.declaredRowCount;
+				NSMutableDictionary *object = [NSMutableDictionary dictionary];
+				object[@"available"] = @YES;
+				object[@"generation"] = cacheView.generation ?: @"";
+				object[@"rowCount"] = observed ?: @0;
+				object[@"path"] = cachePath.length > 0 ? cachePath : [NSNull null];
+				object[@"publishedAt"] = cacheView.publishedAt.length > 0 ? cacheView.publishedAt : [NSNull null];
+				object[@"verification"] = MADCLIVerificationObjectForView(cacheView, NO);
+				verifiedCacheObject = [object copy];
+				NSString *published = cacheView.publishedAt.length > 0 ? cacheView.publishedAt : @"(unknown time)";
+				verifiedCacheText = [NSString stringWithFormat: @"  cache       generation %@, %lu rows, published %@\n",
+					cacheView.generation ?: @"?", (unsigned long)(observed ?: @0).unsignedLongValue, published];
+			} else {
+				if (verifiedCacheDetail == nil) {
+					verifiedCacheDetail = cacheView != nil
+						? MADCLIVerifiedSafeMessage(cacheError)
+						: MADCLIVerifiedDetailText(cacheError);
+				}
+				NSString *structureToken = cacheView != nil
+					? MADCLIVerificationObjectForView(cacheView, NO)[@"structure"]
+					: MADCLIVerificationStructureTokenForError(cacheError);
+				verifiedCacheObject = @{
+					@"available": @NO,
+					@"path": cachePath.length > 0 ? cachePath : [NSNull null],
+					@"verification": MADCLIVerificationObject(structureToken, NO),
+					@"detail": verifiedCacheDetail ?: @"Verification refused.",
+				};
+				verifiedCacheText = [NSString stringWithFormat: @"  cache       unavailable (%@)\n",
+					verifiedCacheDetail ?: @"Verification refused."];
+			}
+			[inspectDelivery closeWithError: NULL];
+		} else if (MADCLIDocumentIsHeadless(document)) {
 			inspectPins = [[MADCLIGenerationPins alloc] init];
 			NSURL *cacheDirectory = document.urlDataTableCache.URLByDeletingLastPathComponent;
 			NSError *lockError = nil;
@@ -2177,7 +2322,8 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 				}
 			}
 		}
-		cacheObject = MADCLICacheObject(document, cacheDiagnosticError, cacheStructure);
+		cacheObject = verifiedCacheObject != nil
+			? verifiedCacheObject : MADCLICacheObject(document, cacheDiagnosticError, cacheStructure);
 
 		NSMutableDictionary *graph = [NSMutableDictionary dictionary];
 		graph[@"type"] = composed ? @"composed" : @"standard";
@@ -2227,7 +2373,8 @@ static MADCLIOutcome *MADCLIInspectCommand(MADCLIContext *context, NSError **err
 		}
 		[out appendFormat: @"  layout      %lu sections, %lu elements\n",
 			(unsigned long)sections, (unsigned long)elements];
-		[out appendString: MADCLICacheText(document, cacheDiagnosticError)];
+		[out appendString: verifiedCacheText != nil
+			? verifiedCacheText : MADCLICacheText(document, cacheDiagnosticError)];
 	}
 
 	// The container object reads the store's header, so it is built while the
@@ -3156,13 +3303,6 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 								 NSDictionary<NSString *, id> *parameterValues,
 								 NSError **error) {
 	if (![context.options hasOptionNamed: @"max-age-seconds"]) return YES;
-	NSError *ageError = nil;
-	NSNumber *maximum = [context.options integerForOptionNamed: @"max-age-seconds" minimum: 0
-													   maximum: NSIntegerMax error: &ageError];
-	if (maximum == nil) {
-		if (error) *error = ageError ?: MADCLIUsageError(@"--max-age-seconds needs a non-negative number.");
-		return NO;
-	}
 	// Age is a property of the verified publication, never a file timestamp.
 	// If another writer replaced the receipt after this result was installed,
 	// its token is absent and the result is stale rather than newly fresh.
@@ -3200,82 +3340,16 @@ static BOOL MADCLICheckResultAge(MADCLIContext *context,
 		}
 		if (known) published = MADCLIManifestPublishedAt(manifest);
 	}
-	if (published == nil) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
-										   @"The result has no verified publication time; refresh it.",
-										   @"result", nil, nil);
-		return NO;
-	}
-	NSTimeInterval age = -[published timeIntervalSinceNow];
-	if (age < -300) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
-										   @"The publication time is in the future; the clock cannot be trusted.",
-										   @"result", nil, nil);
-		return NO;
-	}
-	if (age > maximum.doubleValue) {
-		if (error) *error = MADQLErrorMake(MADQLErrorInput, @"E_STALE",
-										   [NSString stringWithFormat: @"The result is %.0f seconds old; the limit is %@.",
-											age, maximum],
-										   @"result", nil, nil);
-		return NO;
-	}
-	return YES;
+	return MADCLICheckPublicationAge(context, published, error);
 }
 
-static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **error) {
-	NSURL *url = MADCLIDocumentURL(context);
-	MADCLIOutcome *failure = nil;
-	MADCLIDocument *cliDocument = MADCLIOpenDocument(context, url, &failure);
-	if (cliDocument == nil) return failure;
-	id <MADDocumentDataProtocol> document = cliDocument.document;
-	RptqDocument *model = document.activeDocumentModel;
-
-	RptqQuery *node = MADCLIResolveQuerySelection(context, model, &failure);
-	if (node == nil) return failure;
-
-	NSDictionary<NSString *, id> *parameterValues = nil;
-	NSError *parameterError = nil;
-	if (!MADCLIDocumentParameterValues(context, document, &parameterValues, &parameterError)) {
-		return MADCLIOutcomeForFailure(parameterError, @"E_BINDING", @"result");
-	}
-	MADCLIGenerationPins *pins = [[MADCLIGenerationPins alloc] init];
-
-	NSString *publicationStructure = @"legacy";
-	BOOL hasGeneration = [context.options hasOptionNamed: @"generation"];
-	if (hasGeneration) {
-		NSError *pinError = nil;
-		if (!MADCLIApplyGenerationPin(context, document, model, node, parameterValues, pins, &pinError)) {
-			return MADCLIOutcomeForFailure(pinError, @"E_GENERATION", @"read");
-		}
-		publicationStructure = @"verified";
-	} else {
-		NSDictionary *manifest = nil;
-		NSError *receiptError = nil;
-		if (!MADCLILoadCurrentReceipt(document, parameterValues, &manifest, pins, &receiptError)) {
-			return MADCLIOutcomeForFailure(receiptError, @"E_GENERATION", @"read");
-		}
-		publicationStructure = manifest != nil ? @"verified" : @"legacy";
-		// A node's in-memory result does not survive a reopen; the receipt's
-		// node generation is what makes `result --query N` work offline.
-		if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
-			NSDictionary *nodes = manifest[@"nodes"];
-			NSString *token = [nodes isKindOfClass: [NSDictionary class]]
-				? nodes[@(node.identifier).stringValue][@"generation"] : nil;
-			if (token.length > 0) {
-				NSError *installError = nil;
-				if (!MADCLIInstallGeneration(document, manifest, token, &installError)) {
-					return MADCLIOutcomeForFailure(installError, @"E_GENERATION", @"read");
-				}
-			}
-		}
-	}
-	if (!MADCLICheckResultAge(context, document, parameterValues, error)) return nil;
-
-	MADDataResult *published = [node isLayoutRootInDocument: model]
-		? document.currentResult : document.nodeResults[@(node.identifier)];
-	if (published == nil) return MADCLINoResultFailure();
-
+static MADCLIOutcome *MADCLIResultDeliverPrepared(MADCLIContext *context,
+												   RptqQuery *node,
+												   MADReportExportSource *source,
+												   NSString *generation,
+												   NSDictionary<NSString *, NSString *> *summaryVerification,
+												   BOOL (^ _Nullable revalidate)(NSError **),
+												   NSError **error) {
 	NSString *format = MADCLIResultFormat(context, error);
 	if (format == nil) return MADCLIOutcomeForFailure(error ? *error : nil, @"E_USAGE", @"parse");
 	if (([context.options hasOptionNamed: @"vertical"] || [context.options hasOptionNamed: @"width"]) &&
@@ -3287,19 +3361,8 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 		return MADCLIUsageFailure(@"--format json is not streamable; use ndjson for --out -.");
 	}
 
-	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
-	NSError *sourceError = nil;
-	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document
-																		query: exportQuery
-																		error: &sourceError];
-	if (source == nil) {
-		NSString *fallback = ([sourceError.domain isEqualToString: @"MADReportExport"] &&
-							  sourceError.code == 3) ? @"E_NO_RESULT" : @"E_QUERY";
-		return MADCLIOutcomeForFailure(sourceError, fallback, @"read");
-	}
 	NSArray<MADQueryColumn *> *allColumns = MADCLIColumnsFromSource(source);
-	MADQueryResult *metadata = MADCLIMetadataResult(allColumns, source.numberOfRows, NO,
-													source.result.identifier);
+	MADQueryResult *metadata = MADCLIMetadataResult(allColumns, source.numberOfRows, NO, generation);
 
 	BOOL limitExplicit = [context.options hasOptionNamed: @"limit"];
 	long long limit = 0;
@@ -3334,7 +3397,7 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			if (selected == nil) return MADCLIUsageFailure(MADCLIErrorText(columnError));
 			displayed = MADCLIMetadataResult(selected, metadata.rowCount, NO, metadata.generation);
 		}
-		NSDictionary *summaryObject = MADCLIResultSummaryObject(displayed, node, publicationStructure);
+		NSDictionary *summaryObject = MADCLIResultSummaryObject(displayed, node, summaryVerification);
 
 		NSString *outOption = [context.options stringForOptionNamed: @"out"];
 		NSString *resolvedOut = outOption.length > 0 ? [context resolvePath: outOption] : nil;
@@ -3351,6 +3414,10 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 																  message: [NSString stringWithFormat:
 																			@"The destination '%@' already exists.", resolvedOut]
 																	phase: @"output"]];
+			}
+			NSError *revalidateError = nil;
+			if (revalidate != nil && !revalidate(&revalidateError)) {
+				return MADCLIOutcomeForFailure(MADCLIVerifiedDeliveryError(revalidateError, @"read"), @"E_GENERATION", @"read");
 			}
 			NSError *directoryError = nil;
 			if (![[NSFileManager defaultManager] createDirectoryAtURL: [NSURL fileURLWithPath: resolvedOut].URLByDeletingLastPathComponent
@@ -3374,6 +3441,10 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 				@"bytes": @(data.length),
 				@"rowCount": @(displayed.rowCount),
 			}];
+		}
+		NSError *revalidateError = nil;
+		if (revalidate != nil && !revalidate(&revalidateError)) {
+			return MADCLIOutcomeForFailure(MADCLIVerifiedDeliveryError(revalidateError, @"read"), @"E_GENERATION", @"read");
 		}
 		if (context.jsonRequested) return [MADCLIOutcome successWithBody: summaryObject];
 		[context writeLine: [NSString stringWithFormat: @"query       #%lld \"%@\"",
@@ -3448,12 +3519,13 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 
 	NSError *outputError = nil;
 	MADCLIOutcome *outcome = nil;
+	NSString *displayedGeneration = generation ?: source.result.identifier;
 
 	if (dataFormat) {
 		NSString *rowsMarker = [NSString stringWithFormat: @"__MADCLI_ROWS_%@__", NSUUID.UUID.UUIDString];
 		NSDictionary *bodyShell = MADCLIResultJSONShellObject(selectedColumns,
 															  sliceTotal, sliceReturned, sliceTruncated,
-															  source.result.identifier, node, rowsMarker);
+															  displayedGeneration, node, rowsMarker);
 		MADCLINextRow nextRow = ^NSArray * _Nullable(NSError * _Nullable __autoreleasing *rowError) {
 			return [cursor nextRowWithError: rowError];
 		};
@@ -3466,13 +3538,23 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 				NSDictionary *envelopeShell = [shellOutcome envelopeForCommand: context.commandPath];
 				outcome = [MADCLIOutcome success];
 				outcome.JSONStreamWriter = ^BOOL(FILE *output, NSError * _Nullable __autoreleasing *streamError) {
-					NSError *writeError = MADCLIWriteContentAtomicallyToStdout(output, ^NSError * _Nullable(FILE *file) {
-						return [MADCLIRowWriter writeJSONForColumns: selectedColumns
-													   shellObject: envelopeShell
-														rowsMarker: rowsMarker
-														   nextRow: nextRow
-															toFile: file];
-					});
+					NSError *writeError = MADCLIWriteContentAtomicallyToStdoutWithValidation(output,
+						^NSError * _Nullable(FILE *file) {
+							return [MADCLIRowWriter writeJSONForColumns: selectedColumns
+														   shellObject: envelopeShell
+															rowsMarker: rowsMarker
+															   nextRow: nextRow
+																toFile: file];
+						},
+						^NSError * _Nullable(void) {
+							if (revalidate == nil) return nil;
+							MADVerifiedRowAccessRunTestInterlock(@"json_stdout_before_final_revalidation");
+							NSError *revalidateError = nil;
+							if (!revalidate(&revalidateError)) {
+								return MADCLIVerifiedDeliveryError(revalidateError, @"output");
+							}
+							return nil;
+						});
 					[cursor close];
 					if (writeError != nil) {
 						if (streamError != NULL) *streamError = writeError;
@@ -3485,10 +3567,15 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 					NSError *writeError = [MADCLIRowWriter writeJSONForColumns: selectedColumns
 																shellObject: bodyShell
 																 rowsMarker: rowsMarker
-																	nextRow: nextRow
+																	 nextRow: nextRow
 																	 toFile: file];
 					[cursor close];
-					return writeError;
+					if (writeError != nil) return writeError;
+					NSError *revalidateError = nil;
+					if (revalidate != nil && !revalidate(&revalidateError)) {
+						return MADCLIVerifiedDeliveryError(revalidateError, @"output");
+					}
+					return nil;
 				};
 				outcome = MADCLIDeliverContent(context, @"json", sliceTotal, sliceReturned, content, &outputError);
 			}
@@ -3511,7 +3598,12 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 															   toFile: file];
 				}
 				[cursor close];
-				return writeError;
+				if (writeError != nil) return writeError;
+				NSError *revalidateError = nil;
+				if (revalidate != nil && !revalidate(&revalidateError)) {
+					return MADCLIVerifiedDeliveryError(revalidateError, @"output");
+				}
+				return nil;
 			};
 			outcome = MADCLIDeliverContent(context, format, sliceTotal, sliceReturned, content, &outputError);
 		}
@@ -3555,6 +3647,10 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 			}
 			[pageCursor close];
 			if (readError != nil) return readError;
+			NSError *revalidateError = nil;
+			if (revalidate != nil && !revalidate(&revalidateError)) {
+				return MADCLIVerifiedDeliveryError(revalidateError, @"output");
+			}
 			return [MADCLITableWriter writeColumns: selected
 											  rows: pageRows
 											 total: total
@@ -3574,6 +3670,170 @@ static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **erro
 		return MADCLIOutcomeForFailure(outputError, @"E_OUTPUT", @"output");
 	}
 	return outcome;
+}
+
+static MADCLIOutcome *MADCLIResultCommand(MADCLIContext *context, NSError **error) {
+	NSURL *url = MADCLIDocumentURL(context);
+	MADCLIOutcome *failure = nil;
+	MADCLIDocument *cliDocument = MADCLIOpenDocument(context, url, &failure);
+	if (cliDocument == nil) return failure;
+	id <MADDocumentDataProtocol> document = cliDocument.document;
+	RptqDocument *model = document.activeDocumentModel;
+
+	RptqQuery *node = MADCLIResolveQuerySelection(context, model, &failure);
+	if (node == nil) return failure;
+
+	NSDictionary<NSString *, id> *parameterValues = nil;
+	NSError *parameterError = nil;
+	if (!MADCLIDocumentParameterValues(context, document, &parameterValues, &parameterError)) {
+		return MADCLIOutcomeForFailure(parameterError, @"E_BINDING", @"result");
+	}
+
+	MADCLIVerifiedDelivery *verifiedDelivery = nil;
+	BOOL verifiedProvisioned = NO;
+	NSError *providerError = nil;
+	if (!MADCLIAcquireVerifiedDelivery(context, url, &verifiedDelivery, &verifiedProvisioned, &providerError)) {
+		return MADCLIVerifiedFailureOutcome(nil, nil, providerError, @"read");
+	}
+	if (verifiedProvisioned) {
+		MADCLIVerifiedDelivery *delivery = verifiedDelivery;
+		NSError *deliveryError = nil;
+		if (![delivery bindToDocumentAtURL: url document: document
+				  normalizedParameterValues: parameterValues error: &deliveryError]) {
+			return MADCLIVerifiedFailureOutcome(delivery, nil, deliveryError, @"read");
+		}
+		BOOL rootSelected = [node isLayoutRootInDocument: model];
+		NSString *queryIdentifier = rootSelected ? @"0"
+			: [NSString stringWithFormat: @"%lld", (long long)node.identifier];
+		RptqQuery *exportQuery = rootSelected ? nil : node;
+		if (![delivery hasEntryForQueryIdentifier: queryIdentifier]) {
+			NSError *missing = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+				@"The requested result is not part of the verified publication.", @"read", nil, nil);
+			return MADCLIVerifiedFailureOutcome(delivery, nil, missing, @"read");
+		}
+		BOOL hasGeneration = [context.options hasOptionNamed: @"generation"];
+		NSString *requestedGeneration = hasGeneration
+			? [context.options stringForOptionNamed: @"generation"] : nil;
+		if (hasGeneration && requestedGeneration.length == 0) {
+			[delivery closeWithError: NULL];
+			return MADCLIOutcomeForFailure(MADCLIUsageError(@"--generation needs a token."), @"E_GENERATION", @"read");
+		}
+		if (![delivery validateRequestedGeneration: requestedGeneration
+								forQueryIdentifier: queryIdentifier error: &deliveryError]) {
+			return MADCLIVerifiedFailureOutcome(delivery, nil, deliveryError, @"read");
+		}
+		if (!MADCLICheckVerifiedResultAge(context, delivery.publishedAt, &deliveryError)) {
+			[delivery closeWithError: NULL];
+			return MADCLIOutcomeForFailure(deliveryError, @"E_STALE", @"read");
+		}
+		BOOL summary = [context.options hasOptionNamed: @"summary"];
+		if (summary) {
+			MADCLIVerifiedResultView *view = [delivery structureViewForQueryIdentifier: queryIdentifier
+																		 freshContent: NO
+																				error: &deliveryError];
+			if (!view.structurallyAvailable || view.failureError != nil || view.cancelled) {
+				return MADCLIVerifiedFailureOutcome(delivery, nil, view.failureError ?: deliveryError, @"read");
+			}
+			MADReportExportSource *source = [delivery newPresentationSourceForQueryIdentifier: queryIdentifier
+																					document: document
+																					   query: exportQuery
+																			   structureView: view
+																					   error: &deliveryError];
+			if (source == nil) {
+				return MADCLIVerifiedFailureOutcome(delivery, nil, deliveryError, @"read");
+			}
+			MADCLIOutcome *outcome = MADCLIResultDeliverPrepared(context, node, source, view.generation,
+				MADCLIVerificationObjectForView(view, NO),
+				^BOOL(NSError **revalidateError) {
+					return [delivery revalidateView: view error: revalidateError];
+				}, error);
+			MADCLICloseVerifiedSource(source);
+			[delivery closeWithError: NULL];
+			return outcome;
+		}
+		MADCLIVerifiedResultView *view = [delivery consumeViewForQueryIdentifier: queryIdentifier
+																  freshContent: YES
+																		 error: &deliveryError];
+		if (!view.mayConsumeRows || view.failureError != nil || view.cancelled) {
+			return MADCLIVerifiedFailureOutcome(delivery, nil, view.failureError ?: deliveryError, @"read");
+		}
+		MADReportExportSource *source = [delivery newExportSourceForQueryIdentifier: queryIdentifier
+																		 document: document
+																			query: exportQuery
+																	  consumeView: view
+																			error: &deliveryError];
+		if (source == nil) {
+			return MADCLIVerifiedFailureOutcome(delivery, nil, deliveryError, @"read");
+		}
+		MADCLIOutcome *outcome = MADCLIResultDeliverPrepared(context, node, source, view.generation,
+			MADCLIVerificationObjectForView(view, NO),
+			^BOOL(NSError **revalidateError) {
+				return [delivery revalidateView: view error: revalidateError];
+			}, error);
+		if (outcome != nil && outcome.JSONStreamWriter != nil) {
+			MADCLIJSONStreamWriter originalWriter = outcome.JSONStreamWriter;
+			outcome.JSONStreamWriter = ^BOOL(FILE *output, NSError * _Nullable __autoreleasing *streamError) {
+				BOOL ok = originalWriter(output, streamError);
+				MADCLICloseVerifiedSource(source);
+				[delivery closeWithError: NULL];
+				return ok;
+			};
+		} else {
+			MADCLICloseVerifiedSource(source);
+			[delivery closeWithError: NULL];
+		}
+		return outcome;
+	}
+
+	MADCLIGenerationPins *pins = [[MADCLIGenerationPins alloc] init];
+
+	NSString *publicationStructure = @"legacy";
+	BOOL hasGeneration = [context.options hasOptionNamed: @"generation"];
+	if (hasGeneration) {
+		NSError *pinError = nil;
+		if (!MADCLIApplyGenerationPin(context, document, model, node, parameterValues, pins, &pinError)) {
+			return MADCLIOutcomeForFailure(pinError, @"E_GENERATION", @"read");
+		}
+		publicationStructure = @"verified";
+	} else {
+		NSDictionary *manifest = nil;
+		NSError *receiptError = nil;
+		if (!MADCLILoadCurrentReceipt(document, parameterValues, &manifest, pins, &receiptError)) {
+			return MADCLIOutcomeForFailure(receiptError, @"E_GENERATION", @"read");
+		}
+		publicationStructure = manifest != nil ? @"verified" : @"legacy";
+		// A node's in-memory result does not survive a reopen; the receipt's
+		// node generation is what makes `result --query N` work offline.
+		if (![node isLayoutRootInDocument: model] && document.nodeResults[@(node.identifier)] == nil) {
+			NSDictionary *nodes = manifest[@"nodes"];
+			NSString *token = [nodes isKindOfClass: [NSDictionary class]]
+				? nodes[@(node.identifier).stringValue][@"generation"] : nil;
+			if (token.length > 0) {
+				NSError *installError = nil;
+				if (!MADCLIInstallGeneration(document, manifest, token, &installError)) {
+					return MADCLIOutcomeForFailure(installError, @"E_GENERATION", @"read");
+				}
+			}
+		}
+	}
+	if (!MADCLICheckResultAge(context, document, parameterValues, error)) return nil;
+
+	MADDataResult *published = [node isLayoutRootInDocument: model]
+		? document.currentResult : document.nodeResults[@(node.identifier)];
+	if (published == nil) return MADCLINoResultFailure();
+
+	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
+	NSError *sourceError = nil;
+	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document
+																		query: exportQuery
+																		error: &sourceError];
+	if (source == nil) {
+		NSString *fallback = ([sourceError.domain isEqualToString: @"MADReportExport"] &&
+							  sourceError.code == 3) ? @"E_NO_RESULT" : @"E_QUERY";
+		return MADCLIOutcomeForFailure(sourceError, fallback, @"read");
+	}
+	return MADCLIResultDeliverPrepared(context, node, source, source.result.identifier,
+		MADCLIVerificationObject(publicationStructure, NO), nil, error);
 }
 
 #pragma mark - export and write
@@ -3654,6 +3914,12 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		return MADCLIOutcomeForFailure(parameterError, @"E_BINDING", @"export");
 	}
 	MADCLIGenerationPins *pins = [[MADCLIGenerationPins alloc] init];
+	MADCLIVerifiedDelivery *verifiedDelivery = nil;
+	MADCLIVerifiedResultView *verifiedConsumeView = nil;
+	MADReportExportSource *verifiedSource = nil;
+	BOOL verifiedPath = NO;
+	NSString *verifiedGeneration = nil;
+	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
 
 	// Presentation options are validated before a live refresh or credential
 	// acquisition so a request that cannot be rendered never touches a source.
@@ -3707,6 +3973,90 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			}
 		}
 	}
+	if (context.verifiedDeliveryProvider != nil) {
+		NSError *providerError = nil;
+		MADCLIVerifiedDelivery *candidate = [context.verifiedDeliveryProvider
+			verifiedDeliveryForDocumentAtURL: url error: &providerError];
+		if (candidate != nil || providerError != nil) {
+			if (candidate == nil) {
+				return MADCLIVerifiedFailureOutcome(nil, nil, providerError, @"read");
+			}
+			verifiedDelivery = candidate;
+			verifiedPath = YES;
+		}
+	}
+	if (verifiedPath) {
+		for (NSString *option in @[ @"store", @"credential-map", @"credential-dir", @"prompt",
+									@"credentials-stdin", @"password-stdin", @"user", @"expect-endpoint",
+									@"source", @"host", @"port", @"database",
+									@"transport", @"server-name", @"trust", @"ca" ]) {
+			if ([context.options hasOptionNamed: option]) {
+				[verifiedDelivery closeWithError: NULL];
+				return MADCLIUsageFailure(@"Verified-result exports are offline; omit credential and transport options.");
+			}
+		}
+		if (!cached && !hasGeneration) {
+			[verifiedDelivery closeWithError: NULL];
+			NSError *liveUnsupported = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+				@"Verified-result export is offline; use --cached or --generation to export the verified result.",
+				@"export", nil, nil);
+			return MADCLIOutcomeForFailure(liveUnsupported, @"E_UNSUPPORTED", @"export");
+		}
+		NSError *verifiedError = nil;
+		if (![verifiedDelivery bindToDocumentAtURL: url document: document
+						 normalizedParameterValues: parameterValues error: &verifiedError]) {
+			return MADCLIVerifiedFailureOutcome(verifiedDelivery, nil, verifiedError, @"read");
+		}
+		BOOL rootSelected = [node isLayoutRootInDocument: model];
+		NSString *queryIdentifier = rootSelected ? @"0"
+			: [NSString stringWithFormat: @"%lld", (long long)node.identifier];
+		if (![verifiedDelivery hasEntryForQueryIdentifier: queryIdentifier]) {
+			NSError *missing = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+				@"The requested result is not part of the verified publication.", @"read", nil, nil);
+			return MADCLIVerifiedFailureOutcome(verifiedDelivery, nil, missing, @"read");
+		}
+		NSString *requestedGeneration = hasGeneration
+			? [context.options stringForOptionNamed: @"generation"] : nil;
+		if (hasGeneration && requestedGeneration.length == 0) {
+			[verifiedDelivery closeWithError: NULL];
+			return MADCLIOutcomeForFailure(MADCLIUsageError(@"--generation needs a token."), @"E_GENERATION", @"read");
+		}
+		if (![verifiedDelivery validateRequestedGeneration: requestedGeneration
+										 forQueryIdentifier: queryIdentifier error: &verifiedError]) {
+			return MADCLIVerifiedFailureOutcome(verifiedDelivery, nil, verifiedError, @"read");
+		}
+		BOOL supportsVerified = [exporterClass respondsToSelector: @selector(supportsVerifiedDataExport)] &&
+			[exporterClass supportsVerifiedDataExport];
+		if (!supportsVerified) {
+			[verifiedDelivery closeWithError: NULL];
+			NSError *unsupported = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+				[NSString stringWithFormat:
+					@"--format %@ is not available for verified delivery; verified export supports data formats only.", format],
+				@"export", nil, nil);
+			return MADCLIOutcomeForFailure(unsupported, @"E_UNSUPPORTED", @"export");
+		}
+		if (!MADCLICheckVerifiedResultAge(context, verifiedDelivery.publishedAt, &verifiedError)) {
+			[verifiedDelivery closeWithError: NULL];
+			return MADCLIOutcomeForFailure(verifiedError, @"E_STALE", @"result");
+		}
+		verifiedConsumeView = [verifiedDelivery consumeViewForQueryIdentifier: queryIdentifier
+																freshContent: YES error: &verifiedError];
+		if (!verifiedConsumeView.mayConsumeRows || verifiedConsumeView.failureError != nil ||
+			verifiedConsumeView.cancelled) {
+			return MADCLIVerifiedFailureOutcome(verifiedDelivery, nil,
+				verifiedConsumeView.failureError ?: verifiedError, @"read");
+		}
+		verifiedSource = [verifiedDelivery newExportSourceForQueryIdentifier: queryIdentifier
+																	document: document
+																	   query: exportQuery
+																 consumeView: verifiedConsumeView
+																	   error: &verifiedError];
+		if (verifiedSource == nil) {
+			return MADCLIVerifiedFailureOutcome(verifiedDelivery, nil, verifiedError, @"read");
+		}
+		verifiedGeneration = verifiedConsumeView.generation;
+	}
+	if (!verifiedPath) {
 	if (hasGeneration) {
 		NSError *pinError = nil;
 		if (!MADCLIApplyGenerationPin(context, document, model, node, parameterValues, pins, &pinError)) {
@@ -3767,6 +4117,7 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			return outcome;
 		}
 	}
+	}
 
 	// Report presentation was validated and applied to the working store before
 	// any live access; reapply after the result is ready in case the refresh
@@ -3774,6 +4125,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 	if (labelCatalog != nil) {
 		NSError *labelError = nil;
 		if (!MADCLIApplyLabelCatalog(document, labelCatalog, &labelError)) {
+			if (verifiedPath) {
+				MADCLICloseVerifiedSource(verifiedSource);
+				[verifiedDelivery closeWithError: NULL];
+			}
 			return MADCLIOutcomeForFailure(labelError, @"E_LAYOUT", @"labels");
 		}
 	}
@@ -3784,6 +4139,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 									 withIntermediateDirectories: YES
 													  attributes: nil
 														   error: &directoryError]) {
+			if (verifiedPath) {
+				MADCLICloseVerifiedSource(verifiedSource);
+				[verifiedDelivery closeWithError: NULL];
+			}
 			return MADCLIOutcomeForFailure(directoryError, @"E_OUTPUT", @"output");
 		}
 	}
@@ -3800,11 +4159,10 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		stagedURL = [destinationDirectory URLByAppendingPathComponent: MADPublicationNewExportStagingFileName()];
 		deliveryURL = stagedURL;
 	}
-	RptqQuery *exportQuery = [node isLayoutRootInDocument: model] ? nil : node;
-	NSString *publishedGeneration =
-		node && ![node isLayoutRootInDocument: model]
-		? document.nodeResults[@(node.identifier)].identifier
-		: document.currentResult.identifier;
+	NSString *publishedGeneration = verifiedPath ? (verifiedGeneration ?: @"")
+		: (exportQuery != nil
+			? document.nodeResults[@(node.identifier)].identifier
+			: document.currentResult.identifier);
 	NSError *exportError = nil;
 	BOOL exported = NO;
 	// A SIGINT/SIGTERM during the export requests cooperative cancellation: the
@@ -3823,6 +4181,19 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		if (getenv("MAD_CLI_TEST_FAIL_EXPORT") != NULL) {
 			exportError = MADQLErrorMake(MADQLErrorOutput, @"E_OUTPUT",
 										 @"Injected export failure.", @"export", nil, nil);
+		} else if (verifiedPath) {
+			if ([exporter respondsToSelector: @selector(exportDocument:query:exportSource:toURL:options:error:)]) {
+				exported = [exporter exportDocument: document
+											  query: exportQuery
+									   exportSource: verifiedSource
+											  toURL: deliveryURL
+											options: options
+											  error: &exportError];
+			} else {
+				exportError = MADQLErrorMake(MADQLErrorUnsupported, @"E_UNSUPPORTED",
+					@"This exporter cannot consume a verified result source.", @"export", nil, nil);
+				exported = NO;
+			}
 		} else if (exportQuery != nil &&
 			[exporter respondsToSelector: @selector(exportDocument:query:toURL:options:error:)]) {
 			exported = [exporter exportDocument: document
@@ -3839,15 +4210,29 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 				exported = NO;
 				exportError = [exportCancellation cancelledError];
 			} else {
-				NSError *publishError = nil;
-				if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
+				NSError *verifiedRevalidateError = nil;
+				if (verifiedConsumeView != nil &&
+					![verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError]) {
 					[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
 					exported = NO;
-					exportError = publishError;
+					exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
+				} else {
+					NSError *publishError = nil;
+					if (!MADCLIReplaceOutputFile(stagedURL, outURL, &publishError)) {
+						[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+						exported = NO;
+						exportError = publishError;
+					}
 				}
 			}
 		} else if (!exported && stagedURL != nil) {
 			[[NSFileManager defaultManager] removeItemAtURL: stagedURL error: NULL];
+		} else if (exported && stagedURL == nil && verifiedConsumeView != nil) {
+			NSError *verifiedRevalidateError = nil;
+			if (![verifiedDelivery revalidateView: verifiedConsumeView error: &verifiedRevalidateError]) {
+				exported = NO;
+				exportError = MADCLIVerifiedDeliveryError(verifiedRevalidateError, @"output");
+			}
 		}
 	} @finally {
 		[MADReportExportCancellation popCurrentCancellation];
@@ -3859,6 +4244,8 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 		receivedSignalValue = [signalMonitor finish];
 #endif
 	}
+	MADCLICloseVerifiedSource(verifiedSource);
+	if (verifiedDelivery != nil) [verifiedDelivery closeWithError: NULL];
 #if !defined(_WIN32)
 	if (receivedSignalValue != 0) {
 		MADCLIReraiseExportInterrupt(receivedSignalValue);
@@ -3877,10 +4264,24 @@ static MADCLIOutcome *MADCLIExportCommand(MADCLIContext *context, NSError **erro
 			failure = [NSError errorWithDomain: failure.domain code: failure.code userInfo: userInfo];
 		}
 		MADCLIOutcome *outcome = MADCLIOutcomeForFailure(failure, @"E_OUTPUT", @"export");
-		MADDataResult *available = exportQuery != nil
-			? document.nodeResults[@(exportQuery.identifier)] : document.currentResult;
-		outcome.body = @{ @"available": available != nil
-			? (id)MADCLIGenerationObject(available) : (id)[NSNull null] };
+		id availableObject = [NSNull null];
+		if (verifiedPath) {
+			if (verifiedConsumeView != nil && verifiedConsumeView.mayConsumeRows &&
+				verifiedConsumeView.failureError == nil && !verifiedConsumeView.cancelled) {
+				NSNumber *count = verifiedConsumeView.observedRowCount ?: verifiedConsumeView.declaredRowCount;
+				availableObject = @{
+					@"generation": verifiedGeneration ?: @"",
+					@"rowCount": count ?: @0,
+					@"publishedAt": verifiedDelivery.publishedAt.length > 0
+						? verifiedDelivery.publishedAt : [NSNull null],
+				};
+			}
+		} else {
+			MADDataResult *available = exportQuery != nil
+				? document.nodeResults[@(exportQuery.identifier)] : document.currentResult;
+			if (available != nil) availableObject = MADCLIGenerationObject(available);
+		}
+		outcome.body = @{ @"available": availableObject };
 		return outcome;
 	}
 

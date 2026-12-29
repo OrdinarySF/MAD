@@ -78,6 +78,10 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 	return nil;
 }
 
++ (BOOL)supportsVerifiedDataExport {
+	return YES;
+}
+
 - (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
@@ -90,9 +94,26 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
 				 error:(NSError * _Nullable __autoreleasing *)error {
-
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: error];
 	if (source == nil) return NO;
+	return [self exportDocument: document query: query exportSource: source toURL: url options: options error: error];
+}
+
+- (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
+				 query:(nullable RptqQuery *)query
+		  exportSource:(MADReportExportSource *)source
+				 toURL:(NSURL *)url
+			   options:(MADReportExportOptions)options
+				 error:(NSError * _Nullable __autoreleasing *)error {
+	(void)query;
+	(void)document;
+	if (source == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport" code: 7
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The CSV export requires an export source.", @"Error when the CSV exporter is called without an export source.") }];
+		}
+		return NO;
+	}
 
 	MADReportExportWriter *writer = [MADReportExportWriter streamingWriterToURL: url error: error];
 	if (writer == nil) return NO;

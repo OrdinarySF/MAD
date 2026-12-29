@@ -326,6 +326,40 @@ assemble_cli() {
 	local cli_sources
 	cli_sources="$(find "${REPO_ROOT}/CLI/Source" -name '*.m' -type f | sort)"
 
+	if [[ -n "${test_hook_flags}" ]]; then
+		# Test-only verified-delivery entry (R1.0D3B): the real CLI sources
+		# plus a test main that provisions synthetic v3 publications and
+		# attaches a trusted provider.  Never built by ordinary configurations.
+		local harness_sources
+		harness_sources="$(find "${REPO_ROOT}/CLI/Source" -name '*.m' -type f ! -name 'main.m' | sort)"
+		xcrun --sdk macosx clang \
+			-fobjc-arc -g -O2 ${test_hook_flags} \
+			-target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
+			-I "${PRODUCTS}/include" \
+			-I "${REPO_ROOT}/CLI/Source" \
+			-I "${REPO_ROOT}/CLI/Source/Core" \
+			-I "${REPO_ROOT}/CLI/Source/Commands" \
+			-I "${REPO_ROOT}/CLI/Source/Output" \
+			-I "${REPO_ROOT}/CLI/Source/Credentials" \
+			-I "${REPO_ROOT}/CLI/Source/Authoring" \
+			-I "${REPO_ROOT}/MAD/Source" \
+			-I "${REPO_ROOT}/MAD/Source/MADQL" \
+			-I "${REPO_ROOT}/MADDesigner/Source" \
+			-I "${REPO_ROOT}/MADDesigner/Source/MADStoreLegacy" \
+			-I "${REPO_ROOT}/MADDesigner/Resources/MADFileDefinition" \
+			-F "${cli_frameworks}" \
+			$(framework_flags) \
+			-framework CoreData \
+			-framework CoreGraphics \
+			-framework AppKit \
+			-Wl,-rpath,@executable_path/Frameworks \
+			${harness_sources} \
+			"${REPO_ROOT}/CLI/Tests/MADVerifiedDeliveryHarness.m" \
+			"${TRANSFORMERS[@]}" \
+			"${LEGACY_SOURCES[@]}" \
+			-o "${cli_dir}/mad-verified-delivery-harness"
+	fi
+
 	# shellcheck disable=SC2046,SC2086
 	xcrun --sdk macosx clang \
 		-fobjc-arc \
@@ -380,6 +414,9 @@ assemble_cli() {
 		codesign --force --sign - "${cli_frameworks}/${fw}.framework" >/dev/null 2>&1
 	done
 	codesign --force --sign - "${cli_bin}" >/dev/null 2>&1
+	if [[ -n "${test_hook_flags}" ]]; then
+		codesign --force --sign - "${cli_dir}/mad-verified-delivery-harness" >/dev/null 2>&1 || true
+	fi
 
 	echo "==> Built: ${cli_bin}"
 	echo "    Run:  ${cli_bin} version"

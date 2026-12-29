@@ -1576,7 +1576,7 @@ scope was added.
 - **Tier 0/documentation:** `check_links.py`, `check_registers.py`, `check_registers_test.py`, `check_site_facts.py`, localization `audit.py` (0 new findings), `sync_catalog.py --check`, `check_translations.py --require-complete`, `check_source_lists.py`, `versions.py check` and `check_mad_skills.py` all passed after the correction documentation update.
 - **Evidence:** sanitized PR #148 artifacts updated at the final documentation-only PR head and identify tested source commit `8b425f033...`; complete raw correction logs and the private correction review are retained under `/Users/michael/Projects/Reports-Evidence/mad-r1.0d2b/correction/`. Remaining limitations: `DESIGN-014` automatic adapter/snapshot-cost acceptance remains with Michael; residual same-inode after-last-check mutation is unchanged; no D3–D6 surface is activated.
 
-### R1.0D3A shared verified-result availability observation and consumption (2026-12-28, branch `feat/r10d3a-result-availability`, initial implementation/test commit `781f0d837`, PR #151 correction/tested source `74bbd9308`, base `6412be583`, in review)
+### R1.0D3A shared verified-result availability observation and consumption (2026-12-28, branch `feat/r10d3a-result-availability`, initial implementation/test commit `781f0d837`, PR #151 correction/tested source `74bbd9308`, base `6412be583`, merged in PR #151 at `bfae2a299`)
 
 The R1.0D3A assignment implements the first internal shared consumer of the
 merged D2B verified-result handle (PR #148 merged at `301be271e`): one engine
@@ -1752,7 +1752,7 @@ delivery, layout identity, snapshot or public v3 activation is changed.
     `MADReceiptV3Tests` 16, `MADReportExporterTests/testConcurrentOfflineExportsAndPageReadsShareOneCoherentPublication`
     1 and `MADVerifiedResultTests` 20: **130 tests, 0 failures**
     (`TEST SUCCEEDED`).
-  - **Native macOS verified suite:** macOS 26.7.4, Apple M4, Xcode 27.2:
+  - **Native macOS verified suite:** macOS 26.7.5, Apple M4, Xcode 27.3:
     `MADVerifiedResultTests` **20 tests, 0 failures** (`TEST SUCCEEDED`),
     including `testVerifiedActiveDatabaseCoordinationAndLockPreservation` with
     its separate-process SQLite lock probe.
@@ -1795,6 +1795,171 @@ delivery, layout identity, snapshot or public v3 activation is changed.
   last verification boundary remains the disclosed D2B limit; cell values
   are not validated by structural inspection; no authenticity/keying or
   power-loss claim is made.
+
+### R1.0D3B CLI and `serve` verified-result delivery (2026-12-29, branch `feat/r10d3b-verified-result-delivery`, base `0c090a379`, review-ready; PR #154 open with review corrections applied, not merged)
+
+The R1.0D3B assignment integrates the merged D3A observation and consumption
+boundary into the existing CLI and `serve` machinery without activating public
+receipt v3 reading or writing. Base revision:
+`0c090a3796abb7ce2191eac4e721b68b7289360a` (PR #152 merge, after PR #151 merged
+D3A at `bfae2a299`; implementation/test commits `82206e884`, `e93f2e50e`,
+`d93211555`, localization follow-up `a4721a993`, test-only commits
+`8ed6b0302`/`258b6daf4`/`36d66e137`, Windows harness-link fix `8f8c12601`,
+Windows harness binary-stdio fix `cba0d2882`, PR #154 review-correction
+commits `7932e8238`/`c98afa25b`/`cb0ab5f7e`, plus a documentation-only delta). Scope remains intentionally
+internal/test-only: no shipping option, environment switch, hidden flag or
+provisioning path enables v3; ordinary `mad` still refuses v3 and preserves
+v1/v2/legacy and session behavior.
+
+- **Shared handoff and operation projection.** `CLI/Source/Commands/MADCLIVerifiedDelivery.{h,m}`
+  wraps a trusted-caller `MADVerifiedResult` handle for one document/session and
+  produces immutable operation views. Inspection exposes a declared-only
+  metadata projection (declared count; observed count nil/unknown,
+  structure unobserved, content unchecked, no consumption permission) even when
+  the handle retains earlier verified facts; structure and consume observations
+  report observed structure/count/content and consumption permission plus
+  operation-local `reusedCurrentVerification` and map/row/snapshot work deltas,
+  distinguishing checks performed now from retained facts without new public
+  fields. CLI/`serve` handlers project views through the existing
+  writers and `MADReportExportSource` verified tables: CLI `result`
+  (summary/rows/data-file/CSV/JSON/NDJSON/table/text), `inspect` availability,
+  and data-format `export` (CSV, JSON including exact `mad.report/2`, text);
+  serve `open` binding, `node-result` summary/rows/exact, reviewed-generation
+  `export`, and session close/cleanup. Rendered layout/PDF/HTML/JSON-report
+  verified export is refused (`E_UNSUPPORTED`/exit 6 CLI; export-failed code 5
+  serve).
+- **Identity, boundaries, and effects.** Delivery binds the requested document
+  path/fingerprint, query/root identifier, publication/generation, parameter
+  declaration digest and normalized values, and the trusted caller's evidence;
+  incompatible, missing, mismatched or malformed evidence refuses before any
+  result output. Fresh verification is requested at full-result/export
+  boundaries; the document-bound export source reuses that current verified
+  snapshot without a second whole-file hash for the same boundary, while
+  operation-boundary revalidation checks live handle/entry/epoch/lease state
+  without hashing. Pins and leases remain owned by the handle through the last
+  read; reviewed generations refuse substitution and pinned files remain
+  readable where snapshot isolation permits. File destinations use the existing
+  exporter atomic staging and preflight collision/document protection; JSON
+  stdout spools without partial-success payloads, NDJSON reports rows emitted
+  and an error record, and CSV/NDJSON streaming failures report accurate
+  nonzero exits and diagnostics for already emitted, non-retractable bytes.
+  Errors map to existing CLI/serve vocabulary (`E_GENERATION`/4,
+  `E_OUTPUT`/5, `E_CANCELLED`/130, `E_STALE`/4, usage/conflict/
+  unsupported) with category-derived safe messages that never include paths,
+  credentials or row data.
+- **PR #154 review correction.** Independent review of PR #154 found four
+  delivery defects; each was reproduced before correction and is now covered
+  permanently. (1) Verified serve `node-result` and `export` resolve each
+  request's parameter values through the existing alias/declaration/
+  normalization resolver and compare them with the trusted delivery binding
+  before summary, row access or export. Mismatched, malformed and duplicate
+  alias requests refuse with code 4 and no result, staging debris or sentinel
+  change; matching and omitted values continue to work on the same handle, and
+  the check never loads an ordinary publication. (2) A successful serve
+  refresh, write or Save As retires the old verified delivery to an explicit
+  `E_GENERATION` refusal (close/shutdown and other handles remain usable);
+  `apply-connection` after attachment and an active open source override are
+  refused or not bound for the verified selection. (3) Verified CLI `export`
+  without `--cached` or `--generation` refuses the unsupported live request
+  (`E_UNSUPPORTED`/6) before binding, output or source access while ordinary
+  live export still refreshes. (4) Verified `result --json` stdout runs final
+  revalidation after serialization into the private spool and before copying
+  bytes to stdout, so a post-serialization failure emits exactly one error
+  envelope with no rows, success prefix, spool residue or leaked ownership.
+  Repeated serve summaries still reuse verified state without new row/map/
+  snapshot byte work; full serve rows are collected into an array before one
+  response (existing cost; streaming CLI paths remain row-streamed; no
+  pagination change).
+- **Test-only provisioning and public activation boundary.** Synthetic v3
+  publications and independently supplied evidence are provisioned only by the
+  test-only compiled `CLI/Tests/MADVerifiedDeliveryHarness.m` entry (`mad-verified-delivery-harness`),
+  opt-in through Linux `-DMAD_TEST_HOOKS=ON`, Mac `MAD_TEST_HOOKS=1`, or
+  Windows `-VerifiedDeliveryHarness`. The harness calls the real production
+  parser/handlers/writers and serve loop through
+  `MADCLIMainWithVerifiedDeliveryProvider`; ordinary builds and the shipping
+  `mad` never compile or install the harness and expose no CLI option,
+  environment switch, hidden flag or provisioning path that supplies a
+  provider: `MADCLIMain` invokes the shared dispatcher with a nil provider, so
+  fixture/evidence provisioning is unreachable from the shipped executable.
+  Public v3
+  consumption/writing, native consumption, save/context integration, layout
+  identity, historical snapshots and rendered verified delivery remain
+  deferred; `BUG-073`/`BUG-079`/`BUG-080` remain open and
+  `DESIGN-014`/`DESIGN-016`/`DESIGN-017` remain owner decisions.
+- **Verification (PR #154 correction; compiled production/CLI source
+  `cb0ab5f7e`, whose CLI delta from `a4721a993` is correction commits
+  `7932e8238`/`c98afa25b`; final 205-check acceptance script `cb0ab5f7e`; final
+  documentation-only delta).**
+  - **Linux R1.0D3B process suite:** `CLI/Tests/run-result-integrity-r10d3b-tests.py`
+    **205 passed, 0 failed** on Debug candidate `mad` + harness at `cb0ab5f7e`
+    content (the earlier 152 cases plus per-request serve parameter binding,
+    refresh/write/source-override transitions, CLI live vs cached/pinned
+    verified export, and deterministic final JSON stdout validation failure;
+    independent Python expectations).
+  - **Linux focused ASan+UBSan:** same 205 checks with instrumented harness
+    (`-fsanitize=address,undefined -fno-omit-frame-pointer`, leak detection
+    disabled for GNUstep), **205 passed, 0 failed, no sanitizer findings**.
+  - **Linux existing regressions (Debug, corrected source):** R1.0A **535/0**,
+    R1.0B **457/0**, CLI surface **285/0**, `serve-protocol.py` **493/0**;
+    final clean source-build gate at `cb0ab5f7ee3a4dd51223fb0f3bb87ebd4884fe7a`
+    (`mad-linux:r10d3b-corr-gate`, `./Linux/build.sh`, build identity commit
+    `cb0ab5f7ee3a4dd51223fb0f3bb87ebd4884fe7a` dirty=false):
+    **138/138 CTest targets passed, 0 failed, exit 0** (9 documented NEEDs, 12
+    report items; `MADVerifiedResultTests` 20/0).
+  - **Native macOS:** final candidate normal CLI + harness from corrected source
+    (macOS 26.7.5, Apple M4, Xcode 27.3; stdin `/dev/null` enables descriptor
+    path) **205 passed, 0 failed**, including descriptor and owner-private
+    snapshot adapters. The PR #154 correction changes CLI sources only; the
+    focused Xcode MCP shared-engine results remain tied to production engine
+    source `a4721a993`: native macOS **255 passed, 0 failed**
+    (`MADVerifiedResultTests` 20, `MADPublicationIntegrityTests` 15,
+    `MADDataTableRegressionTests` 78, `MADReceiptV3Tests` 16,
+    `MADReportExporterTests` 108, `MADDocumentTests` 18) and Apple iOS
+    Simulator (iPhone 17, iOS 27.3) **245 passed, 0 failed**
+    (`MADPublicationIntegrityTests` 15, `MADDataTableRegressionTests` 78,
+    `MADReceiptV3Tests` 16, `MADReportExporterTests` 108, `MADDocumentTests`
+    28); macro-generated `MADVerifiedResultTests` were discoverable only on
+    native macOS through the MCP list (covered there and on Linux/Windows).
+  - **Native Windows:** corrected isolated snapshot commit
+    `07cfaa94a13ac63da6fdfc99b653ef307727e760` (all 24 changed files matched
+    corrected-content SHA-256, 0 mismatches; Windows 11 Enterprise Evaluation
+    10.0.26300 AMD64, clang/lld 20.1.8, GNUstep x64 Release). A clean
+    `Windows/Engine/build.ps1 -SkipToolchain -NoTest -VerifiedDeliveryHarness`
+    rebuild exited 0 with **138 executables, 0 failures**; the extended R10D3B
+    process suite passed **205/0**, including Windows binary-stdio CSV checks.
+    Earlier affected engine suites ran at pre-correction snapshot `71a82df5`
+    (engine sources unchanged by the correction): `MADVerifiedResultTests`
+    20/0, `MADPublicationIntegrityTests` 19/0, `MADReceiptV3Tests` 16/0,
+    `MADDataTableFastSelectTests` 43/0, `MADDataTableRegressionTests` 79/0,
+    `MADReportExporterTests` 65/0, smoke 0. A normal
+    `-SkipToolchain -NoTest` rebuild without `-VerifiedDeliveryHarness`, after
+    moving the harness executable/object/rsp aside, did not recreate them
+    (normal builds exclude test provisioning).
+- **Paired Release performance (same host/image, `-O3 -DNDEBUG`; localization
+    follow-up `a4721a993` changes six error-message literals only and was not
+    remeasured):** baseline `0c090a379` vs candidate `d93211555` ordinary CLI paths (200,000-row
+    ledger and 1,000-row composed; 5 samples across alternating-equivalent
+    fresh-cache runs) were mixed-sign within noise (for example ledger result
+    JSON 2.327 s → 2.394 s, CSV file 3.104 s → 2.883 s, exact JSON 6.213 s →
+    6.178 s; composed root summary 39.5 ms → 38.5 ms; serve repeated summary
+    3.09 ms → 3.05 ms), with byte-identical CSV/exact JSON outputs and
+    semantically identical JSON rows. Verified delivery added the expected
+    checked snapshot/hash work and stayed within a few percent of ordinary
+    paths (ledger result JSON 2.482 s, CSV 3.018 s, export CSV 3.458 s, exact
+    JSON 6.380 s; composed root summary 55.5 ms) while reusing verified state
+    on repeated summary requests (serve summary 2.79 ms, zero new row/map/
+    snapshot bytes after first request) and hashing one row-file length per
+    fresh row boundary rather than per row/page; all handles closed with pins,
+    leases and snapshots released. No new benchmark campaign was run for the
+    CLI-only PR #154 control-flow corrections: a corrected-harness probe
+    measured identical cumulative verified bytes for one versus two serve
+    summary requests on the same handle (row bytes 32,768, map bytes 1,424,
+    snapshot bytes 16,384; retained map bytes 0 after close), confirming
+    repeated summaries still avoid rehashing. Full serve rows are collected
+    into an array and then serialized as one response (existing cost);
+    streaming CLI paths remain row-streamed; no pagination work was added.
+    Raw private evidence retains full samples; curated public evidence is in
+    the PR artifacts.
 
 ## 7. Non-authorization
 

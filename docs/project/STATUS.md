@@ -5,8 +5,8 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-29. **Integrated master at this date:** `bfae2a299`
-(PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-29. **Integrated master at this date:** `0c090a379`
+(PR #152 merged the maintainer wishlist views/refresh and continuity notes at `0c090a379` from reviewed head `d1fd29af8`; PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -251,18 +251,36 @@ cooperative cancellation/test synchronization).
 
 ## Candidates for upcoming work
 
-- **R1.0D3B CLI and `serve` verified-result delivery (proposed next
-  assignment; not started or authorized).** Deliver the shared D3A
-  observation and consumption through the CLI and `serve` surfaces with its
-  own assignment and owner approval. Carry forward the need to distinguish
-  previously verified facts on a reused handle from checks performed by
-  metadata inspection itself, and test that distinction before public
-  exposure. Keep context/save integration, native consumption, layout identity
-  (D5), safe withdrawal and gated writer activation (D4) visible; preserve
-  open `BUG-073`/`BUG-079`/`BUG-080` and owner decisions `DESIGN-014`/
-  `DESIGN-016`/`DESIGN-017`. Public receipt v3 reading and writing remain
-  inactive until the required readers are delivered and the activation gate is
-  satisfied.
+- **R1.0D3B CLI and `serve` verified-result delivery (review-ready on branch
+  `feat/r10d3b-verified-result-delivery`; PR #154 open, not merged; base
+  `0c090a379`).** Integrates the shared D3A observation/consumption boundary
+  into the existing CLI and `serve` machinery through `MADCLIVerifiedDelivery`:
+  CLI `result` (summary, JSON/CSV/NDJSON/table/text and result-file delivery),
+  `inspect` availability, and data-format `export` (including exact JSON); and
+  `serve` `open` binding, `node-result` summary/rows/exact, reviewed-generation
+  `export`, and `close`/session cleanup. Views expose a declared-only metadata
+  projection (no observed count, content or consumption claim from retained
+  handle state), fresh versus reused structure/consume observations with
+  operation-local work accounting, document/query/parameter/evidence/
+  publication/generation binding, and boundary revalidation that preserves the
+  handle's pins and leases through the last read. Data exports use the existing
+  exporter writers and atomic file staging; rendered layout/PDF/HTML/JSON-report
+  export is refused for verified delivery. Public activation remains closed:
+  the shipping `mad` executable has no v3 option, environment switch or
+  provisioning path, still refuses receipt v3, and retains ordinary v1/v2/
+  legacy and session behavior. Synthetic v3 publications and independently
+  supplied evidence are provisioned only by the test-only compiled
+  `mad-verified-delivery-harness` (Linux/Mac/Windows test build switches call
+  the real production handlers/writers). Deferred: native consumption, v3
+  writing/D4 activation, context/save integration, layout identity (D5),
+  historical snapshots, rendered verified delivery and owner decisions
+  `DESIGN-014`/`DESIGN-016`/`DESIGN-017`; `BUG-073`/`BUG-079`/`BUG-080`
+  remain open. PR #154 review corrections validate per-request serve parameter
+  bindings, retire old verified deliveries on refresh/write/source changes,
+  refuse unsupported live verified exports, and run final JSON stdout
+  validation before copying; the extended 205-check suite passes on
+  Linux/ASan/macOS/Windows. Verification and paired performance evidence are in
+  the PR and private review.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -316,8 +334,11 @@ cooperative cancellation/test synchronization).
   observation/consumption merged in PR #151 at `bfae2a299` (base `6412be583`;
   implementation `781f0d837`, PR #151 correction/tested source `74bbd9308`,
   final docs head `4e4e1488c`; internal only, public receipt v3 reading and
-  writing inactive); R1.0D3B CLI and `serve` delivery proposed next (not
-  started); R1.0D3 remaining context/save integration and native consumption;
+  writing inactive); R1.0D3B CLI and `serve` delivery review-ready on branch
+  `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR #154 open, not
+  merged; public v3 receipt reading and writing still inactive, test-only
+  harness provisioning); R1.0D3 remaining context/save integration and native
+  consumption;
   R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
   safe withdrawal; R1.0D publication content integrity implementation
   (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/

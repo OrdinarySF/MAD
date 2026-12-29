@@ -398,8 +398,9 @@ static void MADCLIRemoveOwnedStdoutSpool(NSString *path) {
 #endif
 }
 
-NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
-		NSError * _Nullable (^contentWriter)(FILE *file)) {
+NSError * _Nullable MADCLIWriteContentAtomicallyToStdoutWithValidation(FILE *output,
+		NSError * _Nullable (^contentWriter)(FILE *file),
+		NSError * _Nullable (^ _Nullable validation)(void)) {
 	if (output == NULL || contentWriter == nil) {
 		return MADCLIOutputWriteFailure(@"The output could not be written.");
 	}
@@ -416,6 +417,9 @@ NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
 		}
 		if (error == nil && fseek(spool, 0, SEEK_SET) != 0) {
 			error = MADCLIOutputWriteFailure(@"The staged output could not be read.");
+		}
+		if (error == nil && validation != nil) {
+			error = validation();
 		}
 		if (error == nil) {
 			unsigned char buffer[65536];
@@ -447,6 +451,11 @@ NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
 	}
 	MADCLIRemoveOwnedStdoutSpool(spoolPath);
 	return error;
+}
+
+NSError * _Nullable MADCLIWriteContentAtomicallyToStdout(FILE *output,
+		NSError * _Nullable (^contentWriter)(FILE *file)) {
+	return MADCLIWriteContentAtomicallyToStdoutWithValidation(output, contentWriter, nil);
 }
 
 BOOL MADCLIReplaceOutputFile(NSURL *stagedURL, NSURL *destinationURL, NSError **error) {

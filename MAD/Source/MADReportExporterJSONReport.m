@@ -55,6 +55,10 @@ static NSString *MADReportExporterTypeToken(NSString *name, NSString *prefix) {
 	return @"json-report";
 }
 
++ (BOOL)supportsVerifiedDataExport {
+	return NO;
+}
+
 + (NSString *)formatDescription {
 	return @"the rows as JSON, plus the rendered report's sections";
 }

@@ -188,20 +188,32 @@ and `TODO.md` is never edited by agents.
   v1/v2 and existing readers refuse v3 generation receipts as unsupported;
   no verified-result ownership, file content verification, consumer/delivery
   integration, writer activation, layout identity or native UI is enabled.
-- **R1.0D3B CLI and `serve` verified-result delivery (proposed next
-  assignment; not started or authorized).** Deliver the shared D3A observation
-  and consumption through the CLI and `serve` surfaces with its own assignment
-  and owner approval. Carry forward the need to distinguish previously verified
-  facts on a reused handle from checks performed by metadata inspection itself,
-  and test that distinction before public exposure. Keep context/save
-  integration, native consumption, layout identity (D5), safe withdrawal and
-  gated writer activation (D4) visible; preserve open
-  `BUG-073`/`BUG-079`/`BUG-080` and owner decisions `DESIGN-014`/`DESIGN-016`/
-  `DESIGN-017`. It must not make v3 default, remove v1/v2 readers prematurely,
-  claim streamed bytes are retractable or silently accept legacy/context-
-  incompatible data in unattended paths. Public receipt v3 reading and writing
-  remain inactive until the required readers are delivered and the D4 activation
-  gate is satisfied.
+- **R1.0D3B CLI and `serve` verified-result delivery (review-ready on branch
+  `feat/r10d3b-verified-result-delivery`; PR #154 open, not merged; base
+  `0c090a379` after PR #152).** Delivers the shared D3A observation and
+  consumption through the existing CLI and `serve` machinery with one shared
+  `MADCLIVerifiedDelivery` handoff and the existing row/export writers: CLI
+  `result` summary/rows/data-file output, `inspect` availability and data-format
+  `export` (including exact JSON); serve `open` binding, `node-result` summary/
+  rows/exact, reviewed-generation `export` and session cleanup. Metadata
+  inspection remains declared-only (retained verified facts are not relabeled as
+  checks performed now), boundary revalidation preserves pins/leases through the
+  last read, pinned reviewed generations refuse substitution, and file
+  destinations use the existing atomic staging while non-retractable streaming
+  failures are reported accurately. Public activation remains closed: ordinary
+  `mad` has no v3 option/env switch/provisioning path, still refuses v3, and
+  preserves v1/v2/legacy and session behavior; synthetic v3 publications and
+  independent evidence are confined to a test-only compiled harness calling the
+  production handlers/writers. Deferred: native consumption, v3 writing/D4
+  activation, context/save integration, layout identity (D5), historical
+  snapshots, rendered verified export (layout/PDF/HTML), and owner decisions
+  `DESIGN-014`/`DESIGN-016`/`DESIGN-017`; `BUG-073`/`BUG-079`/`BUG-080` remain
+  open. PR #154 review corrections validate per-request serve parameter
+  bindings, retire old verified deliveries on refresh/write/source changes,
+  refuse unsupported live verified exports, and run final JSON stdout
+  validation before copying; the extended 205-check suite passes on
+  Linux/ASan/macOS/Windows. Verification and paired performance evidence are in
+  the PR and private review.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -220,7 +232,9 @@ and `TODO.md` is never edited by agents.
   merged in PR #151 at `bfae2a299` (base `6412be583`; implementation
   `781f0d837`, PR #151 correction/tested source `74bbd9308`, final docs head
   `4e4e1488c`; internal only, public receipt v3 reading and writing inactive);
-  R1.0D3B CLI and `serve` delivery proposed next (not started); R1.0D3
+  R1.0D3B CLI and `serve` delivery review-ready on branch
+  `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR #154 open, not
+  merged; test-only provisioning, public v3 inactive); R1.0D3
   remaining context/save integration and native consumption; R1.0D4 gated
   writer/commit activation; R1.0D5 derived layout identity and safe withdrawal;
   R1.0D publication content integrity implementation (`BUG-073`, `BUG-079`,

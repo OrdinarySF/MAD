@@ -18,6 +18,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@protocol MADCLIVerifiedDeliveryProviding;
+
 /// The rev 5 process vocabulary.  Every invocation, including the seven
 /// shipped report verbs, reports these codes through the one dispatcher.
 typedef NS_ENUM(int, MADCLIExitStatus) {
@@ -120,6 +122,10 @@ typedef BOOL (^MADCLIJSONStreamWriter)(FILE *output, NSError * _Nullable * _Null
 
 @property (copy, nonatomic) NSString *commandPath;			// canonical path, e.g. "credentials add"
 @property (copy, nonatomic) NSArray<NSString *> *operands;
+/// Trusted internal caller hook for verified-result delivery (R1.0D3B).  The
+/// public executable never sets this; only a compiled engine caller that owns
+/// a verified publication can supply one.  Nil keeps ordinary receipt reads.
+@property (strong, nonatomic, nullable) id<MADCLIVerifiedDeliveryProviding> verifiedDeliveryProvider;
 @property (strong, nonatomic) MADCLIOptions *options;
 @property (nonatomic) BOOL jsonRequested;
 @property (nonatomic) BOOL quiet;

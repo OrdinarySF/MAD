@@ -237,153 +237,20 @@ NSString * const MADDocumentExecutionErrorDomain = @"com.everydayapps.mad.execut
 
 #pragma mark - Cache compatibility read and rebind
 
-- (NSError *)columnMetadataMismatchErrorWithReason:(NSString *)reason {
-	NSMutableDictionary *info = [NSMutableDictionary dictionary];
-	info[NSLocalizedDescriptionKey] = NSLocalizedString(
-		@"The saved result's column metadata does not match the document definition. Refresh the report to rebuild it.",
-		@"Error when a published result column's scale or metadata disagrees with the document's declared schema.");
-	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
-	return [NSError errorWithDomain:MADDocumentExecutionErrorDomain
-							   code:MADDocumentExecutionErrorNotVerified
-						   userInfo:info];
-}
-
-/// Compatibility between a document schema field's declared type and the
-/// published column's logical type.  SQLite drivers infer temporal, bit and
-/// other driver-specific types as their storage families (for example a
-/// Date-typed schema field over a TEXT column publishes a String column), so
-/// canonical representation families are compatible while Integer vs
-/// Decimal/Number/String classification remains distinct.
-static BOOL MADDocumentSchemaTypeCompatibleWithColumnType(MADDataType declaredType, MADDataType columnType) {
-	if (declaredType == MADDataTypeUnknown || declaredType == MADDataTypeNull) return YES;
-	if (declaredType == columnType) return YES;
-	switch (declaredType) {
-		case MADDataTypeDate:
-		case MADDataTypeDateTime:
-		case MADDataTypeTime:
-		case MADDataTypeTimeStamp:
-			return columnType == MADDataTypeString ||
-				columnType == MADDataTypeDate || columnType == MADDataTypeDateTime ||
-				columnType == MADDataTypeTime || columnType == MADDataTypeTimeStamp;
-		case MADDataTypeYear:
-			return columnType == MADDataTypeString || columnType == MADDataTypeYear ||
-				columnType == MADDataTypeBit || columnType == MADDataTypeShort ||
-				columnType == MADDataTypeInt24 || columnType == MADDataTypeInteger ||
-				columnType == MADDataTypeLong || columnType == MADDataTypeLongLong ||
-				columnType == MADDataTypeEnum;
-		case MADDataTypeBit:
-			return columnType == MADDataTypeBit || columnType == MADDataTypeNumber ||
-				columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
-				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
-				columnType == MADDataTypeLongLong || columnType == MADDataTypeEnum;
-		case MADDataTypeShort:
-		case MADDataTypeInt24:
-		case MADDataTypeInteger:
-		case MADDataTypeLong:
-		case MADDataTypeLongLong:
-			return columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
-				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
-				columnType == MADDataTypeLongLong;
-		case MADDataTypeFloat:
-		case MADDataTypeDouble:
-			return columnType == MADDataTypeFloat || columnType == MADDataTypeDouble ||
-				columnType == MADDataTypeNumber;
-		case MADDataTypeNumber:
-			// Revision-5 documents can record a TEXT MAD_DECIMAL source field as
-			// schema Number while their published column is Decimal.
-			return columnType == MADDataTypeNumber || columnType == MADDataTypeFloat ||
-				columnType == MADDataTypeDouble || columnType == MADDataTypeDecimal;
-		case MADDataTypeDecimal:
-			return columnType == MADDataTypeDecimal;
-		case MADDataTypeString:
-		case MADDataTypeVarChar:
-		case MADDataTypeSet:
-			return columnType == MADDataTypeString || columnType == MADDataTypeVarChar ||
-				columnType == MADDataTypeSet;
-		case MADDataTypeEnum:
-			return columnType == MADDataTypeEnum || columnType == MADDataTypeString ||
-				columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
-				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
-				columnType == MADDataTypeLongLong;
-		case MADDataTypeGeometry:
-			return columnType == MADDataTypeGeometry || columnType == MADDataTypeString ||
-				columnType == MADDataTypeBlob || columnType == MADDataTypeImage;
-		case MADDataTypeImage:
-		case MADDataTypeBlob:
-			return columnType == MADDataTypeBlob || columnType == MADDataTypeImage ||
-				columnType == MADDataTypeGeometry;
-		case MADDataTypeUnknown:
-		case MADDataTypeNull:
-			return YES;
-	}
-	return NO;
-}
-
 /// Cross-checks loaded result column metadata against the declared schema of the
-/// query that produced the result.  The publication receipt records each column's
-/// logical type but no scale; a result whose column scale contradicts that query's
-/// declared schema field scale is refused here.  Resolution is scoped to the
-/// query (root or node) so independent composition nodes with identical source
-/// aliases cannot hide each other's declaration.  Where the query's declaration
-/// has no scale or cannot identify a column, the map's recorded scale cannot be
-/// independently confirmed by this build and is left to the pending receipt-v3
-/// contract (DESIGN-014).
+/// query that produced the result.  The shared validator lives in
+/// MADReportExportSource so document loading and verified-result delivery apply
+/// one canonical definition check.
 - (BOOL)validateLoadedResultColumns:(MADDataTableFast *)table
 					queryIdentifier:(int64_t)queryIdentifier
 							  error:(NSError **)error {
 	if (table == nil) return YES;
 	id <MADDocumentDataProtocol> hostDocument = self.host;
 	if (hostDocument == nil) return YES;
-	NSDictionary<NSString *, RptqDatabaseSchemaField *> *declared =
-		[MADReportExportSource declaredSchemaFieldsForQueryIdentifier: queryIdentifier
-															document: hostDocument];
-	if (declared == nil) {
-		if (queryIdentifier > 0) {
-			if (error != NULL) {
-				*error = [self columnMetadataMismatchErrorWithReason: [NSString stringWithFormat:
-					NSLocalizedString(@"The result names node query %lld, but this document does not define that query.",
-						@"Failure reason when a published node generation maps to a query identifier absent from the document definition; %lld is the query identifier."),
-					(long long)queryIdentifier]];
-			}
-			return NO;
-		}
-		return YES;
-	}
-	if (declared.count == 0) return YES;
-	for (NSString *physicalKey in table.columnKeys) {
-		MADDataColumn *column = table.columns[physicalKey];
-		if (column == nil) continue;
-		NSString *identifier = column.identifier ?: column.fieldName;
-		RptqDatabaseSchemaField *field = identifier != nil ? declared[identifier] : nil;
-		if (field == nil && column.fieldName != nil) field = declared[column.fieldName];
-		if (field == nil) continue;
-		MADDataType declaredType = (MADDataType)field.dataType;
-		MADDataType columnType = column.type;
-		if (declaredType != MADDataTypeUnknown && declaredType != MADDataTypeNull) {
-			if (!MADDocumentSchemaTypeCompatibleWithColumnType(declaredType, columnType)) {
-				if (error != NULL) {
-					*error = [self columnMetadataMismatchErrorWithReason: [NSString stringWithFormat:
-						NSLocalizedString(@"Column '%1$@' records logical type %2$@ but the document declares %3$@.",
-							@"Failure reason when a result column's logical type disagrees with the document schema field's declared type; %1$@ column key, %2$@ recorded type, %3$@ declared type."),
-						identifier ?: @"?", NSStringFromMADDataType(columnType), NSStringFromMADDataType(declaredType)]];
-				}
-				return NO;
-			}
-		}
-		MADDataType type = column.type;
-		if (type != MADDataTypeDecimal && type != MADDataTypeNumber) continue;
-		NSInteger declaredScale = field.decimals;
-		if (declaredScale > 0 && column.dataPercision != declaredScale) {
-			if (error != NULL) {
-				*error = [self columnMetadataMismatchErrorWithReason: [NSString stringWithFormat:
-					NSLocalizedString(@"Column '%1$@' records scale %2$d but the document declares scale %3$d.",
-						@"Failure reason when a result column's recorded scale disagrees with the document schema field's declared decimals; %1$@ column key, %2$@ recorded scale, %3$@ declared scale."),
-					identifier ?: @"?", (int)column.dataPercision, (int)declaredScale]];
-			}
-			return NO;
-		}
-	}
-	return YES;
+	return [MADReportExportSource validateResultTable: table
+									 queryIdentifier: queryIdentifier
+											document: hostDocument
+											   error: error];
 }
 
 - (void)resetCache {

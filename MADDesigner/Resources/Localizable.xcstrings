@@ -59218,6 +59218,258 @@
           }
         }
       }
+    },
+    "The export source requires a verified result table.": {
+      "comment": "Error when a verified export source is created without a verified result table.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Exportquelle erfordert eine verifizierte Ergebnistabelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The export source requires a verified result table."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La fuente de exportación requiere una tabla de resultados verificada."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エクスポート ソースには検証済みの結果テーブルが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A origem de exportação requer uma tabela de resultados verificada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出源需要已验证的结果表。"
+          }
+        }
+      }
+    },
+    "The verified result source requires a document definition binding.": {
+      "comment": "Error when a verified export source is created without a document definition.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die verifizierte Ergebnisquelle erfordert eine Bindung an die Dokumentdefinition."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The verified result source requires a document definition binding."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La fuente de resultados verificada requiere una vinculación con la definición del documento."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検証済みの結果ソースには、ドキュメント定義へのバインドが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A origem de resultados verificada requer uma vinculação com a definição do documento."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已验证的结果源需要绑定到文档定义。"
+          }
+        }
+      }
+    },
+    "The verified result cannot be bound to a query the document does not define.": {
+      "comment": "Error when a verified result column cannot be bound to a document query declaration.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das verifizierte Ergebnis kann nicht an eine Abfrage gebunden werden, die das Dokument nicht definiert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The verified result cannot be bound to a query the document does not define."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resultado verificado no se puede vincular a una consulta que el documento no define."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検証済みの結果は、ドキュメントで定義されていないクエリにバインドできません。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O resultado verificado não pode ser vinculado a uma consulta que o documento não define."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将已验证的结果绑定到文档未定义的查询。"
+          }
+        }
+      }
+    },
+    "The CSV export requires an export source.": {
+      "comment": "Error when the CSV exporter is called without an export source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der CSV-Export erfordert eine Exportquelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The CSV export requires an export source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación CSV requiere una fuente de exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CSV エクスポートにはエクスポート ソースが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação CSV requer uma origem de exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CSV 导出需要导出源。"
+          }
+        }
+      }
+    },
+    "The JSON export requires an export source.": {
+      "comment": "Error when the JSON exporter is called without an export source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der JSON-Export erfordert eine Exportquelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The JSON export requires an export source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación JSON requiere una fuente de exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSON エクスポートにはエクスポート ソースが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação JSON requer uma origem de exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSON 导出需要导出源。"
+          }
+        }
+      }
+    },
+    "The text export requires an export source.": {
+      "comment": "Error when the text exporter is called without an export source.",
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Text-Export erfordert eine Exportquelle."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The text export requires an export source."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La exportación de texto requiere una fuente de exportación."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキスト エクスポートにはエクスポート ソースが必要です。"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A exportação de texto requer uma origem de exportação."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文本导出需要导出源。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
