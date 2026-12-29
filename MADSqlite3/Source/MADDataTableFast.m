@@ -94,6 +94,34 @@ static void MADVerifiedUnlockOperationLock(NSRecursiveLock *lock) {
 	if (lock != nil) [lock unlock];
 }
 
+@interface MADDataTableStructuralObservation ()
+@property (nonatomic, readwrite, copy, nullable) NSNumber *declaredRowCount;
+@property (nonatomic, readwrite, copy, nullable) NSNumber *observedRowCount;
+@property (nonatomic, readwrite, assign) BOOL databaseFileIntegrityVerified;
+@property (nonatomic, readwrite, assign) BOOL tableSchemaVerified;
+@property (nonatomic, readwrite, assign) BOOL structurallyConsistent;
+@property (nonatomic, readwrite, copy, nullable) NSString *failureReason;
+@property (nonatomic, readwrite, copy, nullable) NSError *failureError;
+@property (nonatomic, readwrite, assign) NSInteger failureSQLiteCode;
+- (instancetype)initMADStructuralObservation;
+@end
+
+@implementation MADDataTableStructuralObservation
+- (instancetype)initMADStructuralObservation {
+	if (self = [super init]) {
+		_declaredRowCount = nil;
+		_observedRowCount = nil;
+		_databaseFileIntegrityVerified = NO;
+		_tableSchemaVerified = NO;
+		_structurallyConsistent = NO;
+		_failureReason = nil;
+		_failureError = nil;
+		_failureSQLiteCode = 0;
+	}
+	return self;
+}
+@end
+
 @interface MADDataTableFast () <MADQueryParametersStandardProtocol, MADQueryParametersColumnKeysProtocol, MADQueryParametersColumnMetaProtocol, MADQueryParametersColumnDataProtocol>
 
 #if __APPLE__
@@ -154,7 +182,11 @@ static void MADVerifiedUnlockOperationLock(NSRecursiveLock *lock) {
 													error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (BOOL)canReadVerifiedLockedWithError:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (BOOL)loadPlistInternal:(nonnull NSDictionary *)plist
+	  structuralObservation:(MADDataTableStructuralObservation * _Nullable)observation
 					error:(NSError * _Nullable __autoreleasing * _Nullable)outError;
+- (BOOL)recountRowsWithObservation:(MADDataTableStructuralObservation * _Nullable)observation
+					 observedCount:(NSUInteger * _Nullable)outCount
+							 error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 - (nullable id<MADVerifiedRowLease>)newVerifiedLeaseWithFreshContentVerification:(BOOL)fresh
 																		   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 // YES (and fills error when supplied) when the table is in a stored failure
@@ -888,7 +920,7 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 - (BOOL)loadWithPlist:(nonnull NSDictionary *)plist error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
 	// An ordinary pathname load can never inherit verified status.
 	[self clearVerifiedState];
-	return [self loadPlistInternal:plist error:outError];
+	return [self loadPlistInternal:plist structuralObservation:nil error:outError];
 }
 
 - (BOOL)loadVerifiedMapData:(NSData *)mapData
@@ -896,8 +928,27 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			 rowDatabaseURL:(NSURL *)rowDatabaseURL
 			 verifiedSource:(id<MADVerifiedRowSource>)verifiedSource
 					  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	return [self loadVerifiedMapData:mapData
+					 entryGeneration:entryGeneration
+					  rowDatabaseURL:rowDatabaseURL
+					  verifiedSource:verifiedSource
+			   structuralObservation:NULL
+							   error:error];
+}
+
+- (BOOL)loadVerifiedMapData:(NSData *)mapData
+			entryGeneration:(NSString *)entryGeneration
+			 rowDatabaseURL:(NSURL *)rowDatabaseURL
+			 verifiedSource:(id<MADVerifiedRowSource>)verifiedSource
+	  structuralObservation:(MADDataTableStructuralObservation * _Nullable * _Nullable)outObservation
+					  error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (mapData == nil || entryGeneration == nil || rowDatabaseURL == nil || verifiedSource == nil) {
 		[NSException raise:NSInvalidArgumentException format:@"Verified map data, entry generation, row URL and source are required."];
+	}
+	MADDataTableStructuralObservation *observation = nil;
+	if (outObservation != NULL) {
+		observation = [[MADDataTableStructuralObservation alloc] initMADStructuralObservation];
+		*outObservation = observation;
 	}
 	[self clearVerifiedState];
 	self.storageError = nil;
@@ -915,6 +966,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 		![binding.rowDatabaseURL isEqual:rowDatabaseURL]) {
 		NSError *failure = bindingError ?: MADTableVerifiedFailure(MADDatabaseSqlite3ErrorExecuteFailed,
 			@"The verified table binding does not match the entry and retained map.");
+		if (observation != nil) {
+			observation.failureReason = @"verified_table_binding_refused";
+			observation.failureError = failure;
+		}
 		[self recordStorageFailure: failure];
 		if (error != NULL) *error = failure;
 		return NO;
@@ -933,22 +988,32 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			NSLocalizedDescriptionKey: message,
 			NSUnderlyingErrorKey: plistError ?: (id)[NSNull null],
 		}];
+		if (observation != nil) {
+			observation.failureReason = @"column_map_unreadable";
+			observation.failureError = failure;
+		}
 		[self recordStorageFailure: failure];
 		if (error != NULL) *error = failure;
 		return NO;
 	}
 	self.verifiedBinding = binding;
 	NSError *loadError = nil;
-	if (![self loadPlistInternal:(NSDictionary *)plist error:&loadError]) {
+	if (![self loadPlistInternal:(NSDictionary *)plist structuralObservation:observation error:&loadError]) {
 		[self clearVerifiedState];
 		NSError *failure = [self storageError] ?: loadError;
+		if (observation != nil) {
+			if (observation.failureError == nil) observation.failureError = failure;
+			if (observation.failureReason == nil) observation.failureReason = @"verified_table_load_failed";
+		}
 		if (error != NULL) *error = failure;
 		return NO;
 	}
 	return YES;
 }
 
-- (BOOL)loadPlistInternal:(nonnull NSDictionary *)plist error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
+- (BOOL)loadPlistInternal:(nonnull NSDictionary *)plist
+	  structuralObservation:(MADDataTableStructuralObservation * _Nullable)observation
+					error:(NSError * _Nullable __autoreleasing * _Nullable)outError {
 	// A new load never reuses the previous cache's live connections or prepared
 	// statements.  If any step below fails the table stays detached with the
 	// failure recorded, so it cannot read or write the previous generation.
@@ -965,6 +1030,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 															 code:-4
 														 userInfo:@{ NSLocalizedDescriptionKey:
 			NSLocalizedString(@"The cached column map could not be read.", @"Error when a data-table property list is invalid.") }];
+		if (observation != nil) {
+			observation.failureReason = @"column_map_unreadable";
+			observation.failureError = failure;
+		}
 		[self recordStorageFailure: failure];
 		if (outError != NULL) *outError = failure;
 		return NO;
@@ -981,6 +1050,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's row database name is not a string.",
 				@"Failure reason when a column map's urlFastCache is not a string."),
 		}];
+		if (observation != nil) {
+			observation.failureReason = @"column_map_structure_invalid";
+			observation.failureError = failure;
+		}
 		[self recordStorageFailure: failure];
 		if (outError != NULL) *outError = failure;
 		return NO;
@@ -998,6 +1071,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's row database name is not a string.",
 					@"Failure reason when a column map's urlFastCache is not a string."),
 			}];
+			if (observation != nil) {
+				observation.failureReason = @"column_map_structure_invalid";
+				observation.failureError = failure;
+			}
 			[self recordStorageFailure: failure];
 			if (outError != NULL) *outError = failure;
 			return NO;
@@ -1025,6 +1102,10 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 						@"Error when a legacy absolute row database URL escapes the current cache directory."),
 					NSFilePathErrorKey: resolved.path ?: storedCache,
 				}];
+				if (observation != nil) {
+					observation.failureReason = @"column_map_structure_invalid";
+					observation.failureError = failure;
+				}
 				[self recordStorageFailure: failure];
 				if (outError != NULL) *outError = failure;
 				return NO;
@@ -1048,16 +1129,20 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 				NSLocalizedFailureReasonErrorKey: NSLocalizedString(@"The column map's result table identity is not a valid unsigned integer.",
 					@"Failure reason when a column map's tag identifying the row table is malformed."),
 			}];
+			if (observation != nil) {
+				observation.failureReason = @"column_map_structure_invalid";
+				observation.failureError = failure;
+			}
 			[self recordStorageFailure: failure];
 			if (outError != NULL) *outError = failure;
 			return NO;
 		}
 		self.tag = parsedTag;
 	}
-	
+
 	NSNumber *bulkInsertLoopWrapper = plist[[MADDataTableFast keyBulkInsertLoop]];
 	_bulkInsertLoop = bulkInsertLoopWrapper.boolValue;
-	
+
 	NSData *groupKeysData = plist[[MADDataTableFast keyGroupKeys]];
 	NSError *error = nil;
 	NSIndexSet * __nullable groupKeysArray = [NSKeyedUnarchiver unarchivedObjectOfClass:[NSIndexSet class]
@@ -1075,12 +1160,19 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 
 	self.readOnlyCache = YES;
 	NSUInteger recordedRowCount = self.rowCounter;
+	if (observation != nil) {
+		observation.declaredRowCount = [NSNumber numberWithUnsignedLongLong:(unsigned long long)recordedRowCount];
+	}
 	self.allowEmptyZeroRowRowFile = (self.verifiedBinding == nil && recordedRowCount == 0 && resolvedStoredCache);
 	NSError *openError = nil;
 	BOOL reopened = [self reopenDbConnectionWithError: &openError];
 	BOOL emptyZeroRowRowFile = (self.allowEmptyZeroRowRowFile && self.databaseForSelects == nil);
 	self.allowEmptyZeroRowRowFile = NO;
 	if (!reopened) {
+		if (observation != nil) {
+			observation.failureReason = @"connection_open_failed";
+			observation.failureError = openError;
+		}
 		[self recordStorageFailure: openError];
 		if (outError != NULL) *outError = openError;
 		return NO;
@@ -1097,21 +1189,29 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	// has been verified, and refuse a disagreement instead of silently repairing it.
 	NSError *recountError = nil;
 	NSUInteger observedRowCount = 0;
-	if (![self recountRowsWithError: &recountError observedCount: &observedRowCount]) {
+	if (![self recountRowsWithObservation:observation observedCount:&observedRowCount error:&recountError]) {
 		[self closeConnections];
 		NSError *failure = recountError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
 			NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."), nil);
+		if (observation != nil) {
+			if (observation.failureError == nil) observation.failureError = failure;
+			if (observation.failureReason == nil) observation.failureReason = @"row_count_query_failed";
+		}
 		[self recordStorageFailure: failure];
 		if (outError != NULL) *outError = failure;
 		return NO;
 	}
 	if (observedRowCount != recordedRowCount) {
-		[self closeConnections];
 		NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowCountMismatch,
 			NSLocalizedString(@"The saved result does not match its recorded row count. Refresh the report to rebuild it.", @"Error when the observed SQLite row count disagrees with the recorded count."),
 			[NSString stringWithFormat:
 				NSLocalizedString(@"The result records %1$lu rows but the row database contains %2$lu.", @"Failure reason giving the recorded and observed row counts."),
 				(unsigned long)recordedRowCount, (unsigned long)observedRowCount]);
+		if (observation != nil) {
+			observation.failureReason = @"row_count_mismatch";
+			observation.failureError = failure;
+		}
+		[self closeConnections];
 		[self recordStorageFailure: failure];
 		if (outError != NULL) *outError = failure;
 		return NO;
@@ -1119,15 +1219,18 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	// Validate the row database's table structure against the column map before
 	// trusting the result metadata.  A missing/extra/reordered column or a
 	// declared SQLite type that contradicts the map's logical column type means
-	// readers would silently misrepresent cells.
-	if (self.columnKeys.count == 0) {
+	// readers would silently misrepresent cells.  Verified observations require
+	// the schema validation even for an empty column list so the table kind and
+	// physical columns are established.
+	BOOL validateSchema = (self.columnKeys.count > 0) || (observation != nil);
+	if (!validateSchema) {
 		if (observedRowCount != 0) {
-			[self closeConnections];
 			NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
 				NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
 					@"Error when a published row database's table or columns disagree with the saved column map."),
 				NSLocalizedString(@"The column map describes no columns but the result table contains rows.",
 					@"Failure reason when an empty column map is paired with a non-empty result table."));
+			[self closeConnections];
 			[self recordStorageFailure: failure];
 			if (outError != NULL) *outError = failure;
 			return NO;
@@ -1146,22 +1249,47 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 			[logicalTypes addObject:@((NSInteger)column.type)];
 		}
 		NSError *schemaError = nil;
-		if (!columnsComplete ||
-			![MADDatabaseSqlite3 verifyResultTableSchema:(void *)handle
-												tableName:self.tableName
-											  columnNames:self.columnKeys
-									   logicalColumnTypes:logicalTypes
-													error:&schemaError]) {
-			[self closeConnections];
+		BOOL schemaOK = columnsComplete &&
+			[MADDatabaseSqlite3 verifyResultTableSchema:(void *)handle
+											 tableName:self.tableName
+										   columnNames:self.columnKeys
+									 logicalColumnTypes:logicalTypes
+												 error:&schemaError];
+		if (!schemaOK) {
 			NSError *failure = schemaError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowSchemaMismatch,
 				NSLocalizedString(@"The saved result's column structure does not match its column map. Refresh the report to rebuild it.",
 					@"Error when a published row database's table or columns disagree with the saved column map."),
 				NSLocalizedString(@"The column map is missing metadata for one of its columns.",
 					@"Failure reason when a column key has no column metadata at schema validation time."));
+			NSInteger sqliteCode = handle != NULL ? (NSInteger)sqlite3_extended_errcode(handle) : 0;
+			if (observation != nil) {
+				NSString *reason = @"row_schema_unreadable";
+				if ([failure.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+					(failure.code == MADDatabaseSqlite3ErrorRowSchemaMismatch ||
+					 failure.code == MADDatabaseSqlite3ErrorRowDatabaseInvalid)) {
+					reason = failure.code == MADDatabaseSqlite3ErrorRowSchemaMismatch
+						? @"row_schema_mismatch"
+						: @"database_file_integrity_failed";
+				}
+				observation.failureReason = reason;
+				observation.failureError = failure;
+				observation.failureSQLiteCode = sqliteCode;
+			}
+			[self closeConnections];
 			[self recordStorageFailure: failure];
 			if (outError != NULL) *outError = failure;
 			return NO;
 		}
+		if (observation != nil) {
+			observation.tableSchemaVerified = YES;
+		}
+	}
+	if (observation != nil) {
+		observation.structurallyConsistent = observation.databaseFileIntegrityVerified &&
+			observation.tableSchemaVerified &&
+			observation.observedRowCount != nil &&
+			observation.declaredRowCount != nil &&
+			[observation.observedRowCount isEqualToNumber:observation.declaredRowCount];
 	}
 	self.rowCounter = observedRowCount;
 	self.storageError = nil;
@@ -1169,15 +1297,24 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 }
 
 - (BOOL)recountRowsWithError:(NSError * __autoreleasing *)error observedCount:(NSUInteger *)outCount {
+	return [self recountRowsWithObservation:nil observedCount:outCount error:error];
+}
+
+- (BOOL)recountRowsWithObservation:(MADDataTableStructuralObservation * _Nullable)observation
+					 observedCount:(NSUInteger * _Nullable)outCount
+							 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (outCount != NULL) *outCount = 0;
 	MADDatabaseSqlite3 *database = self.databaseForSelects;
 	sqlite3 *handle = (database != nil) ? (sqlite3 *)database->_database : NULL;
 	if (handle == NULL) {
-		if (error != NULL) {
-			*error = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
-				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
-				NSLocalizedString(@"The result table has no database connection.", @"Failure reason when the result table's SQLite connection is absent."));
+		NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
+			NSLocalizedString(@"The result table has no database connection.", @"Failure reason when the result table's SQLite connection is absent."));
+		if (observation != nil) {
+			observation.failureReason = @"connection_open_failed";
+			observation.failureError = failure;
 		}
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	NSURL *integrityURL = nil;
@@ -1186,24 +1323,37 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	}
 	NSError *integrityError = nil;
 	if (![MADDatabaseSqlite3 verifyRowDatabaseFileIntegrity: handle url: (integrityURL ?: self.urlFastCache) error: &integrityError]) {
-		if (error != NULL) {
-			*error = integrityError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
-				NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."), nil);
+		NSError *failure = integrityError ?: MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorRowDatabaseInvalid,
+			NSLocalizedString(@"The saved result row database is damaged or incomplete. Refresh the report to rebuild it.", @"Error when the row database header or file size is inconsistent."), nil);
+		if (observation != nil) {
+			observation.failureReason = @"database_file_integrity_failed";
+			observation.failureError = failure;
+			observation.failureSQLiteCode = (NSInteger)sqlite3_extended_errcode(handle);
 		}
+		if (error != NULL) *error = failure;
 		return NO;
+	}
+	if (observation != nil) {
+		observation.databaseFileIntegrityVerified = YES;
 	}
 	NSString *sql = [[NSString alloc] initWithFormat:@"SELECT COUNT(*) FROM %@;", [self tableName]];
 	sqlite3_stmt *statement = NULL;
+	MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKindRecount);
 	int prepareResult = sqlite3_prepare_v2(handle, sql.UTF8String, -1, &statement, NULL);
 	if (prepareResult != SQLITE_OK || statement == NULL) {
 		const char *message = sqlite3_errmsg(handle);
+		NSInteger sqliteCode = (NSInteger)sqlite3_extended_errcode(handle);
 		NSString *reason = message != NULL ? [NSString stringWithUTF8String: message] : @"";
 		if (statement != NULL) sqlite3_finalize(statement);
-		if (error != NULL) {
-			*error = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
-				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
-				reason);
+		NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
+			reason);
+		if (observation != nil) {
+			observation.failureReason = @"row_count_query_failed";
+			observation.failureError = failure;
+			observation.failureSQLiteCode = sqliteCode;
 		}
+		if (error != NULL) *error = failure;
 		return NO;
 	}
 	int stepResult = sqlite3_step(statement);
@@ -1224,19 +1374,28 @@ static BOOL MADDataTableFastPrepareStorageDirectory(NSURL *fileURL, BOOL readOnl
 	} else {
 		failureReason = NSLocalizedString(@"The row count query did not return an integer.", @"Failure reason when the count query returns a non-integer value.");
 	}
+	NSInteger sqliteCode = ok ? 0 : (NSInteger)sqlite3_extended_errcode(handle);
 	int finalizeResult = sqlite3_finalize(statement);
 	if (ok && finalizeResult != SQLITE_OK) {
 		const char *message = sqlite3_errmsg(handle);
 		failureReason = message != NULL ? [NSString stringWithUTF8String: message] : @"";
+		sqliteCode = (NSInteger)sqlite3_extended_errcode(handle);
 		ok = NO;
 	}
 	if (!ok || rows > (unsigned long long)NSUIntegerMax) {
-		if (error != NULL) {
-			*error = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
-				NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
-				failureReason);
+		NSError *failure = MADDataTableFastResultIntegrityError(MADDatabaseSqlite3ErrorExecuteFailed,
+			NSLocalizedString(@"The saved result row count could not be verified. Refresh the report to rebuild it.", @"Error when the result row count cannot be read from SQLite."),
+			failureReason);
+		if (observation != nil) {
+			observation.failureReason = @"row_count_query_failed";
+			observation.failureError = failure;
+			observation.failureSQLiteCode = sqliteCode;
 		}
+		if (error != NULL) *error = failure;
 		return NO;
+	}
+	if (observation != nil) {
+		observation.observedRowCount = [NSNumber numberWithUnsignedLongLong:rows];
 	}
 	if (outCount != NULL) *outCount = (NSUInteger)rows;
 	return YES;

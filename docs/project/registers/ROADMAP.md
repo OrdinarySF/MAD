@@ -71,6 +71,16 @@ and `TODO.md` is never edited by agents.
   the process-fd double-close that caused PR #146 concurrent exporter failures;
   publication lock/pin errors preserve underlying causes and render-pin failures
   log safe fields. `BUG-086` fixed and moved to `BUGS_FIXED.md`.
+- PR #148 merged R1.0D2B internal verified-result ownership, content
+  verification and SQLite lifetime integration at master `301be271e` (base
+  `8a3ae9103`; implementation `8cbe0f9f1`, corrections
+  `8b425f033`/`2674c5029`, docs `4eb55218c`), and PR #150 merged an unrelated
+  issue-chooser configuration at `6412be583`. The internal engine handle
+  verifies retained-map/row bytes through descriptor-bound or owner-private
+  snapshot connections and preserves BUG-083/086 protections; existing writers
+  and ordinary readers are unchanged (no public v3 consumption), and
+  `BUG-073`/`BUG-079`/`BUG-080` remain open. `DESIGN-014` automatic-adapter and
+  snapshot-copy cost decisions remain with Michael.
 - The R0 engineering assessment and the R1.0 Authoritative Result Integrity
   experimental investigation (2026-12-21, assessed at `bfa9cbfd`) are complete, and
   Stage R1.0G established the governance baseline: `UI_COVERAGE.md` (authoritative
@@ -152,17 +162,28 @@ and `TODO.md` is never edited by agents.
   v1/v2 and existing readers refuse v3 generation receipts as unsupported;
   no verified-result ownership, file content verification, consumer/delivery
   integration, writer activation, layout identity or native UI is enabled.
-- **R1.0D2B verified-result ownership, content verification and SQLite
-  lifetime integration (in review on `feat/r10d2b-verified-result-ownership`,
-  implementation commit `8cbe0f9f1`, base `8a3ae9103`).** Adds the
-  engine-internal `MADVerifiedResult` handle/lease connection factory,
-  verified map parsing from verified bytes, paired POSIX descriptor/private
-  snapshot adapters, BUG-083-preserving active SQLite coordination and shared
-  Apple/Linux/Windows permanent tests/benchmarks. No public v3 consumer,
-  writer activation, layout identity or UI is enabled; D3–D6 and
-  `BUG-073`/`BUG-079`/`BUG-080` remain pending/open. Independent-review
-  correction `8b425f033` addresses PR #148 HOLD findings with expanded
-  permanent tests and remains in review; Correction `2674c5029` (2026-12-28, tested source, in review) confirms the Engineering Director SQLite open-binding finding on MAD's linked SQLite 3.53.3: the test-only forwarding VFS proves Linux unix VFS `xFullPathname` resolves `/dev/fd/N` and `/proc/self/fd/N` to ordinary pathnames before `xOpen`, so raw and new MAD verified connections/enumerators read swapped B after rename exchange, while Apple `/dev/fd` preserves descriptor binding and reads A. Linux explicit descriptor now fails closed (`adapter_unavailable`/`descriptor_path_unavailable`) and automatic mode uses the existing owner-private verified snapshot (original-source replacement after snapshot reads A; snapshot-object substitution refused before SQLite with `content_digest_mismatch`/`snapshot_path_changed` and zero B); Windows share-protected snapshot plus expected Win32 32/5 denial and unlocked controls are preserved. It also distinguishes short leaf `lease.isValid`/`failureError` `_leaseLock` checks under reader locks from full revalidation outside them. Cost/functionality change for owner: Linux automatic loses descriptor path and pays snapshot copy, finalized-snapshot 2× row-byte hash and small reuse overhead versus descriptor (paired Release measurements in PR); `DESIGN-014` automatic adapter policy and snapshot cost acceptance remain with Michael, and no new production VFS, dependency, architecture or owner policy is adopted. No scope beyond internal D2B.
+- **R1.0D3A shared verified-result availability observation and consumption
+  (in review on `feat/r10d3a-result-availability`; base `6412be583`;
+  initial implementation/test commit `781f0d837`; PR #151 correction/tested
+  source `74bbd9308`).** Adds the first internal shared
+  consumer of the merged D2B handle: immutable `MADVerifiedResultObservation`
+  and per-entry observations separating metadata validation, structural
+  observation (receipt/map/SQLite count, ordinary rowid table kind, ordered
+  physical schema and declared types; not every cell), internal digest facts
+  and consumer-facing content/consumption readiness; metadata-only open depth;
+  structural observation through real verified tables; confirmed structure/
+  binding failures invalidate affected entries without stale success reuse while
+  cancellation, contention and resource failures remain non-damaging and
+  retryable; inspections expose no rows and unchecked siblings inherit no
+  verified status. No CLI/`serve`/native delivery, public v3 consumption, writer
+  activation, layout identity or UI is enabled; `BUG-073`/`BUG-079`/`BUG-080`
+  remain open. PR #151 correction adds immutable canonical selection capture and
+  ordered validation, non-damaging lazy map/capacity classification and terminal
+  damage preservation, operation-local completed work accounting, and test-only
+  SQL statement counters with corrected shared regressions. Remaining next work:
+  R1.0D3 consumer/delivery, context-binding and save/edit decisions; R1.0D4
+  writer activation; R1.0D5 derived-layout identity; R1.0D6 native
+  withdrawal/recovery; owner `DESIGN-014`/`DESIGN-017` policy decisions.
 - **Reliability sequence (intended order, not authorization).** R1.0A SQLite read
   failures and row-count integrity (`BUG-074`, `BUG-075`) merged in PR #140;
   R1.0B schema validation and complete error propagation (`BUG-076`, `BUG-077`,
@@ -176,10 +197,10 @@ and `TODO.md` is never edited by agents.
   merged in PR #145 at `282a9b55e`; PR #147 merged BUG-086 private-storage
   descriptor fix at `154235ac0`; R1.0D2A receipt v3 metadata infrastructure
   merged in PR #146 at `8a3ae9103` (metadata only); R1.0D2B verified-result
-  ownership/content verification in review on
-  `feat/r10d2b-verified-result-ownership` at `8cbe0f9f1` (internal engine path
-  only; PR #148 corrections `8b425f033`, `2674c5029`); R1.0D3 consumer/delivery
-  integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
+  ownership/content verification merged in PR #148 at `301be271e` (internal
+  engine path only); R1.0D3A internal availability observation/consumption in
+  review on `feat/r10d3a-result-availability` at `74bbd9308` (initial `781f0d837`; internal only);
+  R1.0D3 remaining consumer/delivery, context and save integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`, `BUG-084`) with the D1 digest component independent and
   required readers/

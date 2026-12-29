@@ -29,4 +29,7 @@ MAD_TEST_MAIN("MADVerifiedResultTests",
 			  MAD_TEST(testVerifiedSnapshotFinalizationAndBinding),
 			  MAD_TEST(testVerifiedMapBudgetBoundsAndRelease),
 			  MAD_TEST(testVerifiedSQLiteOpenBindingAndSnapshotAdmission),
+			  MAD_TEST(testVerifiedAvailabilityObservationAndCountProvenance),
+			  MAD_TEST(testVerifiedAvailabilitySelectionEvidenceAndBoundaries),
+			  MAD_TEST(testVerifiedAvailabilityCancellationContentionAndResourceBoundaries),
 			  MAD_TEST(testOptInVerifiedResultBenchmark));

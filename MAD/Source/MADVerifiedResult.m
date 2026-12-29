@@ -28,6 +28,8 @@
 #import <MADSqlite3/MADVerifiedRowAccess.h>
 #import <MADSqlite3/MADDataTableFast.h>
 #import <MADSqlite3/MADDatabaseConnectionSqlite3.h>
+#import <MADSqlite3/MADDatabaseSqlite3.h>
+#import <sqlite3.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -78,6 +80,7 @@ static int gMADVerifiedTestInterlockInstalled;
 static uint64_t gMADVerifiedTestMaximumColumnMapBytes;
 static uint64_t gMADVerifiedTestMaximumRetainedMapBytes;
 static BOOL gMADVerifiedTestSnapshotCloseFailure;
+static BOOL gMADVerifiedTestMapReadFailure;
 
 static uint64_t MADVerifiedMaximumColumnMapBytesValue(void) {
 	NSLock *lock = MADVerifiedTestCoordinationLock();
@@ -128,6 +131,22 @@ static BOOL MADVerifiedConsumeTestSnapshotCloseFailure(void) {
 	return value;
 }
 
+void MADVerifiedResultSetTestMapReadFailure(BOOL failNextRead) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	gMADVerifiedTestMapReadFailure = failNextRead;
+	[lock unlock];
+}
+
+static BOOL MADVerifiedConsumeTestMapReadFailure(void) {
+	NSLock *lock = MADVerifiedTestCoordinationLock();
+	[lock lock];
+	BOOL value = gMADVerifiedTestMapReadFailure;
+	gMADVerifiedTestMapReadFailure = NO;
+	[lock unlock];
+	return value;
+}
+
 static void MADVerifiedRunInterlock(NSString *stage) {
 	if (__atomic_load_n(&gMADVerifiedTestInterlockInstalled, __ATOMIC_ACQUIRE) == 0) return;
 	NSLock *lock = MADVerifiedTestCoordinationLock();
@@ -135,6 +154,63 @@ static void MADVerifiedRunInterlock(NSString *stage) {
 	void (^block)(NSString *) = [gMADVerifiedTestInterlock copy];
 	[lock unlock];
 	if (block != NULL) block(stage);
+}
+
+#pragma mark - Per-operation work accounting
+
+/// Thread-local completed verification/copy accumulator for one observation call.
+/// Concurrent operations run on separate threads and therefore never contribute
+/// to each other's per-call fields; handle-wide cumulative counters remain
+/// separate and are captured under the handle lock at completion.
+@interface MADVerifiedWorkAccount : NSObject {
+@public
+	uint64_t mapBytes;
+	uint64_t rowBytes;
+	uint64_t copyBytes;
+}
+@end
+
+@implementation MADVerifiedWorkAccount
+@end
+
+static NSString * const MADVerifiedWorkAccountStackKey = @"MADVerifiedWorkAccountStack";
+
+static void MADVerifiedPushWorkAccount(MADVerifiedWorkAccount *account) {
+	if (account == nil) return;
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedWorkAccountStackKey];
+	if (![stack isKindOfClass:[NSMutableArray class]]) {
+		stack = [[NSMutableArray alloc] init];
+		dictionary[MADVerifiedWorkAccountStackKey] = stack;
+	}
+	[stack addObject:account];
+}
+
+static void MADVerifiedPopWorkAccount(void) {
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedWorkAccountStackKey];
+	if ([stack isKindOfClass:[NSMutableArray class]] && stack.count > 0) [stack removeLastObject];
+}
+
+static MADVerifiedWorkAccount *MADVerifiedCurrentWorkAccount(void) {
+	NSMutableDictionary *dictionary = [NSThread currentThread].threadDictionary;
+	NSMutableArray *stack = dictionary[MADVerifiedWorkAccountStackKey];
+	return [stack isKindOfClass:[NSMutableArray class]] ? stack.lastObject : nil;
+}
+
+static void MADVerifiedRecordVerifiedMapBytes(uint64_t bytes) {
+	MADVerifiedWorkAccount *account = MADVerifiedCurrentWorkAccount();
+	if (account != nil) account->mapBytes += bytes;
+}
+
+static void MADVerifiedRecordVerifiedRowBytes(uint64_t bytes) {
+	MADVerifiedWorkAccount *account = MADVerifiedCurrentWorkAccount();
+	if (account != nil) account->rowBytes += bytes;
+}
+
+static void MADVerifiedRecordCopiedSnapshotBytes(uint64_t bytes) {
+	MADVerifiedWorkAccount *account = MADVerifiedCurrentWorkAccount();
+	if (account != nil) account->copyBytes += bytes;
 }
 
 #pragma mark - Errors
@@ -161,6 +237,9 @@ static NSError *MADVerifiedErrorForStorage(NSError *storageError, NSString *reas
 		if (storageError.code == MADPrivateStorageErrorDatabaseInUse) {
 			return MADVerifiedError(MADVerifiedResultErrorDatabaseInUse, nil, reason, message, nil, storageError);
 		}
+		if (storageError.code == MADPrivateStorageErrorIO) {
+			return MADVerifiedError(MADVerifiedResultErrorIO, nil, reason, message, nil, storageError);
+		}
 		if (storageError.code == MADPrivateStorageErrorInsecurePermissions ||
 			storageError.code == MADPrivateStorageErrorOwnershipMismatch ||
 			storageError.code == MADPrivateStorageErrorUnsupportedLocation) {
@@ -178,6 +257,220 @@ static BOOL MADVerifiedErrorIsCancellation(NSError *error) {
 		error.code == MADStreamingSHA256ErrorCancelled) return YES;
 	id reason = error.userInfo[MADVerifiedResultReasonErrorKey];
 	return [reason isKindOfClass:[NSString class]] && [(NSString *)reason isEqualToString:@"cancelled"];
+}
+
+static NSError *MADVerifiedCancelledError(void);
+
+/// YES when the error represents transient contention, a permission/context
+/// refusal, an I/O failure or a resource/storage failure rather than confirmed
+/// corruption or damage.  Such failures must never be classified as damage.
+static BOOL MADVerifiedErrorHasResourceCause(NSError *error) {
+	if (error == nil) return NO;
+	if ([error.domain isEqualToString:MADVerifiedResultErrorDomain]) {
+		if (error.code == MADVerifiedResultErrorIO ||
+			error.code == MADVerifiedResultErrorDatabaseInUse ||
+			error.code == MADVerifiedResultErrorPermission ||
+			error.code == MADVerifiedResultErrorAdapterUnavailable ||
+			error.code == MADVerifiedResultErrorContextIncompatible) {
+			return YES;
+		}
+		NSString *reason = error.userInfo[MADVerifiedResultReasonErrorKey];
+		if ([reason isKindOfClass:[NSString class]]) {
+			if ([reason isEqualToString:@"snapshot_directory_failed"] ||
+				[reason isEqualToString:@"snapshot_create_failed"] ||
+				[reason isEqualToString:@"snapshot_close_failed"] ||
+				[reason isEqualToString:@"snapshot_open_failed"] ||
+				[reason isEqualToString:@"snapshot_hash_failed"] ||
+				[reason isEqualToString:@"row_file_claim_failed"] ||
+				[reason isEqualToString:@"descriptor_duplicate_failed"] ||
+				[reason isEqualToString:@"admission_alloc_failed"] ||
+				[reason isEqualToString:@"row_file_hash_failed"] ||
+				[reason isEqualToString:@"column_map_read_failed"] ||
+				[reason isEqualToString:@"column_map_hash_failed"]) {
+				return YES;
+			}
+		}
+		NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+		if ([underlying isKindOfClass:[NSError class]]) return MADVerifiedErrorHasResourceCause(underlying);
+		return NO;
+	}
+	if ([error.domain isEqualToString:MADPrivateStorageErrorDomain]) {
+		return error.code == MADPrivateStorageErrorIO || error.code == MADPrivateStorageErrorDatabaseInUse;
+	}
+	if ([error.domain isEqualToString:MADStreamingSHA256ErrorDomain]) {
+		return error.code == MADStreamingSHA256ErrorReadFailed ||
+			error.code == MADStreamingSHA256ErrorProcessingFailed ||
+			error.code == MADStreamingSHA256ErrorBackendUnavailable;
+	}
+	return NO;
+}
+
+typedef NS_ENUM(NSInteger, MADVerifiedFailureClass) {
+	MADVerifiedFailureClassNone = 0,
+	MADVerifiedFailureClassConfirmedDamage,
+	MADVerifiedFailureClassCancelled,
+	MADVerifiedFailureClassUnavailable,
+	MADVerifiedFailureClassInvalidated,
+};
+
+/// Unwraps a verified SQLite connect failure to the admission/validation error
+/// that refused it, preserving its stable code/category/reason.
+static NSError *MADVerifiedEffectiveError(NSError *rawError) {
+	if (rawError == nil) return nil;
+	NSError *underlying = rawError.userInfo[NSUnderlyingErrorKey];
+	if ([rawError.domain isEqualToString:MADDatabaseSqlite3ErrorDomain] &&
+		rawError.code == MADDatabaseSqlite3ErrorConnectFailed &&
+		[underlying isKindOfClass:[NSError class]] &&
+		([underlying.domain isEqualToString:MADVerifiedResultErrorDomain] ||
+		 [underlying.domain isEqualToString:MADPrivateStorageErrorDomain])) {
+		return underlying;
+	}
+	return rawError;
+}
+
+static NSError *MADVerifiedResourceError(NSError *effective, NSString *reason, NSString *generation) {
+	NSString *token = reason.length > 0 ? reason : @"storage_resource_failed";
+	NSString *message = effective.localizedDescription ?: @"The verified result could not be read because of an I/O or resource failure.";
+	return MADVerifiedError(MADVerifiedResultErrorIO, nil, token, message, generation, effective);
+}
+
+/// Classifies a raw verification, binding or structural-observation failure
+/// into confirmed damage, cancellation, unavailable (resource/context) or
+/// stale selection, returning a stable-domain error with preserved causes.
+static MADVerifiedFailureClass MADVerifiedClassifyFailure(NSError *rawError,
+														  MADDataTableStructuralObservation *tableObservation,
+														  NSString *generation,
+														  NSError **outClassified) {
+	if (outClassified != NULL) *outClassified = nil;
+	if (rawError == nil && tableObservation == nil) return MADVerifiedFailureClassNone;
+	NSError *effective = MADVerifiedEffectiveError(rawError ?: tableObservation.failureError);
+	if (MADVerifiedErrorIsCancellation(rawError) || MADVerifiedErrorIsCancellation(effective) ||
+		MADVerifiedErrorIsCancellation(tableObservation.failureError)) {
+		NSError *cancelled = MADVerifiedCancelledError();
+		if (outClassified != NULL) *outClassified = cancelled;
+		return MADVerifiedFailureClassCancelled;
+	}
+	NSString *effectiveReason = effective.userInfo[MADVerifiedResultReasonErrorKey];
+	if ([effective.domain isEqualToString:MADVerifiedResultErrorDomain]) {
+		NSString *category = effective.userInfo[MADVerifiedResultFailureCategoryErrorKey];
+		if (effective.code == MADVerifiedResultErrorInvalidated ||
+			effective.code == MADVerifiedResultErrorPublicationChanged) {
+			if (outClassified != NULL) *outClassified = effective;
+			return MADVerifiedFailureClassInvalidated;
+		}
+		if ([category isEqualToString:@"content_digest_mismatch"] ||
+			[category isEqualToString:@"structural_damage"] ||
+			[category isEqualToString:@"inconsistent_metadata"]) {
+			if (MADVerifiedErrorHasResourceCause(effective)) {
+				if (outClassified != NULL) *outClassified = MADVerifiedResourceError(effective, effectiveReason, generation);
+				return MADVerifiedFailureClassUnavailable;
+			}
+			if (outClassified != NULL) *outClassified = effective;
+			return MADVerifiedFailureClassConfirmedDamage;
+		}
+		if (effective.code == MADVerifiedResultErrorIO ||
+			effective.code == MADVerifiedResultErrorDatabaseInUse ||
+			effective.code == MADVerifiedResultErrorPermission ||
+			effective.code == MADVerifiedResultErrorAdapterUnavailable ||
+			effective.code == MADVerifiedResultErrorContextIncompatible ||
+			[category isEqualToString:@"context_incompatible"] ||
+			[category isEqualToString:@"definition_incompatible"] ||
+			[category isEqualToString:@"unverified_historical"]) {
+			if ([category isEqualToString:@"structural_damage"] || MADVerifiedErrorHasResourceCause(effective)) {
+				if (outClassified != NULL) *outClassified = [category isEqualToString:@"structural_damage"]
+					? MADVerifiedResourceError(effective, effectiveReason, generation)
+					: effective;
+			} else if (outClassified != NULL) {
+				*outClassified = effective;
+			}
+			return MADVerifiedFailureClassUnavailable;
+		}
+		if (effective.code == MADVerifiedResultErrorUnsupportedPublication ||
+			[category isEqualToString:@"unsupported_publication"]) {
+			if (outClassified != NULL) *outClassified = effective;
+			return MADVerifiedFailureClassUnavailable;
+		}
+		if (MADVerifiedErrorHasResourceCause(effective)) {
+			if (outClassified != NULL) *outClassified = effective;
+			return MADVerifiedFailureClassUnavailable;
+		}
+		if (outClassified != NULL) *outClassified = effective;
+		return MADVerifiedFailureClassUnavailable;
+	}
+	if ([effective.domain isEqualToString:MADPrivateStorageErrorDomain]) {
+		if (effective.code == MADPrivateStorageErrorDatabaseInUse ||
+			effective.code == MADPrivateStorageErrorIO ||
+			effective.code == MADPrivateStorageErrorInsecurePermissions ||
+			effective.code == MADPrivateStorageErrorOwnershipMismatch ||
+			effective.code == MADPrivateStorageErrorUnsupportedLocation) {
+			if (outClassified != NULL) *outClassified = effective;
+			return MADVerifiedFailureClassUnavailable;
+		}
+		NSError *mapped = MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", @"storage_path_refused",
+			effective.localizedDescription ?: @"The verified result storage path was refused.", generation, effective);
+		if (outClassified != NULL) *outClassified = mapped;
+		return MADVerifiedFailureClassConfirmedDamage;
+	}
+	NSString *tableReason = tableObservation.failureReason;
+	if (tableReason.length > 0) {
+		NSError *underlying = tableObservation.failureError ?: rawError;
+		if ([tableReason isEqualToString:@"row_count_mismatch"]) {
+			if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", @"row_count_mismatch",
+				@"The observed SQLite row count disagrees with the recorded row count.", generation, underlying);
+			return MADVerifiedFailureClassConfirmedDamage;
+		}
+		if ([tableReason isEqualToString:@"row_schema_mismatch"]) {
+			if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", @"row_schema_mismatch",
+				@"The SQLite table structure disagrees with the retained column map.", generation, underlying);
+			return MADVerifiedFailureClassConfirmedDamage;
+		}
+		if ([tableReason isEqualToString:@"database_file_integrity_failed"] ||
+			[tableReason isEqualToString:@"row_database_integrity_failed"] ||
+			[tableReason isEqualToString:@"row_count_query_failed"] ||
+			[tableReason isEqualToString:@"row_schema_unreadable"] ||
+			[tableReason isEqualToString:@"column_map_unreadable"] ||
+			[tableReason isEqualToString:@"column_map_structure_invalid"] ||
+			[tableReason isEqualToString:@"column_map_malformed"]) {
+			NSInteger primary = (NSInteger)(tableObservation.failureSQLiteCode & 0xFF);
+			BOOL resourceCode = (primary == SQLITE_NOMEM || primary == SQLITE_FULL || primary == SQLITE_IOERR ||
+				primary == SQLITE_BUSY || primary == SQLITE_LOCKED || primary == SQLITE_CANTOPEN ||
+				primary == SQLITE_READONLY || primary == SQLITE_PERM || primary == SQLITE_AUTH ||
+				primary == SQLITE_PROTOCOL || primary == SQLITE_TOOBIG);
+			if (resourceCode) {
+				if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"row_observation_io_failed",
+					@"The verified row database structure could not be observed because of an I/O or resource failure.", generation, underlying);
+				return MADVerifiedFailureClassUnavailable;
+			}
+			if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", tableReason,
+				@"The verified row database structure disagrees with the retained column map or is damaged.", generation, underlying);
+			return MADVerifiedFailureClassConfirmedDamage;
+		}
+		if ([tableReason isEqualToString:@"verified_table_binding_refused"]) {
+			if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"table_binding_mismatch",
+				@"The verified table binding does not match the entry and retained map.", generation, underlying);
+			return MADVerifiedFailureClassInvalidated;
+		}
+		if ([tableReason isEqualToString:@"connection_open_failed"] ||
+			[tableReason isEqualToString:@"verified_table_load_failed"]) {
+			if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"row_observation_io_failed",
+				@"The verified row database could not be opened for structural observation.", generation, underlying);
+			return MADVerifiedFailureClassUnavailable;
+		}
+	}
+	if ([effective.domain isEqualToString:MADDatabaseSqlite3ErrorDomain]) {
+		NSString *reason = nil;
+		if (effective.code == MADDatabaseSqlite3ErrorRowCountMismatch) reason = @"row_count_mismatch";
+		else if (effective.code == MADDatabaseSqlite3ErrorRowSchemaMismatch) reason = @"row_schema_mismatch";
+		else if (effective.code == MADDatabaseSqlite3ErrorRowDatabaseInvalid) reason = @"database_file_integrity_failed";
+		if (reason.length > 0) {
+			if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", reason,
+				effective.localizedDescription ?: @"The verified row database structure is damaged or inconsistent.", generation, effective);
+			return MADVerifiedFailureClassConfirmedDamage;
+		}
+	}
+	if (outClassified != NULL) *outClassified = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"row_observation_io_failed",
+		effective.localizedDescription ?: @"The verified result operation failed for an I/O or resource reason.", generation, effective);
+	return MADVerifiedFailureClassUnavailable;
 }
 
 #pragma mark - File safety and identity
@@ -565,12 +858,25 @@ static BOOL MADVerifiedHashDescriptor(int fd,
 			return NO;
 		}
 		NSString *reason = @"row_file_hash_failed";
+		BOOL lengthMismatch = NO;
 		if (hashError != nil && [hashError.domain isEqualToString:MADStreamingSHA256ErrorDomain]) {
-			if (hashError.code == MADStreamingSHA256ErrorPrematureEndOfInput) reason = @"row_file_truncated";
-			else if (hashError.code == MADStreamingSHA256ErrorUnexpectedAdditionalBytes) reason = @"row_file_length_mismatch";
+			if (hashError.code == MADStreamingSHA256ErrorPrematureEndOfInput) {
+				reason = @"row_file_truncated";
+				lengthMismatch = YES;
+			} else if (hashError.code == MADStreamingSHA256ErrorUnexpectedAdditionalBytes) {
+				reason = @"row_file_length_mismatch";
+				lengthMismatch = YES;
+			}
 		}
-		if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", reason,
-			@"The verified row database could not be hashed to the recorded length.", nil, hashError);
+		if (lengthMismatch) {
+			if (error) *error = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", reason,
+				@"The verified row database could not be hashed to the recorded length.", nil, hashError);
+		} else {
+			// A read/I/O/resource failure while streaming is not evidence of
+			// corruption and must not be classified as a digest mismatch.
+			if (error) *error = MADVerifiedError(MADVerifiedResultErrorIO, nil, reason,
+				@"The verified row database could not be hashed because of an I/O or resource failure.", nil, hashError);
+		}
 		return NO;
 	}
 	if (observed != expectedLength) {
@@ -594,6 +900,11 @@ static BOOL MADVerifiedReadDescriptorBytes(int fd,
 										   NSError **error) {
 	if (outData != NULL) *outData = nil;
 	if (!MADVerifiedRawSeekStart(fd, error)) return NO;
+	if (MADVerifiedConsumeTestMapReadFailure()) {
+		if (error) *error = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"column_map_read_failed",
+			@"The retained column map could not be read.", nil, nil);
+		return NO;
+	}
 	if (expectedLength > (uint64_t)NSUIntegerMax) {
 		if (error) *error = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
 			@"The retained column map is too large for this build.", nil, nil);
@@ -1066,6 +1377,7 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 		_adapter = MADVerifiedResultAdapterAutomatic;
 		_lockTimeout = -1;
 		_closeTimeout = 5.0;
+		_verificationDepth = MADVerifiedResultVerificationDepthContentVerified;
 	}
 	return self;
 }
@@ -1077,8 +1389,16 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 @property (nonatomic, readwrite, copy) NSString *rowFile;
 @property (nonatomic, readwrite, copy) NSString *columnMapFile;
 @property (nonatomic, readwrite) uint64_t rowCount;
+@property (nonatomic, readwrite) uint64_t declaredRowCount;
+@property (nonatomic, readwrite, copy, nullable) NSNumber *observedRowCount;
+@property (nonatomic, readwrite) MADVerifiedResultStructureState structureState;
+@property (nonatomic, readwrite) BOOL structurallyAvailable;
+@property (nonatomic, readwrite) BOOL tableKindVerified;
+@property (nonatomic, readwrite) BOOL physicalSchemaVerified;
 @property (nonatomic, readwrite, copy) NSArray<MADReceiptV3Column *> *columns;
 @property (nonatomic, readwrite) BOOL rowContentVerified;
+@property (nonatomic, readwrite) BOOL rowContentDigestVerified;
+@property (nonatomic, readwrite) MADVerifiedResultContentState contentVerificationState;
 @property (nonatomic, readwrite, copy, nullable) NSData *verifiedColumnMapData;
 @property (nonatomic, readwrite, copy, nullable) NSString *observedRowFileSha256;
 @property (nonatomic, readwrite) uint64_t observedRowFileBytes;
@@ -1087,6 +1407,61 @@ static BOOL MADVerifiedCopyAndHashToSnapshot(int sourceFD,
 @end
 
 @implementation MADVerifiedResultEntry
+@end
+
+@interface MADVerifiedResultEntryObservation ()
+@property (nonatomic, readwrite, copy) NSString *queryIdentifier;
+@property (nonatomic, readwrite, copy) NSString *generation;
+@property (nonatomic, readwrite, copy, nullable) NSNumber *declaredRowCount;
+@property (nonatomic, readwrite, copy, nullable) NSNumber *observedRowCount;
+@property (nonatomic, readwrite) MADVerifiedResultStructureState structureState;
+@property (nonatomic, readwrite) BOOL structurallyAvailable;
+@property (nonatomic, readwrite) BOOL tableKindVerified;
+@property (nonatomic, readwrite) BOOL physicalSchemaVerified;
+@property (nonatomic, readwrite) BOOL rowContentDigestVerified;
+@property (nonatomic, readwrite) MADVerifiedResultContentState contentVerificationState;
+@property (nonatomic, readwrite, copy, nullable) NSError *failureError;
+@property (nonatomic, readwrite) BOOL rowConsumptionPermitted;
+@end
+
+@implementation MADVerifiedResultEntryObservation
+@end
+
+@interface MADVerifiedResultObservation ()
+@property (nonatomic, readwrite) MADVerifiedResultOperation operation;
+@property (nonatomic, readwrite, copy) NSString *publicationId;
+@property (nonatomic, readwrite, copy) NSString *metadataSha256;
+@property (nonatomic, readwrite, copy) NSArray<NSString *> *selectedQueryIdentifiers;
+@property (nonatomic, readwrite, copy) NSArray<MADVerifiedResultEntryObservation *> *entries;
+@property (nonatomic, readwrite) BOOL metadataValidated;
+@property (nonatomic, readwrite) BOOL wholePublicationMapsVerified;
+@property (nonatomic, readwrite) MADReceiptV3CheckedFacts checkedFacts;
+@property (nonatomic, readwrite, copy) NSArray<NSString *> *warnings;
+@property (nonatomic, readwrite) BOOL selectionCurrent;
+@property (nonatomic, readwrite) BOOL structurallyAvailable;
+@property (nonatomic, readwrite) BOOL contentVerified;
+@property (nonatomic, readwrite) BOOL mayConsumeRows;
+@property (nonatomic, readwrite, copy, nullable) NSString *rowConsumptionRefusalReason;
+@property (nonatomic, readwrite, copy, nullable) NSError *failureError;
+@property (nonatomic, readwrite) BOOL cancelled;
+@property (nonatomic, readwrite) uint64_t totalMapBytesVerified;
+@property (nonatomic, readwrite) uint64_t totalRowBytesHashed;
+@property (nonatomic, readwrite) uint64_t totalSnapshotBytesCopied;
+@property (nonatomic, readwrite) uint64_t mapBytesVerifiedDuringObservation;
+@property (nonatomic, readwrite) uint64_t rowBytesHashedDuringObservation;
+@property (nonatomic, readwrite) uint64_t snapshotBytesCopiedDuringObservation;
+@property (nonatomic, readwrite, copy) NSString *handleIdentifier;
+@property (nonatomic, readwrite) uint64_t stateEpoch;
+@end
+
+@implementation MADVerifiedResultObservation
+- (nullable MADVerifiedResultEntryObservation *)entryObservationForQueryIdentifier:(NSString *)queryIdentifier {
+	if (queryIdentifier == nil) return nil;
+	for (MADVerifiedResultEntryObservation *entry in _entries) {
+		if ([entry.queryIdentifier isEqualToString:queryIdentifier]) return entry;
+	}
+	return nil;
+}
 @end
 
 #pragma mark - Internal state and lease
@@ -1210,8 +1585,16 @@ static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
 @property (nonatomic, strong) NSURL *mapURL;
 @property (nonatomic, readonly) NSRecursiveLock *verificationLock;
 @property (nonatomic, assign) BOOL rowContentVerified;
+/// Internal D2B digest fact, kept distinct from consumer-facing content state.
+@property (nonatomic, assign) BOOL digestVerified;
 @property (nonatomic, assign) BOOL invalid;
 @property (nonatomic, strong, nullable) NSError *invalidError;
+/// Structural observation state for the current verification epoch.
+@property (nonatomic, assign) MADVerifiedResultStructureState structureState;
+@property (nonatomic, strong, nullable) NSNumber *observedRowCount;
+@property (nonatomic, assign) BOOL tableKindVerified;
+@property (nonatomic, assign) BOOL physicalSchemaVerified;
+@property (nonatomic, strong, nullable) NSError *structureError;
 @property (nonatomic, assign) int rowFD;
 @property (nonatomic, assign) int snapshotFD;
 @property (nonatomic, assign) MADVerifiedFileIdentity rowIdentity;
@@ -1277,7 +1660,30 @@ static void MADVerifiedActionScopeEnd(MADVerifiedPendingActions *actions) {
 	NSUInteger _activeVerifications;
 	MADReceiptV3VerificationState _verificationState;
 	NSString *_descriptorPathPrefix;
+	NSString *_handleIdentifier;
+	uint64_t _stateEpoch;
+	NSArray<NSString *> *_selectedOrderedQueryIdentifiers;
 }
+- (void)bumpStateEpochLocked;
+- (MADVerifiedResultContentState)contentStateForEntryStateLocked:(MADVerifiedEntryState *)state
+												selectionCurrent:(BOOL)selectionCurrent;
+- (MADVerifiedResultEntryObservation *)entryObservationForState:(MADVerifiedEntryState *)state
+											   selectionCurrent:(BOOL)selectionCurrent
+											metadataValidated:(BOOL)metadataValidated
+													 operation:(MADVerifiedResultOperation)operation;
+- (nullable MADDataTableFast *)loadVerifiedTableForEntryState:(MADVerifiedEntryState *)state
+														 fresh:(BOOL)fresh
+										 structuralObservation:(MADDataTableStructuralObservation * _Nullable * _Nullable)outObservation
+													  failure:(NSError * _Nullable __autoreleasing * _Nullable)outFailure
+													  class:(MADVerifiedFailureClass *)outClass;
+- (void)recordStructuralObservation:(MADDataTableStructuralObservation *)tableObservation
+						  forState:(MADVerifiedEntryState *)state
+							 error:(NSError *)classifiedError
+							  class:(MADVerifiedFailureClass)failureClass;
+- (void)markStateStructureUnavailable:(MADVerifiedEntryState *)state error:(NSError *)error;
+- (void)recordStructureFailureForState:(MADVerifiedEntryState *)state
+								 error:(NSError *)classifiedError
+								 class:(MADVerifiedFailureClass)failureClass;
 - (nullable MADVerifiedResultLease *)leaseForEntryState:(MADVerifiedEntryState *)state
 								   fresh:(BOOL)fresh
 								   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
@@ -1721,12 +2127,64 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		_pins = [[NSMutableArray alloc] init];
 		_activeLeases = [[NSMutableSet alloc] init];
 		_warnings = @[];
+		_handleIdentifier = [[NSUUID UUID].UUIDString copy];
+		_stateEpoch = 1;
+		_selectedOrderedQueryIdentifiers = @[];
 	}
 	return self;
 }
 
 - (void)dealloc {
 	[self cleanupResources];
+}
+
+- (void)bumpStateEpochLocked {
+	_stateEpoch += 1;
+}
+
+- (MADVerifiedResultContentState)contentStateForEntryStateLocked:(MADVerifiedEntryState *)state
+												selectionCurrent:(BOOL)selectionCurrent {
+	if (state == nil) return MADVerifiedResultContentStateUnchecked;
+	if (state.invalid || state.structureState == MADVerifiedResultStructureStateInvalid) {
+		return MADVerifiedResultContentStateInvalid;
+	}
+	if (_metadataValidated && selectionCurrent && state.digestVerified &&
+		state.structureState == MADVerifiedResultStructureStateValid && state.rowContentVerified) {
+		return MADVerifiedResultContentStateVerified;
+	}
+	return MADVerifiedResultContentStateUnchecked;
+}
+
+// Caller holds _lock.
+- (MADVerifiedResultEntryObservation *)entryObservationForState:(MADVerifiedEntryState *)state
+											   selectionCurrent:(BOOL)selectionCurrent
+											metadataValidated:(BOOL)metadataValidated
+													 operation:(MADVerifiedResultOperation)operation {
+	MADVerifiedResultEntryObservation *entry = [[MADVerifiedResultEntryObservation alloc] init];
+	MADReceiptV3ResultEntry *receiptEntry = state.receiptEntry;
+	entry.queryIdentifier = state.queryIdentifier;
+	entry.generation = state.generation;
+	entry.declaredRowCount = receiptEntry != nil
+		? [NSNumber numberWithUnsignedLongLong:receiptEntry.rowCount]
+		: nil;
+	entry.observedRowCount = state.observedRowCount;
+	entry.structureState = state.structureState;
+	entry.tableKindVerified = state.tableKindVerified;
+	entry.physicalSchemaVerified = state.physicalSchemaVerified;
+	entry.rowContentDigestVerified = state.digestVerified;
+	BOOL metadataOK = metadataValidated && _metadataValidated;
+	BOOL structuralOK = metadataOK && selectionCurrent && !state.invalid &&
+		state.structureState == MADVerifiedResultStructureStateValid;
+	entry.structurallyAvailable = structuralOK;
+	MADVerifiedResultContentState contentState = [self contentStateForEntryStateLocked:state selectionCurrent:selectionCurrent];
+	if (!metadataOK && contentState == MADVerifiedResultContentStateVerified) {
+		contentState = MADVerifiedResultContentStateUnchecked;
+	}
+	entry.contentVerificationState = contentState;
+	entry.rowConsumptionPermitted = (operation == MADVerifiedResultOperationConsumeRows) &&
+		metadataOK && selectionCurrent && structuralOK &&
+		contentState == MADVerifiedResultContentStateVerified && !state.invalid;
+	return entry;
 }
 
 + (NSString *)descriptorPathPrefix {
@@ -1874,13 +2332,23 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 - (MADVerifiedResultEntry *)snapshotForState:(MADVerifiedEntryState *)state {
 	MADReceiptV3ResultEntry *receiptEntry = state.receiptEntry;
 	MADVerifiedResultEntry *entry = [[MADVerifiedResultEntry alloc] init];
+	BOOL live = !_closed && !_closing && !_invalidated;
 	entry.queryIdentifier = state.queryIdentifier;
 	entry.generation = state.generation;
 	entry.rowFile = receiptEntry.rowFile;
 	entry.columnMapFile = receiptEntry.columnMapFile;
 	entry.rowCount = receiptEntry.rowCount;
+	entry.declaredRowCount = receiptEntry.rowCount;
+	entry.observedRowCount = state.observedRowCount;
+	entry.structureState = state.structureState;
+	entry.structurallyAvailable = live && !state.invalid &&
+		state.structureState == MADVerifiedResultStructureStateValid;
+	entry.tableKindVerified = state.tableKindVerified;
+	entry.physicalSchemaVerified = state.physicalSchemaVerified;
 	entry.columns = receiptEntry.columns;
 	entry.rowContentVerified = state.rowContentVerified;
+	entry.rowContentDigestVerified = state.digestVerified;
+	entry.contentVerificationState = [self contentStateForEntryStateLocked:state selectionCurrent:live];
 	entry.verifiedColumnMapData = state.mapData;
 	entry.observedRowFileSha256 = state.observedRowFileSha256;
 	entry.observedRowFileBytes = state.observedRowFileBytes;
@@ -1931,11 +2399,27 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				 actions:(MADVerifiedPendingActions *)actions {
 	if (state == nil) return;
 	NSMutableArray<MADVerifiedResultLease *> *leases = [NSMutableArray array];
+	NSString *category = error.userInfo[MADVerifiedResultFailureCategoryErrorKey];
+	BOOL contentCause = (error.code == MADVerifiedResultErrorContentDigestMismatch) ||
+		[category isEqualToString:@"content_digest_mismatch"];
+	BOOL notDamage = (error.code == MADVerifiedResultErrorInvalidated) ||
+		(error.code == MADVerifiedResultErrorCancelled);
 	[_lock lock];
 	if (state.invalidError == nil) state.invalidError = [error copy];
 	state.invalid = YES;
 	state.rowContentVerified = NO;
+	if (contentCause) {
+		state.digestVerified = NO;
+		state.observedRowCount = nil;
+		state.tableKindVerified = NO;
+		state.physicalSchemaVerified = NO;
+	}
+	if (!notDamage) {
+		state.structureState = MADVerifiedResultStructureStateInvalid;
+		if (state.structureError == nil) state.structureError = [error copy];
+	}
 	_verificationState = MADReceiptV3VerificationStateContentInvalid;
+	[self bumpStateEpochLocked];
 	for (MADVerifiedResultLease *lease in _activeLeases) {
 		if (lease.verifiedEntryState == state) [leases addObject:lease];
 	}
@@ -1944,6 +2428,110 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		void (^handler)(void) = [lease markInvalidWithError:error];
 		if (handler != nil) [actions addBlock:handler];
 	}
+}
+
+- (void)recordStructureFailureForState:(MADVerifiedEntryState *)state
+								 error:(NSError *)classifiedError
+								 class:(MADVerifiedFailureClass)failureClass {
+	if (state == nil || classifiedError == nil) return;
+	[_lock lock];
+	if (state.invalid) {
+		// Terminal entry damage (and its preserved observed facts/error) cannot
+		// be overwritten by a later concurrent success or unavailability.
+		[_lock unlock];
+		return;
+	}
+	switch (failureClass) {
+		case MADVerifiedFailureClassConfirmedDamage:
+			state.tableKindVerified = NO;
+			state.physicalSchemaVerified = NO;
+			if (state.structureError == nil) state.structureError = [classifiedError copy];
+			state.structureState = MADVerifiedResultStructureStateInvalid;
+			[self bumpStateEpochLocked];
+			[_lock unlock];
+			{
+				MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+				[self markEntryInvalid:state error:classifiedError actions:actions];
+				MADVerifiedActionScopeEnd(actions);
+			}
+			return;
+		case MADVerifiedFailureClassUnavailable:
+			state.structureState = MADVerifiedResultStructureStateUnavailable;
+			state.observedRowCount = nil;
+			state.tableKindVerified = NO;
+			state.physicalSchemaVerified = NO;
+			state.structureError = [classifiedError copy];
+			[self bumpStateEpochLocked];
+			[_lock unlock];
+			return;
+		case MADVerifiedFailureClassCancelled:
+		case MADVerifiedFailureClassInvalidated:
+			if (state.structureState != MADVerifiedResultStructureStateValid) {
+				state.structureState = MADVerifiedResultStructureStateUnavailable;
+				state.observedRowCount = nil;
+				state.tableKindVerified = NO;
+				state.physicalSchemaVerified = NO;
+			}
+			state.structureError = [classifiedError copy];
+			[self bumpStateEpochLocked];
+			[_lock unlock];
+			return;
+		case MADVerifiedFailureClassNone:
+		default:
+			[_lock unlock];
+			return;
+	}
+}
+
+- (void)markStateStructureUnavailable:(MADVerifiedEntryState *)state error:(NSError *)error {
+	[self recordStructureFailureForState:state error:error class:MADVerifiedFailureClassUnavailable];
+}
+
+- (void)recordStructuralObservation:(MADDataTableStructuralObservation *)tableObservation
+						  forState:(MADVerifiedEntryState *)state
+							 error:(NSError *)classifiedError
+							  class:(MADVerifiedFailureClass)failureClass {
+	if (state == nil) return;
+	if (failureClass == MADVerifiedFailureClassNone && tableObservation != nil &&
+		tableObservation.structurallyConsistent) {
+		[_lock lock];
+		if (state.invalid) {
+			[_lock unlock];
+			return;
+		}
+		BOOL changed = state.structureState != MADVerifiedResultStructureStateValid ||
+			state.observedRowCount == nil ||
+			![state.observedRowCount isEqualToNumber:tableObservation.observedRowCount] ||
+			!state.tableKindVerified || !state.physicalSchemaVerified;
+		state.structureState = MADVerifiedResultStructureStateValid;
+		state.observedRowCount = tableObservation.observedRowCount;
+		state.tableKindVerified = tableObservation.tableSchemaVerified;
+		state.physicalSchemaVerified = tableObservation.tableSchemaVerified;
+		state.structureError = nil;
+		if (changed) [self bumpStateEpochLocked];
+		[_lock unlock];
+		return;
+	}
+	// Structural failure: keep the observed count when the SQLite count was
+	// actually observed (for example a count mismatch), otherwise report unknown.
+	[_lock lock];
+	if (state.invalid) {
+		[_lock unlock];
+		return;
+	}
+	if (tableObservation != nil) {
+		state.observedRowCount = tableObservation.observedRowCount;
+	} else {
+		state.observedRowCount = nil;
+	}
+	if (failureClass != MADVerifiedFailureClassConfirmedDamage &&
+		(tableObservation == nil || tableObservation.observedRowCount == nil)) {
+		state.observedRowCount = nil;
+	}
+	state.tableKindVerified = NO;
+	state.physicalSchemaVerified = NO;
+	[_lock unlock];
+	[self recordStructureFailureForState:state error:classifiedError class:failureClass];
 }
 
 - (void)markAllLeasesInvalidWithError:(NSError *)error
@@ -1968,6 +2556,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	_invalidated = YES;
 	_failureError = [error copy];
 	_verificationState = MADReceiptV3VerificationStateCancelled;
+	[self bumpStateEpochLocked];
 	for (MADVerifiedResultLease *lease in _activeLeases) [leases addObject:lease];
 	[_lock unlock];
 	for (MADVerifiedResultLease *lease in leases) {
@@ -2096,6 +2685,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			}
 			if (cancelledCause) {
 				[self markHandleCancelledWithError:hashError actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			} else if (MADVerifiedErrorHasResourceCause(hashError)) {
+				// I/O or resource failure during a fresh hash is not corruption.
 			} else {
 				[self markEntryInvalid:state error:hashError actions:MADVerifiedEnsureActionScope(actionsSlot)];
 			}
@@ -2112,6 +2703,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		}
 		[_lock lock];
 		_totalRowBytesVerified += state.receiptEntry.integrity.rowFileBytes;
+		MADVerifiedRecordVerifiedRowBytes(state.receiptEntry.integrity.rowFileBytes);
 		[_lock unlock];
 	}
 	return YES;
@@ -2178,7 +2770,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		if (![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError]) {
 			NSError *snapshotFailure = MADVerifiedErrorForStorage(storageError, @"snapshot_unavailable",
 				@"The verified snapshot is no longer available.");
-			[self markEntryInvalid:state error:snapshotFailure actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			if (!MADVerifiedErrorHasResourceCause(snapshotFailure)) {
+				[self markEntryInvalid:state error:snapshotFailure actions:MADVerifiedEnsureActionScope(actionsSlot)];
+			}
 			if (error != NULL) *error = snapshotFailure;
 			return NO;
 		}
@@ -2359,7 +2953,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			if (snapshotURL == nil || ![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError]) {
 				NSError *snapshotFailure = MADVerifiedErrorForStorage(storageError, @"snapshot_unavailable",
 					@"The verified snapshot is no longer available.");
-				[self markEntryInvalid:state error:snapshotFailure actions:MADVerifiedEnsureActionScope(&actions)];
+				if (!MADVerifiedErrorHasResourceCause(snapshotFailure)) {
+					[self markEntryInvalid:state error:snapshotFailure actions:MADVerifiedEnsureActionScope(&actions)];
+				}
 				if (error != NULL) *error = snapshotFailure;
 				return nil;
 			}
@@ -2553,13 +3149,21 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				MADVerifiedFileIdentity pathIdentity;
 				memset(&pathIdentity, 0, sizeof(pathIdentity));
 				if (snapshotURL != nil) pathIdentity = MADVerifiedIdentityFromPath(snapshotURL.path);
-				if (snapshotURL == nil ||
-					![MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError] ||
-					!MADVerifiedFileIdentityEqual(&snapshotIdentity, &pathIdentity)) {
-					NSError *changed = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_path_changed",
-						@"The verified snapshot changed after verification.", state.generation, storageError);
-					[self markEntryInvalid:state error:changed actions:MADVerifiedEnsureActionScope(&actions)];
-					if (error != NULL) *error = changed;
+				BOOL storageOK = snapshotURL != nil && [MADPrivateStorage validateManagedFileAtURL:snapshotURL error:&storageError];
+				BOOL pathMatches = snapshotURL != nil && MADVerifiedFileIdentityEqual(&snapshotIdentity, &pathIdentity);
+				if (!storageOK || !pathMatches) {
+					NSError *failure = nil;
+					if (!pathMatches) {
+						failure = MADVerifiedError(MADVerifiedResultErrorContentDigestMismatch, @"content_digest_mismatch", @"snapshot_path_changed",
+							@"The verified snapshot changed after verification.", state.generation, storageError);
+					} else {
+						failure = MADVerifiedErrorForStorage(storageError, @"snapshot_unavailable",
+							@"The verified snapshot is no longer available.");
+					}
+					if (!MADVerifiedErrorHasResourceCause(failure)) {
+						[self markEntryInvalid:state error:failure actions:MADVerifiedEnsureActionScope(&actions)];
+					}
+					if (error != NULL) *error = failure;
 					return NO;
 				}
 			} else {
@@ -2709,6 +3313,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		NSURL *rowURL = state.rowURL;
 		NSURL *mapURL = state.mapURL;
 		BOOL needMap = (state.mapData == nil);
+		BOOL entryInvalid = state.invalid;
+		NSError *entryFailure = [state.invalidError copy];
 		[_lock unlock];
 		if (handleBad) {
 			if (error != NULL) *error = handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
@@ -2721,13 +3327,20 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			if (error != NULL) *error = cancelled;
 			return NO;
 		}
+		if (entryInvalid) {
+			NSError *preserved = entryFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+				@"The verified result entry is no longer valid.", state.generation, nil);
+			if (error != NULL) *error = preserved;
+			return NO;
+		}
 		// Map bytes for an entry whose map was not already retained.
 		if (needMap && state.mapData == nil) {
 			uint64_t declaredMapBytes = receiptEntry.integrity.columnMapBytes;
 			if (declaredMapBytes > MADVerifiedMaximumColumnMapBytesValue()) {
 				NSError *tooLarge = MADVerifiedError(MADVerifiedResultErrorUnsupportedPublication, @"unsupported_publication", @"column_map_too_large",
 					@"The retained column map is too large for this build.", state.generation, nil);
-				[self markEntryInvalid:state error:tooLarge actions:actions];
+				// A capacity/unsupported refusal is diagnostic, not corruption:
+				// leave the entry retryable and let the caller record Unavailable.
 				if (error != NULL) *error = tooLarge;
 				return NO;
 			}
@@ -2749,7 +3362,17 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				if (MADVerifiedErrorIsCancellation(mapError)) {
 					[self markHandleCancelledWithError:mapError actions:actions];
 				} else {
-					[self markEntryInvalid:state error:mapError actions:actions];
+					NSError *classified = nil;
+					MADVerifiedFailureClass cls = MADVerifiedClassifyFailure(mapError, nil, state.generation, &classified);
+					if (classified == nil) classified = mapError;
+					mapError = classified;
+					if (cls == MADVerifiedFailureClassConfirmedDamage) {
+						[self markEntryInvalid:state error:classified actions:actions];
+					} else if (cls == MADVerifiedFailureClassCancelled) {
+						[self markHandleCancelledWithError:classified actions:actions];
+					}
+					// IO/resource/unsupported refusals remain retryable; the
+					// caller records them as Unavailable without damage.
 				}
 				if (error != NULL) *error = mapError;
 				return NO;
@@ -2759,6 +3382,8 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			state.observedColumnMapSha256 = observation.observedColumnMapSha256;
 			state.observedColumnMapBytes = (uint64_t)observation.observedColumnMapBytes.unsignedLongLongValue;
 			_totalMapBytesVerified += mapBytes;
+			MADVerifiedRecordVerifiedMapBytes(mapBytes);
+			[self bumpStateEpochLocked];
 			[_lock unlock];
 		}
 		if (!needsRow) {
@@ -2854,6 +3479,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					}
 					if (MADVerifiedErrorIsCancellation(hashError)) {
 						[self markHandleCancelledWithError:hashError actions:actions];
+					} else if (MADVerifiedErrorHasResourceCause(hashError)) {
+						// I/O or resource failure while hashing is not corruption and
+						// leaves the entry retryable.
 					} else {
 						[self markEntryInvalid:state error:hashError actions:actions];
 					}
@@ -2894,7 +3522,10 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				state.observedRowFileSha256 = receiptEntry.integrity.rowFileSha256;
 				state.observedRowFileBytes = observed;
 				state.rowContentVerified = YES;
+				state.digestVerified = YES;
+				[self bumpStateEpochLocked];
 				_totalRowBytesVerified += observed;
+				MADVerifiedRecordVerifiedRowBytes(observed);
 				_adapterUsed = MADVerifiedResultAdapterDescriptorPath;
 				[_lock unlock];
 			} else {
@@ -2903,8 +3534,11 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				// snapshot bytes, and bind SQLite to that verified object.
 				NSURL *snapshotDirectory = nil;
 				NSError *dirError = nil;
+				NSError *stopFailure = nil;
 				[_lock lock];
 				BOOL live = !_closed && !_closing && !_invalidated;
+				BOOL handleStopped = !live;
+				if (handleStopped) stopFailure = [_failureError copy];
 				if (live && _snapshotDirectoryURL == nil) {
 					NSString *dirName = [NSString stringWithFormat:@"mad-verified-%@", NSUUID.UUID.UUIDString.lowercaseString];
 					NSURL *dirURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:dirName] isDirectory:YES];
@@ -2916,15 +3550,20 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				}
 				snapshotDirectory = _snapshotDirectoryURL;
 				[_lock unlock];
+				if (handleStopped) {
+					MADVerifiedCloseFD(&sourceFD);
+					[claim releaseClaim];
+					state.readerClaim = nil;
+					if (error != NULL) *error = stopFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+						@"The verified result handle is closed or invalidated.", state.generation, nil);
+					return NO;
+				}
 				if (!live || snapshotDirectory == nil) {
 					MADVerifiedCloseFD(&sourceFD);
 					[claim releaseClaim];
 					state.readerClaim = nil;
-					if (error != NULL) *error = live
-						? MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"snapshot_directory_failed",
-							@"The verified snapshot directory could not be created.", state.generation, nil)
-						: MADVerifiedErrorForStorage(dirError, @"snapshot_directory_failed",
-							@"The verified snapshot directory could not be created.");
+					if (error != NULL) *error = MADVerifiedErrorForStorage(dirError, @"snapshot_directory_failed",
+						@"The verified snapshot directory could not be created.");
 					return NO;
 				}
 				NSURL *snapshotURL = [snapshotDirectory URLByAppendingPathComponent:
@@ -3000,6 +3639,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					}
 					if (MADVerifiedErrorIsCancellation(snapshotHashError)) {
 						[self markHandleCancelledWithError:snapshotHashError actions:actions];
+					} else if (MADVerifiedErrorHasResourceCause(snapshotHashError)) {
+						// Resource/I/O failures while verifying the snapshot are not
+						// corruption and leave the entry retryable.
 					} else {
 						[self markEntryInvalid:state error:snapshotHashError actions:actions];
 					}
@@ -3058,8 +3700,12 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 				state.observedRowFileSha256 = receiptEntry.integrity.rowFileSha256;
 				state.observedRowFileBytes = receiptEntry.integrity.rowFileBytes;
 				state.rowContentVerified = YES;
+				state.digestVerified = YES;
+				[self bumpStateEpochLocked];
 				_totalRowBytesVerified += receiptEntry.integrity.rowFileBytes * 2ULL;
+				MADVerifiedRecordVerifiedRowBytes(receiptEntry.integrity.rowFileBytes * 2ULL);
 				_totalSnapshotBytesCopied += copied;
+				MADVerifiedRecordCopiedSnapshotBytes(copied);
 				_adapterUsed = MADVerifiedResultAdapterPrivateSnapshot;
 				[_lock unlock];
 			}
@@ -3120,9 +3766,151 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	return YES;
 }
 
+- (nullable MADDataTableFast *)loadVerifiedTableForEntryState:(MADVerifiedEntryState *)state
+														 fresh:(BOOL)fresh
+										 structuralObservation:(MADDataTableStructuralObservation * _Nullable * _Nullable)outObservation
+													  failure:(NSError * _Nullable __autoreleasing * _Nullable)outFailure
+													  class:(MADVerifiedFailureClass *)outClass {
+	if (outObservation != NULL) *outObservation = nil;
+	if (outFailure != NULL) *outFailure = nil;
+	if (outClass != NULL) *outClass = MADVerifiedFailureClassNone;
+	if (state == nil) {
+		NSError *failure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
+			@"The requested result entry is not part of this verified publication.", nil, nil);
+		if (outFailure != NULL) *outFailure = failure;
+		if (outClass != NULL) *outClass = MADVerifiedFailureClassInvalidated;
+		return nil;
+	}
+	[_lock lock];
+	BOOL alreadyInvalid = state.invalid;
+	NSError *preservedInvalid = [state.invalidError copy];
+	BOOL handleUsable = !_closed && !_closing && !_invalidated;
+	NSError *handleFailure = [_failureError copy];
+	NSString *generation = state.generation;
+	BOOL (^cancellation)(void) = _cancellation;
+	[_lock unlock];
+	if (alreadyInvalid) {
+		NSError *failure = preservedInvalid ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+			@"The verified result entry is no longer valid.", generation, nil);
+		MADVerifiedFailureClass cls = MADVerifiedFailureClassInvalidated;
+		if ([failure.domain isEqualToString:MADVerifiedResultErrorDomain]) {
+			NSString *category = failure.userInfo[MADVerifiedResultFailureCategoryErrorKey];
+			if ([category isEqualToString:@"content_digest_mismatch"] || [category isEqualToString:@"structural_damage"] ||
+				[category isEqualToString:@"inconsistent_metadata"]) {
+				cls = MADVerifiedFailureClassConfirmedDamage;
+			}
+		}
+		if (outFailure != NULL) *outFailure = failure;
+		if (outClass != NULL) *outClass = cls;
+		return nil;
+	}
+	if (!handleUsable) {
+		NSError *failure = handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+			@"The verified result handle is closed or invalidated.", generation, nil);
+		if (outFailure != NULL) *outFailure = failure;
+		if (outClass != NULL) *outClass = MADVerifiedErrorIsCancellation(failure)
+			? MADVerifiedFailureClassCancelled : MADVerifiedFailureClassInvalidated;
+		return nil;
+	}
+	if (MADVerifiedCancellationRequested(cancellation)) {
+		NSError *cancelled = MADVerifiedCancelledError();
+		MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+		[self markHandleCancelledWithError:cancelled actions:actions];
+		MADVerifiedActionScopeEnd(actions);
+		if (outFailure != NULL) *outFailure = cancelled;
+		if (outClass != NULL) *outClass = MADVerifiedFailureClassCancelled;
+		return nil;
+	}
+	NSError *verifyError = nil;
+	if (![self verifyEntryState:state fresh:fresh error:&verifyError]) {
+		if (verifyError == nil) {
+			verifyError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"entry_verification_failed",
+				@"The verified result entry could not be verified.", generation, nil);
+		}
+		NSError *classified = nil;
+		MADVerifiedFailureClass cls = MADVerifiedClassifyFailure(verifyError, nil, generation, &classified);
+		if (classified == nil) classified = verifyError;
+		if (cls == MADVerifiedFailureClassConfirmedDamage || cls == MADVerifiedFailureClassUnavailable ||
+			cls == MADVerifiedFailureClassCancelled || cls == MADVerifiedFailureClassInvalidated) {
+			[self recordStructuralObservation:nil forState:state error:classified class:cls];
+		}
+		if (outFailure != NULL) *outFailure = classified;
+		if (outClass != NULL) *outClass = cls;
+		return nil;
+	}
+	[_lock lock];
+	NSData *mapData = state.mapData;
+	NSURL *rowURL = state.rowURL;
+	BOOL stateUsable = !_closed && !_closing && !_invalidated && !state.invalid && state.rowContentVerified;
+	[_lock unlock];
+	if (!stateUsable || mapData == nil || rowURL == nil) {
+		NSError *failure = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_not_usable",
+			@"The verified result entry is no longer usable.", generation, nil);
+		if (outFailure != NULL) *outFailure = failure;
+		if (outClass != NULL) *outClass = MADVerifiedFailureClassInvalidated;
+		return nil;
+	}
+	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:0];
+	NSError *loadError = nil;
+	MADDataTableStructuralObservation *tableObservation = nil;
+	BOOL loaded = [table loadVerifiedMapData:mapData
+							 entryGeneration:generation
+							  rowDatabaseURL:rowURL
+							  verifiedSource:self
+					   structuralObservation:&tableObservation
+									   error:&loadError];
+	if (!loaded) {
+		[table closeConnections];
+		NSError *raw = loadError ?: tableObservation.failureError;
+		NSError *classified = nil;
+		MADVerifiedFailureClass cls = MADVerifiedClassifyFailure(raw, tableObservation, generation, &classified);
+		if (cls == MADVerifiedFailureClassNone) {
+			classified = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"verified_table_load_failed",
+				@"The verified result table could not be loaded.", generation, raw);
+			cls = MADVerifiedFailureClassUnavailable;
+		}
+		if (tableObservation != nil) {
+			[self recordStructuralObservation:tableObservation forState:state error:classified class:cls];
+		} else {
+			[self recordStructuralObservation:nil forState:state error:classified class:cls];
+		}
+		if (outObservation != NULL) *outObservation = tableObservation;
+		if (outFailure != NULL) *outFailure = classified;
+		if (outClass != NULL) *outClass = cls;
+		return nil;
+	}
+	if (tableObservation == nil || !tableObservation.structurallyConsistent) {
+		[table closeConnections];
+		NSError *failure = MADVerifiedError(MADVerifiedResultErrorStructuralDamage, @"structural_damage", @"row_schema_mismatch",
+			@"The verified row database structure could not be confirmed against the retained column map.", generation, loadError);
+		[self recordStructuralObservation:tableObservation forState:state error:failure class:MADVerifiedFailureClassConfirmedDamage];
+		if (outObservation != NULL) *outObservation = tableObservation;
+		if (outFailure != NULL) *outFailure = failure;
+		if (outClass != NULL) *outClass = MADVerifiedFailureClassConfirmedDamage;
+		return nil;
+	}
+	[_lock lock];
+	BOOL stillLive = !_closed && !_closing && !_invalidated && !state.invalid && state.rowContentVerified;
+	NSError *failureAfter = [_failureError copy];
+	[_lock unlock];
+	if (!stillLive) {
+		[table closeConnections];
+		NSError *failure = failureAfter ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_not_usable",
+			@"The verified result entry is no longer usable.", generation, nil);
+		if (outObservation != NULL) *outObservation = tableObservation;
+		if (outFailure != NULL) *outFailure = failure;
+		if (outClass != NULL) *outClass = MADVerifiedErrorIsCancellation(failure)
+			? MADVerifiedFailureClassCancelled : MADVerifiedFailureClassInvalidated;
+		return nil;
+	}
+	[self recordStructuralObservation:tableObservation forState:state error:nil class:MADVerifiedFailureClassNone];
+	if (outObservation != NULL) *outObservation = tableObservation;
+	return table;
+}
+
 - (MADDataTableFast *)newVerifiedTableForQueryIdentifier:(NSString *)queryIdentifier
-							   freshContentVerification:(BOOL)fresh
-												 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+								   freshContentVerification:(BOOL)fresh
+													 error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (queryIdentifier == nil) {
 		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"missing_query_identifier",
 			@"A query identifier is required.", nil, nil);
@@ -3136,26 +3924,16 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			@"The requested result entry is not part of this verified publication.", nil, nil);
 		return nil;
 	}
-	if (![self verifyEntryState:state fresh:fresh error:error]) return nil;
-	NSData *mapData = nil;
-	NSString *generation = nil;
-	NSURL *rowURL = nil;
-	[_lock lock];
-	mapData = state.mapData;
-	generation = state.generation;
-	rowURL = state.rowURL;
-	BOOL usable = !_closed && !_closing && !_invalidated && !state.invalid && state.rowContentVerified;
-	[_lock unlock];
-	if (!usable || mapData == nil || rowURL == nil) {
-		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_not_usable",
-			@"The verified result entry is no longer usable.", generation, nil);
-		return nil;
-	}
-	MADDataTableFast *table = [[MADDataTableFast alloc] initWithId:0];
-	NSError *loadError = nil;
-	if (![table loadVerifiedMapData:mapData entryGeneration:generation rowDatabaseURL:rowURL verifiedSource:self error:&loadError]) {
-		[table closeConnections];
-		if (error != NULL) *error = loadError;
+	NSError *failure = nil;
+	MADVerifiedFailureClass cls = MADVerifiedFailureClassNone;
+	MADDataTableFast *table = [self loadVerifiedTableForEntryState:state
+															  fresh:fresh
+											  structuralObservation:NULL
+														   failure:&failure
+															 class:&cls];
+	if (table == nil) {
+		if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_not_usable",
+			@"The verified result entry is no longer usable.", state.generation, nil);
 		return nil;
 	}
 	return table;
@@ -3197,6 +3975,424 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	return source;
 }
 
+- (void)completeObservation:(MADVerifiedResultObservation *)observation
+		requestedIdentifiers:(NSArray<NSString *> *)requested
+			 entryFailures:(NSDictionary<NSString *, NSError *> *)entryFailures
+			requestFailure:(NSError *)requestFailure
+			 invalidRequest:(BOOL)invalidRequest
+			selectionOwned:(BOOL)selectionOwned
+			  workAccount:(MADVerifiedWorkAccount *)workAccount
+				   failure:(NSError * _Nullable __autoreleasing * _Nullable)errorOut {
+	[_lock lock];
+	uint64_t mapAfter = _totalMapBytesVerified;
+	uint64_t rowAfter = _totalRowBytesVerified;
+	uint64_t copyAfter = _totalSnapshotBytesCopied;
+	BOOL live = !_closed && !_closing && !_invalidated;
+	NSError *handleFailure = [_failureError copy];
+	uint64_t epoch = _stateEpoch;
+	BOOL selectionCurrent = selectionOwned && live;
+	BOOL metadataValidated = observation.metadataValidated;
+	NSMutableArray<MADVerifiedResultEntryObservation *> *entryObservations =
+		[NSMutableArray arrayWithCapacity:requested.count];
+	for (NSString *identifier in requested) {
+		MADVerifiedEntryState *state = _entriesByQueryIdentifier[identifier];
+		if (state == nil) continue;
+		MADVerifiedResultEntryObservation *entry =
+			[self entryObservationForState:state
+						  selectionCurrent:selectionCurrent
+					   metadataValidated:metadataValidated
+								 operation:observation.operation];
+		NSError *entryFailure = entryFailures[identifier];
+		if (entryFailure == nil && !selectionCurrent) {
+			entryFailure = requestFailure ?: handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+				@"The verified result handle is closed or invalidated.", state.generation, nil);
+		}
+		entry.failureError = entryFailure;
+		if (entryFailure != nil) entry.rowConsumptionPermitted = NO;
+		[entryObservations addObject:entry];
+	}
+	NSMutableArray<NSString *> *canonicalSelected = [NSMutableArray arrayWithCapacity:requested.count];
+	for (NSString *identifier in requested) {
+		[canonicalSelected addObject:[identifier copy]];
+	}
+	observation.selectedQueryIdentifiers = [canonicalSelected copy];
+	observation.entries = [entryObservations copy];
+	observation.handleIdentifier = _handleIdentifier ?: @"";
+	observation.stateEpoch = epoch;
+	observation.selectionCurrent = selectionCurrent;
+	observation.totalMapBytesVerified = mapAfter;
+	observation.totalRowBytesHashed = rowAfter;
+	observation.totalSnapshotBytesCopied = copyAfter;
+	observation.mapBytesVerifiedDuringObservation = workAccount != nil ? workAccount->mapBytes : 0;
+	observation.rowBytesHashedDuringObservation = workAccount != nil ? workAccount->rowBytes : 0;
+	observation.snapshotBytesCopiedDuringObservation = workAccount != nil ? workAccount->copyBytes : 0;
+	NSError *firstFailure = nil;
+	for (NSString *identifier in requested) {
+		NSError *entryFailure = entryFailures[identifier];
+		if (entryFailure != nil) {
+			firstFailure = entryFailure;
+			break;
+		}
+	}
+	if (firstFailure == nil && invalidRequest) firstFailure = requestFailure;
+	if (firstFailure == nil && !live) {
+		firstFailure = requestFailure ?: handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+			@"The verified result handle is closed or invalidated.", nil, nil);
+	}
+	if (firstFailure == nil && requestFailure != nil) firstFailure = requestFailure;
+	observation.failureError = firstFailure;
+	observation.cancelled = (firstFailure != nil && MADVerifiedErrorIsCancellation(firstFailure)) ||
+		MADVerifiedErrorIsCancellation(handleFailure);
+	BOOL allStructureValid = entryObservations.count > 0;
+	BOOL allContentVerified = entryObservations.count > 0;
+	BOOL allEntriesPermitted = entryObservations.count > 0;
+	BOOL anyStructureInvalid = NO, anyStructureUnavailable = NO, anyStructureUnobserved = NO;
+	BOOL anyContentInvalid = NO, anyContentUnchecked = NO;
+	for (MADVerifiedResultEntryObservation *entry in entryObservations) {
+		if (entry.structureState != MADVerifiedResultStructureStateValid || !entry.structurallyAvailable) {
+			allStructureValid = NO;
+		}
+		if (entry.contentVerificationState != MADVerifiedResultContentStateVerified) {
+			allContentVerified = NO;
+		}
+		if (!entry.rowConsumptionPermitted) allEntriesPermitted = NO;
+		switch (entry.structureState) {
+			case MADVerifiedResultStructureStateInvalid: anyStructureInvalid = YES; break;
+			case MADVerifiedResultStructureStateUnavailable: anyStructureUnavailable = YES; break;
+			case MADVerifiedResultStructureStateUnobserved: anyStructureUnobserved = YES; break;
+			case MADVerifiedResultStructureStateValid: break;
+		}
+		switch (entry.contentVerificationState) {
+			case MADVerifiedResultContentStateInvalid: anyContentInvalid = YES; break;
+			case MADVerifiedResultContentStateUnchecked: anyContentUnchecked = YES; break;
+			case MADVerifiedResultContentStateVerified: break;
+		}
+	}
+	observation.structurallyAvailable = metadataValidated && selectionCurrent && allStructureValid;
+	observation.contentVerified = metadataValidated && selectionCurrent && allContentVerified;
+	BOOL mayConsume = (observation.operation == MADVerifiedResultOperationConsumeRows) &&
+		metadataValidated && selectionCurrent && entryObservations.count > 0 &&
+		allStructureValid && allContentVerified && allEntriesPermitted &&
+		firstFailure == nil && !invalidRequest;
+	observation.mayConsumeRows = mayConsume;
+	if (!mayConsume) {
+		for (MADVerifiedResultEntryObservation *entry in entryObservations) {
+			entry.rowConsumptionPermitted = NO;
+		}
+	}
+	if (mayConsume) {
+		observation.rowConsumptionRefusalReason = nil;
+	} else if (invalidRequest) {
+		observation.rowConsumptionRefusalReason = @"invalid_selection";
+	} else if (!selectionCurrent) {
+		observation.rowConsumptionRefusalReason = observation.cancelled ? @"cancelled" : @"selection_invalidated";
+	} else if (!metadataValidated) {
+		observation.rowConsumptionRefusalReason = @"metadata_unvalidated";
+	} else if (observation.operation != MADVerifiedResultOperationConsumeRows) {
+		observation.rowConsumptionRefusalReason = @"inspection_only";
+	} else if (anyStructureInvalid) {
+		observation.rowConsumptionRefusalReason = @"structure_invalid";
+	} else if (anyStructureUnavailable) {
+		observation.rowConsumptionRefusalReason = @"structure_unavailable";
+	} else if (anyStructureUnobserved) {
+		observation.rowConsumptionRefusalReason = @"structure_unobserved";
+	} else if (anyContentInvalid) {
+		observation.rowConsumptionRefusalReason = @"content_invalid";
+	} else if (anyContentUnchecked) {
+		observation.rowConsumptionRefusalReason = @"content_unchecked";
+	} else if (firstFailure != nil) {
+		observation.rowConsumptionRefusalReason = @"operation_failed";
+	} else {
+		observation.rowConsumptionRefusalReason = @"not_ready";
+	}
+	[_lock unlock];
+	if (errorOut != NULL) *errorOut = firstFailure;
+}
+
+- (MADVerifiedResultObservation *)observeOperation:(MADVerifiedResultOperation)operation
+								  queryIdentifiers:(NSArray<NSString *> *)queryIdentifiers
+									 freshContent:(BOOL)freshContent
+											error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (error != NULL) *error = nil;
+	MADVerifiedResultObservation *observation = [[MADVerifiedResultObservation alloc] init];
+	observation.operation = operation;
+	MADVerifiedWorkAccount *workAccount = [[MADVerifiedWorkAccount alloc] init];
+	MADVerifiedPushWorkAccount(workAccount);
+	[_lock lock];
+	observation.publicationId = _publicationId ?: @"";
+	observation.metadataSha256 = _metadataSha256 ?: @"";
+	observation.metadataValidated = _metadataValidated;
+	observation.wholePublicationMapsVerified = _wholePublicationMapsVerified;
+	observation.checkedFacts = _checkedFacts;
+	observation.warnings = _warnings ?: @[];
+	BOOL handleLive = !_closed && !_closing && !_invalidated;
+	NSError *handleFailure = [_failureError copy];
+	BOOL (^cancellation)(void) = _cancellation;
+	NSArray<NSString *> *defaultSelected = _selectedOrderedQueryIdentifiers ?: @[];
+	NSDictionary<NSString *, MADVerifiedEntryState *> *entriesByQuery = _entriesByQueryIdentifier ?: @{};
+	[_lock unlock];
+	BOOL invalidRequest = NO;
+	NSError *requestFailure = nil;
+	NSArray<NSString *> *requested = nil;
+	if (operation != MADVerifiedResultOperationInspectMetadata &&
+		operation != MADVerifiedResultOperationInspectStructure &&
+		operation != MADVerifiedResultOperationConsumeRows) {
+		invalidRequest = YES;
+		requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"invalid_operation",
+			@"The requested observation operation is not supported.", nil, nil);
+	} else if (queryIdentifiers == nil || queryIdentifiers.count == 0) {
+		requested = [defaultSelected copy];
+		if (requested.count == 0) {
+			invalidRequest = YES;
+			requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"empty_selection",
+				@"No result entries are selected for observation.", nil, nil);
+		}
+	} else {
+		NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithCapacity:queryIdentifiers.count];
+		NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:queryIdentifiers.count];
+		for (id identifier in queryIdentifiers) {
+			if (![identifier isKindOfClass:[NSString class]] || ((NSString *)identifier).length == 0) {
+				invalidRequest = YES;
+				requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"invalid_selection",
+					@"A requested result entry identifier is malformed.", nil, nil);
+				break;
+			}
+			// Capture an immutable canonical string now; caller-owned mutable
+			// strings must not be able to rewrite this observation later.
+			NSString *canonicalIdentifier = [((NSString *)identifier) copy];
+			if ([seen containsObject:canonicalIdentifier]) {
+				invalidRequest = YES;
+				requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"duplicate_query_identifier",
+					@"A requested result entry identifier is duplicated.", nil, nil);
+				break;
+			}
+			[seen addObject:canonicalIdentifier];
+			if (entriesByQuery[canonicalIdentifier] == nil) {
+				invalidRequest = YES;
+				requestFailure = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"entry_not_found",
+					@"The requested result entry is not part of this verified publication.", nil, nil);
+				break;
+			}
+			[ordered addObject:canonicalIdentifier];
+		}
+		requested = [ordered copy];
+	}
+	if (invalidRequest) {
+		[self completeObservation:observation
+			 requestedIdentifiers:@[]
+				   entryFailures:@{}
+				  requestFailure:requestFailure
+				  invalidRequest:YES
+				  selectionOwned:NO
+					workAccount:workAccount
+						 failure:error];
+		MADVerifiedPopWorkAccount();
+		return observation;
+	}
+	if (!handleLive) {
+		NSError *failure = handleFailure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+			@"The verified result handle is closed or invalidated.", nil, nil);
+		[self completeObservation:observation
+			 requestedIdentifiers:requested
+				   entryFailures:@{}
+				  requestFailure:failure
+				  invalidRequest:NO
+				  selectionOwned:YES
+					workAccount:workAccount
+						 failure:error];
+		MADVerifiedPopWorkAccount();
+		return observation;
+	}
+	if (MADVerifiedCancellationRequested(cancellation)) {
+		NSError *cancelled = MADVerifiedCancelledError();
+		MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+		[self markHandleCancelledWithError:cancelled actions:actions];
+		MADVerifiedActionScopeEnd(actions);
+		[self completeObservation:observation
+			 requestedIdentifiers:requested
+				   entryFailures:@{}
+				  requestFailure:cancelled
+				  invalidRequest:NO
+				  selectionOwned:YES
+					workAccount:workAccount
+						 failure:error];
+		MADVerifiedPopWorkAccount();
+		return observation;
+	}
+	if (operation == MADVerifiedResultOperationInspectMetadata) {
+		[self completeObservation:observation
+			 requestedIdentifiers:requested
+				   entryFailures:@{}
+				  requestFailure:nil
+				  invalidRequest:NO
+				  selectionOwned:YES
+					workAccount:workAccount
+						 failure:error];
+		MADVerifiedPopWorkAccount();
+		return observation;
+	}
+	NSMutableDictionary<NSString *, NSError *> *entryFailures = [NSMutableDictionary dictionary];
+	for (NSString *identifier in requested) {
+		[_lock lock];
+		MADVerifiedEntryState *state = _entriesByQueryIdentifier[identifier];
+		BOOL liveNow = !_closed && !_closing && !_invalidated;
+		NSError *handleFailureNow = [_failureError copy];
+		BOOL stateInvalid = state.invalid;
+		NSError *stateInvalidError = [state.invalidError copy];
+		BOOL structureKnownValid = state.structureState == MADVerifiedResultStructureStateValid &&
+			state.digestVerified && !state.invalid && state.rowContentVerified;
+		[_lock unlock];
+		if (state == nil) continue;
+		if (!liveNow) {
+			entryFailures[identifier] = handleFailureNow ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+				@"The verified result handle is closed or invalidated.", state.generation, nil);
+			continue;
+		}
+		if (MADVerifiedCancellationRequested(cancellation)) {
+			NSError *cancelled = MADVerifiedCancelledError();
+			MADVerifiedPendingActions *actions = MADVerifiedActionScopeBegin();
+			[self markHandleCancelledWithError:cancelled actions:actions];
+			MADVerifiedActionScopeEnd(actions);
+			entryFailures[identifier] = cancelled;
+			continue;
+		}
+		if (stateInvalid) {
+			entryFailures[identifier] = stateInvalidError ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"entry_invalid",
+				@"The verified result entry is no longer valid.", state.generation, nil);
+			continue;
+		}
+		if (!freshContent && structureKnownValid) {
+			NSError *revalError = nil;
+			if (![self validatePathStateForEntryState:state error:&revalError] ||
+				![self revalidateEntryState:state fresh:NO error:&revalError]) {
+				if (revalError == nil) {
+					revalError = MADVerifiedError(MADVerifiedResultErrorIO, nil, @"entry_verification_failed",
+						@"The verified result entry could not be revalidated.", state.generation, nil);
+				}
+				NSError *classified = nil;
+				MADVerifiedFailureClass cls = MADVerifiedClassifyFailure(revalError, nil, state.generation, &classified);
+				if (classified == nil) classified = revalError;
+				[self recordStructuralObservation:nil forState:state error:classified class:cls];
+				entryFailures[identifier] = classified;
+			}
+			continue;
+		}
+		MADDataTableStructuralObservation *tableObservation = nil;
+		NSError *loadFailure = nil;
+		MADVerifiedFailureClass loadClass = MADVerifiedFailureClassNone;
+		MADDataTableFast *table = [self loadVerifiedTableForEntryState:state
+																 fresh:freshContent
+												 structuralObservation:&tableObservation
+															  failure:&loadFailure
+																class:&loadClass];
+		if (table != nil) {
+			// Inspections and the engine observation expose no rows; close the
+			// temporary table so its lease balances immediately.
+			[table closeConnections];
+		} else {
+			entryFailures[identifier] = loadFailure ?: MADVerifiedError(MADVerifiedResultErrorIO, nil, @"verified_table_load_failed",
+				@"The verified result table could not be loaded.", state.generation, nil);
+		}
+	}
+	[self completeObservation:observation
+		 requestedIdentifiers:requested
+			   entryFailures:entryFailures
+			  requestFailure:nil
+			  invalidRequest:NO
+			  selectionOwned:YES
+				workAccount:workAccount
+					 failure:error];
+	MADVerifiedPopWorkAccount();
+	return observation;
+}
+
+- (BOOL)validateObservation:(MADVerifiedResultObservation *)observation
+					   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (observation == nil || ![observation isKindOfClass:[MADVerifiedResultObservation class]]) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"observation_invalid",
+			@"A verified-result observation is required.", nil, nil);
+		return NO;
+	}
+	[_lock lock];
+	NSString *handleIdentifier = [_handleIdentifier copy];
+	NSString *publicationId = [_publicationId copy];
+	NSString *metadataSha256 = [_metadataSha256 copy];
+	BOOL metadataValidated = _metadataValidated;
+	BOOL live = !_closed && !_closing && !_invalidated;
+	NSError *failure = [_failureError copy];
+	uint64_t epoch = _stateEpoch;
+	NSDictionary<NSString *, MADVerifiedEntryState *> *entriesByQuery = [_entriesByQueryIdentifier copy] ?: @{};
+	[_lock unlock];
+	if (![observation.handleIdentifier isEqualToString:handleIdentifier]) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"observation_owner_mismatch",
+			@"The observation belongs to a different verified-result handle.", nil, nil);
+		return NO;
+	}
+	if (![observation.publicationId isEqualToString:(publicationId ?: @"")] ||
+		![observation.metadataSha256 isEqualToString:(metadataSha256 ?: @"")]) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_publication_changed",
+			@"The observation no longer matches this handle's publication.", nil, nil);
+		return NO;
+	}
+	if (!metadataValidated) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_metadata_unvalidated",
+			@"The observation's metadata is not validated.", nil, nil);
+		return NO;
+	}
+	NSArray<NSString *> *selectedIdentifiers = observation.selectedQueryIdentifiers;
+	NSArray<MADVerifiedResultEntryObservation *> *observedEntries = observation.entries;
+	if (![selectedIdentifiers isKindOfClass:[NSArray class]] ||
+		![observedEntries isKindOfClass:[NSArray class]] ||
+		selectedIdentifiers.count != observedEntries.count) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+			@"The observation selection and entry facts are not in ordered correspondence.", nil, nil);
+		return NO;
+	}
+	NSMutableSet<NSString *> *seenIdentifiers = [NSMutableSet setWithCapacity:selectedIdentifiers.count];
+	for (NSUInteger index = 0; index < selectedIdentifiers.count; index++) {
+		id identifierObject = selectedIdentifiers[index];
+		id entryObject = observedEntries[index];
+		if (![identifierObject isKindOfClass:[NSString class]] ||
+			((NSString *)identifierObject).length == 0 ||
+			![entryObject isKindOfClass:[MADVerifiedResultEntryObservation class]]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation selection contains malformed entry facts.", nil, nil);
+			return NO;
+		}
+		NSString *identifier = (NSString *)identifierObject;
+		if ([seenIdentifiers containsObject:identifier]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation selection contains duplicate entry identifiers.", nil, nil);
+			return NO;
+		}
+		[seenIdentifiers addObject:identifier];
+		MADVerifiedEntryState *state = entriesByQuery[identifier];
+		if (state == nil) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation selection is not part of this verified-result publication.", nil, nil);
+			return NO;
+		}
+		MADVerifiedResultEntryObservation *entry = (MADVerifiedResultEntryObservation *)entryObject;
+		if (![entry.queryIdentifier isEqualToString:identifier] ||
+			![entry.generation isEqualToString:state.generation]) {
+			if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_selection_mismatch",
+				@"The observation's ordered entry facts do not match its selected identities.", nil, nil);
+			return NO;
+		}
+	}
+	if (!live) {
+		if (error != NULL) *error = failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"handle_closed",
+			@"The verified result handle is closed or invalidated.", nil, nil);
+		return NO;
+	}
+	if (observation.stateEpoch != epoch) {
+		if (error != NULL) *error = MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"observation_stale",
+			@"The observation was superseded by a later verified-result state change.", nil, nil);
+		return NO;
+	}
+	return YES;
+}
+
 #pragma mark - Cancellation, invalidation and release
 
 - (void)cancelWithError:(NSError *)error {
@@ -3217,6 +4413,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 	}
 	_invalidated = YES;
 	_failureError = error;
+	[self bumpStateEpochLocked];
 	[_lock unlock];
 	[self markAllLeasesInvalidWithError:error actions:actions];
 	__weak MADVerifiedResult *weakSelf = self;
@@ -3258,6 +4455,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			failure = invalidation;
 			shouldInvalidate = YES;
 		}
+		[self bumpStateEpochLocked];
 		[_lock unlock];
 		if (shouldInvalidate) {
 			[self markAllLeasesInvalidWithError:(failure ?: MADVerifiedError(MADVerifiedResultErrorInvalidated, nil, @"closed",
@@ -3339,6 +4537,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			[_lock lock];
 			_cleanupFinished = YES;
 			_closed = YES;
+			[self bumpStateEpochLocked];
 			[_lock unlock];
 			return;
 		}
@@ -3523,13 +4722,14 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			if (selectedIdentifiers.count == 0) selectedIdentifiers = @[@"0"];
 			NSMutableSet<NSString *> *selectedSet = [NSMutableSet setWithCapacity:selectedIdentifiers.count];
 			if (openError == nil) {
-				for (NSString *identifier in selectedIdentifiers) {
+				for (id identifier in selectedIdentifiers) {
 					if (![identifier isKindOfClass:[NSString class]] || byQuery[identifier] == nil) {
 						openError = MADVerifiedError(MADVerifiedResultErrorInvalidRequest, nil, @"selected_entry_not_found",
 							@"A selected result entry is not part of the publication.", nil, nil);
 						break;
 					}
-					[selectedSet addObject:identifier];
+					NSString *canonicalIdentifier = [((NSString *)identifier) copy];
+					[selectedSet addObject:canonicalIdentifier];
 				}
 			}
 			if (openError == nil) {
@@ -3555,6 +4755,13 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 					entriesByQueryIdentifier = [byQuery copy];
 					entriesByGeneration = [byGeneration copy];
 					handle->_selectedQueryIdentifiers = [selectedSet copy];
+					NSMutableArray<NSString *> *selectedOrdered = [NSMutableArray arrayWithCapacity:selectedSet.count];
+					for (MADVerifiedEntryState *orderedState in ordered) {
+						if ([selectedSet containsObject:orderedState.queryIdentifier]) {
+							[selectedOrdered addObject:[orderedState.queryIdentifier copy]];
+						}
+					}
+					handle->_selectedOrderedQueryIdentifiers = [selectedOrdered copy];
 					lockedOK = YES;
 				}
 			}
@@ -3579,6 +4786,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		[handle cleanupResources];
 		return nil;
 	}
+	BOOL metadataOnly = (handle->_options.verificationDepth == MADVerifiedResultVerificationDepthMetadataOnly);
 	// ---- Expensive verification outside the publication lock ----
 	// Verify every retained map exactly (small, bounded) from safe descriptors.
 	// Reserve checked map-budget bytes before allocation/retention; unselected
@@ -3677,7 +4885,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 			handle->_verificationState = MADReceiptV3VerificationStateContentUnchecked;
 		}
 	}
-	if (openError == nil) {
+	if (openError == nil && !metadataOnly) {
 		// Content-verify selected entries (large row files) outside the lock.
 		for (MADVerifiedEntryState *state in entries) {
 			if (![handle->_selectedQueryIdentifiers containsObject:state.queryIdentifier]) continue;
@@ -3689,8 +4897,9 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		}
 	}
 	// Revalidate before exposing the handle: selected descriptors must still match
-	// their captured identity and the pins must still be held.
-	if (openError == nil) {
+	// their captured identity and the pins must still be held.  Metadata-only
+	// handles have not opened row descriptors yet.
+	if (openError == nil && !metadataOnly) {
 		if (MADVerifiedCancellationRequested(cancel)) {
 			openError = MADVerifiedCancelledError();
 		} else {
@@ -3725,7 +4934,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 		return nil;
 	}
 	[handle->_lock lock];
-	handle->_verificationState = MADReceiptV3VerificationStateContentVerified;
+	if (!metadataOnly) handle->_verificationState = MADReceiptV3VerificationStateContentVerified;
 	[handle->_lock unlock];
 	return handle;
 }

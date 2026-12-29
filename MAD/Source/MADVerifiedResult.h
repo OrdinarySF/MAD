@@ -71,6 +71,73 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 	MADVerifiedResultAdapterPrivateSnapshot = 2,
 };
 
+/// Operation for which a verified-result observation answers what was checked,
+/// structural availability/observed count and whether rows may be consumed.
+typedef NS_ENUM(NSInteger, MADVerifiedResultOperation) {
+	/// Metadata-only inspection: validates receipt metadata and retained maps
+	/// against independently supplied evidence; performs no additional row
+	/// hashing, snapshot copying or SQLite structure observation.  Exposes no
+	/// rows and never consumes rows.
+	MADVerifiedResultOperationInspectMetadata = 0,
+	/// Structural inspection: observes the receipt, retained map and actual
+	/// SQLite table through verified bytes/connections (count, ordinary rowid
+	/// table kind, ordered physical schema and declared types).  Depending on
+	/// the platform adapter a previously unverified entry may require the
+	/// existing whole-file row hash or verified private snapshot copy; report
+	/// it through the observation's work counters.  Exposes no rows and never
+	/// consumes rows.
+	MADVerifiedResultOperationInspectStructure,
+	/// Row consumption: requires validated metadata, successful structural
+	/// observation, verified content and current owner-bound selection for the
+	/// requested entries.
+	MADVerifiedResultOperationConsumeRows,
+};
+
+/// Structural observation state for one entry.
+typedef NS_ENUM(NSInteger, MADVerifiedResultStructureState) {
+	/// No structural observation has completed for the entry's current
+	/// verification epoch.
+	MADVerifiedResultStructureStateUnobserved = 0,
+	/// Receipt, retained map and actual SQLite table agreed on row count,
+	/// ordinary rowid table kind, ordered physical schema and declared types.
+	/// Does not claim that every cell value was validated.
+	MADVerifiedResultStructureStateValid,
+	/// A confirmed structural mismatch or damage refused observation (row
+	/// count or schema mismatch, missing/sidecar file, header integrity or
+	/// binding failure).  The entry is unusable.
+	MADVerifiedResultStructureStateInvalid,
+	/// Structure could not be observed because of cancellation, contention,
+	/// permission or a storage/resource failure.  This is not a corruption
+	/// claim; the entry was not marked damaged and a later attempt may retry.
+	MADVerifiedResultStructureStateUnavailable,
+};
+
+/// Consumer-facing content verification state for one entry.  Kept distinct
+/// from the internal digest fact `rowContentDigestVerified`.
+typedef NS_ENUM(NSInteger, MADVerifiedResultContentState) {
+	/// No current verified content epoch exists for the entry (not verified,
+	/// or the selection/handle epoch is no longer current).
+	MADVerifiedResultContentStateUnchecked = 0,
+	/// Metadata and structure are valid, the whole row file length/SHA-256
+	/// matched the receipt and the owner-bound selection is current.
+	MADVerifiedResultContentStateVerified,
+	/// Confirmed content, identity, structural or binding damage; unusable.
+	MADVerifiedResultContentStateInvalid,
+};
+
+/// Verification depth requested at open.
+typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
+	/// Existing D2B behavior (default): validate metadata and retained maps,
+	/// then content-verify the selected entries during open.
+	MADVerifiedResultVerificationDepthContentVerified = 0,
+	/// Validate metadata and retained maps against independent evidence and
+	/// acquire durable pins, but do not hash/copy row bytes or open SQLite
+	/// during open.  Selected entries remain content-unchecked and cannot be
+	/// consumed until a structure/content observation or verified table/export
+	/// source acquisition succeeds.
+	MADVerifiedResultVerificationDepthMetadataOnly = 1,
+};
+
 /// Independently supplied current facts compared with the receipt v3 metadata.
 /// Nil fields mean the evidence is unavailable: the handle must refuse with
 /// `verification_evidence_unavailable` rather than fabricate or take the
@@ -126,13 +193,19 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 /// Optional exact generation expectations keyed by canonical query identifier
 /// ("0" for root).  A missing identifier or a different generation refuses.
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, NSString *> *expectedGenerationsByQueryIdentifier;
-/// Query identifiers whose entries are content-verified for row consumption.
-/// Nil or empty means the root entry ("0") only.
+/// Query identifiers eagerly content-verified at open (and the default
+/// observation selection).  Nil or empty means the root entry ("0") only.
+/// Explicit observations and verified table/export factories may name other
+/// entries of the pinned publication and verify them per entry.
 @property (nonatomic, copy, nullable) NSArray<NSString *> *selectedQueryIdentifiers;
 /// Passed to MADPublicationLock; < 0 uses the default timeout.
 @property (nonatomic) NSTimeInterval lockTimeout;
 /// Bounded wait for dependent leases during close/invalidation.
 @property (nonatomic) NSTimeInterval closeTimeout;
+/// Verification depth performed during open.  Defaults to the existing
+/// content-verified behavior; metadata-only defers selected row hashing/copy
+/// and SQLite observation to an explicit observation or row-consuming call.
+@property (nonatomic) MADVerifiedResultVerificationDepth verificationDepth;
 @end
 
 /// Immutable description of one verified publication entry.  Whole-publication
@@ -143,11 +216,40 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 @property (nonatomic, readonly, copy) NSString *generation;
 @property (nonatomic, readonly, copy) NSString *rowFile;
 @property (nonatomic, readonly, copy) NSString *columnMapFile;
+/// Declared row count from the receipt (metadata label only; never an observed
+/// SQLite count).  Retained for D2B compatibility; see `declaredRowCount` and
+/// `observedRowCount` for the explicit count provenance.
 @property (nonatomic, readonly) uint64_t rowCount;
+/// Declared row count from the receipt; same value as `rowCount`.
+@property (nonatomic, readonly) uint64_t declaredRowCount;
+/// Observed SQLite row count after structural observation for the current
+/// epoch.  nil means unknown/not observed; `@0` is an observed empty table.
+/// Preserved when a count-mismatch refusal observed a different count.
+@property (nonatomic, readonly, copy, nullable) NSNumber *observedRowCount;
+/// Structural observation state for this entry.
+@property (nonatomic, readonly) MADVerifiedResultStructureState structureState;
+/// YES only when `structureState` is Valid for a live, non-invalidated entry.
+/// Does not claim every cell value was validated.
+@property (nonatomic, readonly) BOOL structurallyAvailable;
+/// YES only after structural observation verified the ordinary rowid table
+/// kind and the complete ordered physical schema against the column map.
+@property (nonatomic, readonly) BOOL tableKindVerified;
+/// YES only after structural observation verified ordered physical columns and
+/// applicable declared SQLite types against the map/receipt column contract.
+@property (nonatomic, readonly) BOOL physicalSchemaVerified;
 @property (nonatomic, readonly, copy) NSArray<MADReceiptV3Column *> *columns;
 /// YES only after the exact row-database bytes were streamed and matched the
-/// receipt integrity digest/length for this entry's verified epoch.
+/// receipt integrity digest/length for this entry's verified epoch and the
+/// entry has not been invalidated.  A stale success is cleared on confirmed
+/// content/binding/structural failure.
 @property (nonatomic, readonly) BOOL rowContentVerified;
+/// Internal D2B digest fact: YES when the exact row-database bytes matched the
+/// receipt length/SHA-256 for this entry's verified epoch.  Remains YES when a
+/// later structural check fails; clears on content digest/identity failure or
+/// invalidation.  Not a consumer all-clear by itself.
+@property (nonatomic, readonly) BOOL rowContentDigestVerified;
+/// Consumer-facing content verification state for this entry.
+@property (nonatomic, readonly) MADVerifiedResultContentState contentVerificationState;
 /// The exact verified retained-map bytes (nil for an entry whose row was never
 /// verified and whose map bytes were not retained after whole-publication
 /// metadata validation).
@@ -156,6 +258,99 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 @property (nonatomic, readonly) uint64_t observedRowFileBytes;
 @property (nonatomic, readonly, copy, nullable) NSString *observedColumnMapSha256;
 @property (nonatomic, readonly) uint64_t observedColumnMapBytes;
+@end
+
+/// Immutable observation of one selected entry for a specific operation.
+@interface MADVerifiedResultEntryObservation : NSObject
+@property (nonatomic, readonly, copy) NSString *queryIdentifier;
+@property (nonatomic, readonly, copy) NSString *generation;
+/// Declared count from the receipt; nil only when the identifier was invalid.
+@property (nonatomic, readonly, copy, nullable) NSNumber *declaredRowCount;
+/// Observed SQLite count; nil means unknown/not observed, `@0` is observed zero.
+@property (nonatomic, readonly, copy, nullable) NSNumber *observedRowCount;
+@property (nonatomic, readonly) MADVerifiedResultStructureState structureState;
+/// YES only when metadata validated, selection is current, structureState is
+/// Valid and the entry is not invalidated.  Does not claim cell validation.
+@property (nonatomic, readonly) BOOL structurallyAvailable;
+@property (nonatomic, readonly) BOOL tableKindVerified;
+@property (nonatomic, readonly) BOOL physicalSchemaVerified;
+@property (nonatomic, readonly) BOOL rowContentDigestVerified;
+@property (nonatomic, readonly) MADVerifiedResultContentState contentVerificationState;
+/// First failure for this entry (damage, unavailable resource, cancellation or
+/// stale selection), or nil when this entry's checks completed.
+@property (nonatomic, readonly, copy, nullable) NSError *failureError;
+/// YES only for a ConsumeRows observation when metadata validated, the handle
+/// selection is current, every selected entry is structurally available and
+/// content-verified, no entry failed and the aggregate operation is permitted.
+/// For a combined selection a bad required entry makes every entry's flag NO
+/// so no partial success is returned; healthy entries remain individually
+/// observable/consumable through their own selection.
+@property (nonatomic, readonly) BOOL rowConsumptionPermitted;
+@end
+
+/// Immutable engine answer to: what was checked for this selection; is the
+/// result structurally available and which count was observed; may this
+/// operation consume rows now?  Produced by a live `MADVerifiedResult` handle
+/// and bound to its publication, requested entries, selection and state epoch.
+/// Revalidate with `-validateObservation:error:` at an operation boundary
+/// before acting on a previously produced observation.
+@interface MADVerifiedResultObservation : NSObject
+@property (nonatomic, readonly) MADVerifiedResultOperation operation;
+@property (nonatomic, readonly, copy) NSString *publicationId;
+@property (nonatomic, readonly, copy) NSString *metadataSha256;
+/// Requested query identifiers in deterministic observation order, captured as
+/// immutable canonical strings; nil/empty requests resolve to the handle's
+/// ordered eager-selection entries.
+@property (nonatomic, readonly, copy) NSArray<NSString *> *selectedQueryIdentifiers;
+@property (nonatomic, readonly, copy) NSArray<MADVerifiedResultEntryObservation *> *entries;
+/// YES only after a complete metadata validation with required evidence.
+@property (nonatomic, readonly) BOOL metadataValidated;
+@property (nonatomic, readonly) BOOL wholePublicationMapsVerified;
+/// Completed checks from metadata validation; see MADReceiptV3CheckedFacts.
+@property (nonatomic, readonly) MADReceiptV3CheckedFacts checkedFacts;
+@property (nonatomic, readonly, copy) NSArray<NSString *> *warnings;
+/// YES when the handle was live and owned this requested selection when the
+/// observation was produced and the observation's epoch is still current.
+/// Invalidation/close/cancelled state makes this NO.
+@property (nonatomic, readonly) BOOL selectionCurrent;
+/// Aggregate structural availability: metadata validated, selection current,
+/// non-empty selection and every selected entry structureState Valid.
+@property (nonatomic, readonly) BOOL structurallyAvailable;
+/// Aggregate content verification: every selected entry contentVerificationState
+/// Verified.  A digest-fact-only state (for example default-open digest success
+/// without structural observation) is not an all-clear and reports NO here.
+@property (nonatomic, readonly) BOOL contentVerified;
+/// YES only for MADVerifiedResultOperationConsumeRows when metadata validated,
+/// selection is current, every selected entry is structurally available and
+/// content-verified and no entry failed.  False for inspection operations even
+/// when the entry is verified; inspections expose no rows.
+@property (nonatomic, readonly) BOOL mayConsumeRows;
+/// Deterministic refusal token when `mayConsumeRows` is NO, else nil.  Priority
+/// order: `invalid_selection`, `cancelled`/`selection_invalidated`,
+/// `metadata_unvalidated`, `inspection_only`, `structure_invalid`,
+/// `structure_unavailable`, `structure_unobserved`, `content_invalid`,
+/// `content_unchecked`, `operation_failed`, `not_ready`.
+@property (nonatomic, readonly, copy, nullable) NSString *rowConsumptionRefusalReason;
+/// Primary failure (first failed selected entry in selection order, or the
+/// operation failure), or nil when all requested checks completed.
+@property (nonatomic, readonly, copy, nullable) NSError *failureError;
+/// YES when the failure was cancellation; cancellation never claims damage.
+@property (nonatomic, readonly) BOOL cancelled;
+/// Cumulative handle-wide completed verification/copy counters captured when
+/// the observation was produced; may include concurrent operations on the same
+/// handle.
+@property (nonatomic, readonly) uint64_t totalMapBytesVerified;
+@property (nonatomic, readonly) uint64_t totalRowBytesHashed;
+@property (nonatomic, readonly) uint64_t totalSnapshotBytesCopied;
+/// Completed verified/copied bytes attributed to this observation call on the
+/// calling thread (zero on reuse).  Concurrent operations on other entries do
+/// not contribute.  Only completed verified/copied bytes are counted; partial
+/// attempted work from a failed read or hash and table/SQL decoding work are
+/// not included.
+@property (nonatomic, readonly) uint64_t mapBytesVerifiedDuringObservation;
+@property (nonatomic, readonly) uint64_t rowBytesHashedDuringObservation;
+@property (nonatomic, readonly) uint64_t snapshotBytesCopiedDuringObservation;
+- (nullable MADVerifiedResultEntryObservation *)entryObservationForQueryIdentifier:(NSString *)queryIdentifier;
 @end
 
 @interface MADVerifiedResult : NSObject
@@ -235,6 +430,31 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultAdapter) {
 									fresh:(BOOL)fresh
 									error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
+/// Produces one immutable observation for the requested operation and a subset
+/// (or nil/empty for the handle's eagerly selected entries) of this handle's
+/// pinned publication entries.  Requested entries are verified per entry;
+/// unrequested entries never inherit verified status.  Never returns nil;
+/// invalid requests and refusals are reported in the observation and, when
+/// supplied, through `error`.  `error:NULL` never changes state or
+/// classification.  Inspection operations perform no row output; a row-
+/// consuming operation must be chosen to obtain `mayConsumeRows == YES`.
+/// `freshContent:YES` re-hashes selected row bytes and re-observes structure;
+/// `NO` reuses a current verified epoch without whole-file hashing.
+- (MADVerifiedResultObservation *)observeOperation:(MADVerifiedResultOperation)operation
+								  queryIdentifiers:(nullable NSArray<NSString *> *)queryIdentifiers
+									 freshContent:(BOOL)freshContent
+											error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Revalidates that `observation` belongs to this handle, names its current
+/// publication and entries in ordered correspondence with the recorded entry
+/// facts (including generation), and that the handle is still live at the
+/// observation's state epoch.  Cheap (no whole-file hashing).  A stale,
+/// foreign or selection-mismatched observation is refused; its immutable
+/// recorded facts are unchanged.  Validation alone never authorizes row
+/// consumption (check the operation and recorded decision separately).
+- (BOOL)validateObservation:(MADVerifiedResultObservation *)observation
+					   error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
 /// Explicitly invalidates the handle: cancels every leased enumerator and
 /// connection, refuses further acquisitions, and releases descriptors, snapshot
 /// files and pins once dependent resources have closed.  Idempotent.
@@ -271,6 +491,13 @@ FOUNDATION_EXPORT void MADVerifiedResultSetTestMapLimits(uint64_t maximumColumnM
 /// is actually closed exactly once.  Used to exercise write/finalization error
 /// rollback and cleanup.  Production never calls this.
 FOUNDATION_EXPORT void MADVerifiedResultSetTestSnapshotCloseFailure(BOOL failNextClose);
+
+/// Test-only deterministic column-map read fault injection: when enabled, the
+/// next descriptor-backed column-map read reports the same IO /
+/// `column_map_read_failed` error as a failed raw read without altering the
+/// file.  Used to exercise lazy-map retry and classification.  Production never
+/// calls this.
+FOUNDATION_EXPORT void MADVerifiedResultSetTestMapReadFailure(BOOL failNextRead);
 
 NS_ASSUME_NONNULL_END
 

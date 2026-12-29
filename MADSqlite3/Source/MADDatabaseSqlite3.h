@@ -165,4 +165,25 @@ void mad_sqlite3Err(int rc, const char **errName, const char **errMsg);
 
 @end
 
+typedef NS_ENUM(NSInteger, MADVerifiedSQLCheckKind) {
+	/// SQL statements executed by verified row-database file-integrity checks
+	/// (PRAGMA page_size / PRAGMA page_count).
+	MADVerifiedSQLCheckKindFileIntegrity = 0,
+	/// SQL statements executed by verified row counting (SELECT COUNT(*)).
+	MADVerifiedSQLCheckKindRecount = 1,
+	/// SQL statements executed by verified table/schema/type checks
+	/// (PRAGMA table_xinfo, pragma_table_list, or fallback schema queries).
+	MADVerifiedSQLCheckKindSchema = 2,
+};
+
+/// Test-only SQL statement tracing for verified row-load integrity, recount and
+/// schema checks.  Disabled by default; enabling it only records counts and
+/// never changes SQL, validation or outcomes.  Production never enables it.
+FOUNDATION_EXPORT void MADVerifiedSQLCheckTraceSetEnabled(BOOL enabled);
+FOUNDATION_EXPORT void MADVerifiedSQLCheckTraceReset(void);
+FOUNDATION_EXPORT NSUInteger MADVerifiedSQLCheckTraceCount(MADVerifiedSQLCheckKind kind);
+/// Internal hook called immediately where each verified check statement is about
+/// to be prepared.  No-op unless test tracing is enabled.
+FOUNDATION_EXPORT void MADVerifiedSQLCheckTraceRecord(MADVerifiedSQLCheckKind kind);
+
 #endif

@@ -17,6 +17,40 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Engine-internal structural observation produced by a verified-result table
+/// load (R1.0D3A).  Records exactly which structural checks ran for the
+/// receipt, verified column map and actual SQLite table: file integrity,
+/// observed SQLite row count, ordinary-rowid table kind, ordered physical
+/// columns and declared SQLite types.  It does not read or validate every
+/// cell value; cell validation occurs on consumption.
+@interface MADDataTableStructuralObservation : NSObject
+/// Row count declared by the verified column map, or nil when the map was not
+/// parsed.  This is the recorded declaration, never an observed SQLite count.
+@property (nonatomic, readonly, copy, nullable) NSNumber *declaredRowCount;
+/// Row count observed by `SELECT COUNT(*)` over the verified table.  Nil means
+/// unknown (count not observed); `@0` is an observed empty table.
+@property (nonatomic, readonly, copy, nullable) NSNumber *observedRowCount;
+/// YES after the SQLite header/page-size/file-size integrity check passed.
+@property (nonatomic, readonly) BOOL databaseFileIntegrityVerified;
+/// YES after the ordinary-rowid table kind, ordered physical column schema and
+/// declared SQLite types matched the verified column map.
+@property (nonatomic, readonly) BOOL tableSchemaVerified;
+/// YES only when every structural check completed and the declared and
+/// observed counts agree.
+@property (nonatomic, readonly) BOOL structurallyConsistent;
+/// Stable token for the structural refusal, or nil when the load succeeded:
+/// `row_count_mismatch`, `row_schema_mismatch`, `database_file_integrity_failed`,
+/// `row_count_query_failed`, `row_schema_unreadable`, `column_map_unreadable`
+/// or a connection/binding reason supplied by the failing open.
+@property (nonatomic, readonly, copy, nullable) NSString *failureReason;
+/// Error reported by the failing structural load, or nil on success.
+@property (nonatomic, readonly, copy, nullable) NSError *failureError;
+/// SQLite primary/extended error code observed at the failure boundary, or 0.
+@property (nonatomic, readonly) NSInteger failureSQLiteCode;
+- (instancetype)init NS_UNAVAILABLE;
++ (instancetype)new NS_UNAVAILABLE;
+@end
+
 @interface MADDataTableFast : MADDataTable <NSCoding, NSFastEnumeration>
 
 /// The selects connection.  A table built without a cache directory or a cache
@@ -132,6 +166,19 @@ NS_ASSUME_NONNULL_BEGIN
 			entryGeneration:(NSString *)entryGeneration
 			 rowDatabaseURL:(NSURL *)rowDatabaseURL
 			 verifiedSource:(id<MADVerifiedRowSource>)verifiedSource
+					  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Verified-result load that also returns the structural observation (R1.0D3A).
+/// Reuses the same verified binding, map validation, SQLite connection,
+/// recount and schema checks as `loadVerifiedMapData:...error:`.  When
+/// `outObservation` is non-NULL an immutable observation is always returned,
+/// including when the load refuses; `error` may be NULL without changing any
+/// verification or structural state.
+- (BOOL)loadVerifiedMapData:(NSData *)mapData
+			entryGeneration:(NSString *)entryGeneration
+			 rowDatabaseURL:(NSURL *)rowDatabaseURL
+			 verifiedSource:(id<MADVerifiedRowSource>)verifiedSource
+	  structuralObservation:(MADDataTableStructuralObservation * _Nullable * _Nullable)outObservation
 					  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 /// YES while this table is attached to a verified result source.

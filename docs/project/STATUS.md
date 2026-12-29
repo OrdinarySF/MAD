@@ -5,8 +5,8 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-28. **Integrated master at this date:** `8a3ae9103`
-(PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-28. **Integrated master at this date:** `6412be583`
+(PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -195,33 +195,59 @@ cooperative cancellation/test synchronization).
   generation receipts as unsupported; no content verification, verified-result
   ownership or public v3 consumer is enabled by D2A.
 
+- **R1.0D2B verified-result ownership, content verification and SQLite lifetime
+  integration (merged in PR #148 at `301be271e`; base `8a3ae9103`; implementation
+  commit `8cbe0f9f1`, corrections `8b425f033`/`2674c5029`, docs `4eb55218c`).**
+  `MAD/Source/MADVerifiedResult.{h,m}`, `MADSqlite3/Source/MADVerifiedRowAccess.h`
+  and `MADDataTableFast` provide the internal verified-result handle and lease/
+  connection factory: select and pin a coherent receipt v3 publication, validate
+  D2A metadata against independently supplied evidence and actual map
+  observations, verify retained-map and row bytes over descriptors or owner-
+  private snapshots, parse maps only from verified bytes and serve new
+  connections/enumerators/export sources through bound leases. It preserves
+  BUG-083 active SQLite coordination, BUG-086 single-close behavior and
+  fail-closed cancellation/invalidation/ordered release. Apple automatic mode
+  uses verified `/dev/fd` descriptor binding; Linux linked SQLite resolves
+  descriptor URIs to ordinary pathnames, so explicit Linux descriptor refuses
+  (`adapter_unavailable`/`descriptor_path_unavailable`) and automatic mode uses
+  the owner-private verified snapshot; Windows uses a share-protected snapshot.
+  Existing writers emit v1/v2 and ordinary readers refuse v3; no CLI/`serve`/
+  native consumer (D3), writer activation (D4), derived-layout identity (D5) or
+  native presentation/recovery (D6) is enabled, and `BUG-073`/`BUG-079`/`BUG-080`
+  remain open. The automatic-adapter/snapshot-cost policy remains with Michael
+  under `DESIGN-014`.
+
 ## Candidates for upcoming work
 
-- **R1.0D2B verified-result ownership, content verification and SQLite lifetime
-  integration (in review on branch `feat/r10d2b-verified-result-ownership`,
-  implementation commit `8cbe0f9f1`; base `8a3ae9103`).** Implements the
-  internal engine verified-result handle and lease/connection factory in
-  `MAD/Source/MADVerifiedResult.{h,m}`, `MADVerifiedRowAccess.h` and the
-  `MADSqlite3` table/enumerator/export-source paths: select and pin a coherent
-  receipt v3 publication, validate D2A metadata against independently supplied
-  evidence and actual map observations, verify retained map and row bytes with
-  `MADStreamingSHA256` over descriptors or owner-private snapshots, parse maps
-  only from verified bytes, and serve new connections/enumerators through
-  descriptor-bound POSIX adapters or verified snapshot fallback with
-  cancellation/invalidation/ordered release. Extends BUG-083 active SQLite
-  locking with checked active registration and verified-reader claims, and
-  adds permanent shared Apple/Linux/Windows tests plus opt-in paired
-  benchmarks. Existing writers emit v1/v2 and ordinary readers refuse v3;
-  no CLI/`serve`/native consumption (D3), writer activation (D4), derived layout
-  identity (D5), native presentation/recovery (D6) or historical snapshots is
-  enabled; `BUG-073`, `BUG-079` and `BUG-080` remain open. Verification and
-  performance evidence are recorded in the PR and private review; the full
-  Linux gate result is in the PR evidence. Independent-review correction
-  `8b425f033` addresses PR #148 HOLD findings (live-owner SQLite
-  admission, lock-order callback deferral, error-slot-independent
-  classification, finalized snapshot verification/binding and pre-retention
-  map budgets) with expanded permanent tests; verification/evidence are
-  recorded in the updated PR artifacts/private correction review. Correction `2674c5029` (2026-12-28, tested source, in review) confirms the Engineering Director SQLite open-binding finding on MAD's linked SQLite 3.53.3: the test-only forwarding VFS proves Linux unix VFS `xFullPathname` resolves `/dev/fd/N` and `/proc/self/fd/N` to ordinary pathnames before `xOpen`, so raw and new MAD verified connections/enumerators read swapped B after rename exchange, while Apple `/dev/fd` preserves descriptor binding and reads A. Linux explicit descriptor now fails closed (`adapter_unavailable`/`descriptor_path_unavailable`) and automatic mode uses the existing owner-private verified snapshot (original-source replacement after snapshot reads A; snapshot-object substitution refused before SQLite with `content_digest_mismatch`/`snapshot_path_changed` and zero B); Windows share-protected snapshot plus expected Win32 32/5 denial and unlocked controls are preserved. It also distinguishes short leaf `lease.isValid`/`failureError` `_leaseLock` checks under reader locks from full revalidation outside them. Cost/functionality change for owner: Linux automatic loses descriptor path and pays snapshot copy, finalized-snapshot 2× row-byte hash and small reuse overhead versus descriptor (paired Release measurements in PR); `DESIGN-014` automatic adapter policy and snapshot cost acceptance remain with Michael, and no new production VFS, dependency, architecture or owner policy is adopted.
+- **R1.0D3A shared verified-result availability observation and consumption
+  (in review on branch `feat/r10d3a-result-availability`; base `6412be583`;
+  initial implementation/test commit `781f0d837`; PR #151 correction/tested
+  source `74bbd9308`).** Adds the first internal shared
+  consumer of the merged D2B handle: immutable `MADVerifiedResultObservation`
+  and per-entry observations answering what was checked for a requested
+  operation/selection, whether structure is available with declared versus
+  observed SQLite counts (unknown versus zero), and whether this operation may
+  consume rows. Distinguishes metadata validation, structural observation
+  (receipt/map/SQLite agreement on count, ordinary rowid table kind, ordered
+  physical schema and declared types; not every cell), internal digest facts
+  and consumer-facing content/consumption readiness; adds metadata-only open
+  depth and structural observation through real verified tables; invalidates
+  entries on confirmed structure/binding failure while preserving error
+  categories and keeping cancellation, contention and resource failures
+  non-damaging and retryable. Inspection exposes no rows; per-entry verification
+  prevents unchecked siblings inheriting verified status and a bad required
+  entry prevents combined partial success. Existing public v3 refusal, v1/v2
+  behavior, pins/locks/claims, descriptor/snapshot adapters and UI/CLI/serve
+  surfaces are unchanged; `BUG-073`/`BUG-079`/`BUG-080` remain open pending
+  delivered consumption (D3), writer activation (D4), per-consumed-entry layout
+  identity (D5), native presentation/recovery (D6) and owner delivery/context/
+  save decisions. PR #151 review correction fixes immutable canonical selection
+  capture and ordered validation, non-damaging lazy map/capacity classification
+  and terminal-damage preservation, and operation-local completed work
+  accounting, with test-only SQL statement counters reporting repeated load and
+  enumerator checks separately from hashing; verified by a 27-check reviewed-head
+  failing control and 1,391 corrected shared checks plus platform/gate evidence.
+  Verification and paired performance evidence are in the PR and private review.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -270,10 +296,11 @@ cooperative cancellation/test synchronization).
   owner-private managed result storage merged in PR #145 at `282a9b55e`;
   R1.0D2A receipt v3 metadata infrastructure merged in PR #146 at `8a3ae9103`
   (metadata only); R1.0D2B verified-result ownership, content verification and
-  SQLite lifetime integration is in review on branch
-  `feat/r10d2b-verified-result-ownership` at `8cbe0f9f1` (internal engine path
-  only, no public v3 consumption; correction `2674c5029` in review); R1.0D3 consumer/delivery
-  integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
+  SQLite lifetime integration merged in PR #148 at `301be271e` (internal engine
+  path only, no public v3 consumption); R1.0D3A internal availability
+  observation/consumption in review on `feat/r10d3a-result-availability` at
+  `74bbd9308` (initial `781f0d837`; internal only, no public v3 consumption); R1.0D3 remaining
+  consumer/delivery, context and save decisions/integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
   identity; R1.0D publication content integrity implementation (`BUG-073`,
   `BUG-079`, `BUG-080`); R1.0E
   pinned verification and durability/performance acceptance (`DEBT-016`,

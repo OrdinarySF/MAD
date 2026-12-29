@@ -3,9 +3,13 @@
 **Status:** proposed architecture and specification, **independent-review
 reconciliation revision 3 (R1.0D1 Engineering Director clarifications)**;
 **R1.0D2A receipt v3 metadata infrastructure implemented (merged in PR #146 at
-`8a3ae9103`). R1.0D2B internal verified-result ownership implemented (in
-review; independent-review correction `8b425f033` addresses PR #148
-HOLD findings).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
+`8a3ae9103`). R1.0D2B internal verified-result ownership implemented and
+merged in PR #148 at `301be271e` (implementation commit `8cbe0f9f1`,
+independent-review correction `8b425f033`, SQLite open-binding correction
+`2674c5029`). R1.0D3A internal shared verified-result availability observation
+and consumption implemented in review on branch `feat/r10d3a-result-availability`
+(initial implementation/test commit `781f0d837`, PR #151 correction/tested
+source `74bbd9308`, base `6412be583`).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
 production implementation of this revision-3 metadata read contract, canonical
 serialization, identity model and semantic validation only; that metadata
 infrastructure is implemented in `MAD/Source/MADReceiptV3*.{h,m}`
@@ -14,10 +18,11 @@ merged in PR #146 at `8a3ae9103`). The R1.0D2B assignment (2026-12-28)
 authorized the internal engine verified-result handle, connection factory,
 verified map/row byte consumption, adapter fallback and SQLite lifetime
 integration only, implemented in commit `8cbe0f9f1` on branch
-`feat/r10d2b-verified-result-ownership` (in review; correction commit
-`8b425f033` strengthens live-owner admission, lock ordering, optional-
-error classification, finalized snapshot proof and map-budget bounds) with
-permanent Apple/Linux/Windows tests; it does not activate consumer/delivery integration
+`feat/r10d2b-verified-result-ownership` (merged in PR #148 at `301be271e`;
+correction commit `8b425f033` strengthens live-owner admission, lock ordering,
+optional-error classification, finalized snapshot proof and map-budget bounds,
+and `2674c5029` records the Linux fail-closed descriptor/SQLite open-binding
+correction) with permanent Apple/Linux/Windows tests; it does not activate consumer/delivery integration
 (D3), writer activation (D4), derived layout identity (D5), native
 presentation/recovery (D6), a compatibility baseline or historical snapshots,
 which remain unimplemented and unapproved. Nothing in this document authorizes other production source,
