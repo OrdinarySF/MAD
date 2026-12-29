@@ -1975,8 +1975,8 @@ use these rows?” without activating a v3 writer or public v3 consumption.
   composed and MADQL definitions. Canonical binary encoding uses nil/empty
   distinct strings, explicit booleans/int64/sequences/optionals and generic
   values with no locale or object descriptions; fixed vectors computed by an
-  independent reference encoder match on Apple and Linux (Windows verification
-  recorded in PR evidence), and presentation-only data-field display text,
+  independent reference encoder match on Apple, Linux and Windows (see
+  verification below), and presentation-only data-field display text,
   document revision and layout presentation properties are excluded. Query
   fields, ordering, filters, joins, groups, sort, active projection,
   parameter declarations, composition node closure/required-node plan and
@@ -2024,10 +2024,54 @@ use these rows?” without activating a v3 writer or public v3 consumption.
   documents/readers retain behavior; v3 receipts remain immutable and unknown
   projections refuse reuse. No SQL equivalence engine, credential policy,
   offline authorization claim or policy change is introduced.
-- **Verification and performance.** Detailed Linux/macOS/iOS/Windows suite
-  results, ASan/UBSan, full Linux source gate, representative release
-  baseline/candidate measurements and artifact links are recorded in the PR and
-  private R1.0D3C engineering review.
+- **Verification and performance.** Final tested source tree is
+  `bcc1143603f3a4a6bc0ef0e2029e0ea64e8e9067` (base `d6867762b`); later commits
+  are documentation-only and change no source or test file. Production source
+  is unchanged from `63641491a`, which differs only by the Windows test-fixture
+  SQLite path fix in `MAD/MADTests/MADExecutionDefinitionTestBody.h`.
+  - Linux Debug: D3C 127/0/0, D3B 205/0/0, shared `MADVerifiedResultTests` 22
+    tests / 1,434 checks; affected engine suites `MADReceiptV3Tests` 16/0,
+    `MADPublicationIntegrityTests` 19/0, `MADDataTableRegressionTests` 79/0,
+    `MADReportExporterTests` 78/0, `MADHeadlessDocumentTests` 8/0; ordinary
+    R10A 535/0, R10B 457/0, CLI surface 285/0, serve protocol 493/0, MADQL
+    document 319/0.
+  - Linux ASan/UBSan (leak detection disabled for GNUstep): D3C 127/0/0, D3B
+    205/0/0 and shared 22/1,434, no sanitizer findings.
+  - Linux clean full source gate at `bcc114360` (`MAD_LINUX_IMAGE=mad-linux:r10d3c-gate
+    ./Linux/build.sh`, build identity commit `bcc114360`, `dirty=false`):
+    138/138 CTest targets passed, 0 failed (9 documented NEEDs, 12 report
+    items).
+  - Apple Xcode MCP: iOS Simulator (iPhone 17, iOS 27.3) six affected suites
+    272/0 at `63641491a` and final shared `MADVerifiedResultTests` 22/0 at
+    `bcc114360`; native macOS six suites 257/0 at `63641491a` and final shared
+    22/0 at `bcc114360`.
+  - Native Windows source build from a `git archive` snapshot at `bcc114360`
+    (all 4,252 tracked-file SHA-256 hashes matched): 138 executables, 0
+    failures; `MADVerifiedResultTests` 22/0, `MADPublicationIntegrityTests`
+    19/0, `MADReceiptV3Tests` 16/0, `MADDataTableFastSelectTests` 43/0,
+    `MADDataTableRegressionTests` 79/0, `MADReportExporterTests` 65/0, smoke 0
+    failures; D3C 127/0 and D3B 205/0 process suites. A normal build without
+    `-VerifiedDeliveryHarness` succeeded and contained no harness executable,
+    response or object. Build-info commit is `unknown` because the snapshot
+    has no `.git`; source-tree hashes establish the revision.
+  - Receipt v3 conformance: 593 checks passed, 0 failed; 14 checker tests OK.
+    Tier 0 register checks plus 19 tests, links, site facts, localization
+    audit, catalog sync, translation checks, source lists (12 frameworks/406
+    files), MAD skills, versions and `git diff --check` are clean.
+  - Matched Linux Release performance (baseline `d6867762b` versus candidate
+    production tree `63641491a`, identical production/CLI/harness code to the
+    final tested tree; 5 samples): first summary median 47.832 versus 47.771 ms
+    (RSS 56,128 KiB both); first rows 48.104 versus 48.226 ms; repeated
+    same-handle serve inspection 1.925 versus 1.910 ms/request over 50 requests
+    with identical row/map/snapshot byte counters and no retained growth;
+    presentation-edit same-path serve write 9.618 versus 8.930 ms. Candidate
+    projection scaling at 4/16/64/128 fields was 305.6/952.6/3,554.4/7,051.6
+    us per snapshot (linear); source context stayed constant near 50 us and
+    digests remained identical after removing the source database. Linux
+    Release only; native Apple/Windows save timing was not separately
+    benchmarked. The save guard computes the definition outside the lock and
+    reads receipt/column-map metadata before writing (no row walk); the
+    existing post-write read parses the map again.
 
 ## 7. Non-authorization
 
