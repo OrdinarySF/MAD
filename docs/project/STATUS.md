@@ -252,7 +252,7 @@ cooperative cancellation/test synchronization).
 ## Candidates for upcoming work
 
 - **R1.0D3B CLI and `serve` verified-result delivery (review-ready on branch
-  `feat/r10d3b-verified-result-delivery`; PR pending, not merged; base
+  `feat/r10d3b-verified-result-delivery`; PR #154 open, not merged; base
   `0c090a379`).** Integrates the shared D3A observation/consumption boundary
   into the existing CLI and `serve` machinery through `MADCLIVerifiedDelivery`:
   CLI `result` (summary, JSON/CSV/NDJSON/table/text and result-file delivery),
@@ -275,8 +275,12 @@ cooperative cancellation/test synchronization).
   writing/D4 activation, context/save integration, layout identity (D5),
   historical snapshots, rendered verified delivery and owner decisions
   `DESIGN-014`/`DESIGN-016`/`DESIGN-017`; `BUG-073`/`BUG-079`/`BUG-080`
-  remain open. Verification and paired performance evidence are in the PR and
-  private review.
+  remain open. PR #154 review corrections validate per-request serve parameter
+  bindings, retire old verified deliveries on refresh/write/source changes,
+  refuse unsupported live verified exports, and run final JSON stdout
+  validation before copying; the extended 205-check suite passes on
+  Linux/ASan/macOS/Windows. Verification and paired performance evidence are in
+  the PR and private review.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -331,7 +335,7 @@ cooperative cancellation/test synchronization).
   implementation `781f0d837`, PR #151 correction/tested source `74bbd9308`,
   final docs head `4e4e1488c`; internal only, public receipt v3 reading and
   writing inactive); R1.0D3B CLI and `serve` delivery review-ready on branch
-  `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR pending, not
+  `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR #154 open, not
   merged; public v3 receipt reading and writing still inactive, test-only
   harness provisioning); R1.0D3 remaining context/save integration and native
   consumption;

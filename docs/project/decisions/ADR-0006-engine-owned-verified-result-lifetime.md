@@ -1,6 +1,6 @@
 # ADR-0006 — Engine-owned verified-result lifetime and connection ownership; no pathname reopen inherits verification
 
-- **Status:** Accepted — architectural direction; engine handle/connection factory implemented in R1.0D2B (merged PR #148 at `301be271e`); internal observation/consumption merged in R1.0D3A (PR #151 at `bfae2a299`); test-only CLI/`serve` delivery integration review-ready in R1.0D3B (PR pending, not merged); native consumption, context/save integration and v3 writer activation proposed
+- **Status:** Accepted — architectural direction; engine handle/connection factory implemented in R1.0D2B (merged PR #148 at `301be271e`); internal observation/consumption merged in R1.0D3A (PR #151 at `bfae2a299`); test-only CLI/`serve` delivery integration review-ready in R1.0D3B (PR #154 open, not merged); native consumption, context/save integration and v3 writer activation proposed
 - **Decision date:** Not recorded separately; direction recorded in the 2026-12-27 revision 3 specification
 - **Recorded:** 2026-12-27
 - **Owner / approval basis:** Engineering Director direction and independent-review experiments in `MAD_RECEIPT_V3_AND_VERIFIED_CONSUMPTION.md` §0.1 item 3, §3.3–§3.6; implementation details remain proposed
@@ -81,7 +81,7 @@ raced.
   observed counts, structure/content/consumption facts and fresh/reused work
   accounting while keeping inspection row-free and siblings independent.
   R1.0D3B (review-ready on branch `feat/r10d3b-verified-result-delivery`;
-  base `0c090a379`; PR pending, not merged) integrates those observations into
+  base `0c090a379`; PR #154 open, not merged) integrates those observations into
   a shared CLI/`serve` verified-delivery handoff: declared-only metadata
   projection, document/query/parameter/evidence/publication/generation binding,
   boundary revalidation that preserves pins/leases through the last read,

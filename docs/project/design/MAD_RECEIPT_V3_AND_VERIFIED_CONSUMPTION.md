@@ -10,7 +10,7 @@ independent-review correction `8b425f033`, SQLite open-binding correction
 and consumption merged in PR #151 at `bfae2a299` (initial implementation/test
 commit `781f0d837`, PR #151 correction/tested source `74bbd9308`, base
 `6412be583`). R1.0D3B CLI/`serve` verified-result delivery is review-ready on
-branch `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR pending,
+branch `feat/r10d3b-verified-result-delivery` (base `0c090a379`; PR #154 open,
 not merged; test-only compiled harness provisioning, public v3 consumption and
 writing still inactive).** The Engineering Director's R1.0D2A assignment (2026-12-27) authorized
 production implementation of this revision-3 metadata read contract, canonical
