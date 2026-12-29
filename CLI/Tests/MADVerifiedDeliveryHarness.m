@@ -33,6 +33,10 @@
 
 #include <stdatomic.h>
 #include <stdio.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 static NSString * const MADHarnessErrorDomain = @"MADVerifiedDeliveryHarness";
 static NSString * const MADHarnessStageKey = @"MADHarnessStage";
@@ -730,6 +734,12 @@ normalizedParameterValues: normalized
 
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
+#if defined(_WIN32)
+		// Match the public CLI entry: data formats and JSON framing are
+		// byte-identical across platforms; keep the CRT from rewriting LF.
+		_setmode(_fileno(stdout), _O_BINARY);
+		_setmode(_fileno(stdin), _O_BINARY);
+#endif
 		NSString *specPath = nil;
 		NSString *reportPath = nil;
 		BOOL provisionOnly = NO;
