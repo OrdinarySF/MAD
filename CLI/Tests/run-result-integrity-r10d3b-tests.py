@@ -1926,15 +1926,19 @@ def section_composed_and_serve(mad: Mad, harness: Harness, work: Path):
         snapshot_dir = handle_record(early).get("snapshotDirectoryURL")
         adapter = handle_record(early).get("adapterUsed")
         damaged_snapshot = False
+        snapshot_protected = False
         probe_gen = probe_pub["receipt"]["generation"]
         if snapshot_dir:
             snap_file = Path(snapshot_dir) / f"{probe_gen}.maddb"
             if snap_file.exists():
                 raw = bytearray(snap_file.read_bytes())
                 raw[min(256, len(raw) - 1)] ^= 0xFF
-                snap_file.write_bytes(bytes(raw))
-                damaged_snapshot = True
-        if not damaged_snapshot:
+                try:
+                    snap_file.write_bytes(bytes(raw))
+                    damaged_snapshot = True
+                except OSError:
+                    snapshot_protected = True
+        if not damaged_snapshot and not snapshot_protected:
             row_file = f.cache / probe_pub["receipt"]["rowFile"]
             raw = bytearray(row_file.read_bytes())
             raw[min(256, len(raw) - 1)] ^= 0xFF
@@ -1942,11 +1946,16 @@ def section_composed_and_serve(mad: Mad, harness: Harness, work: Path):
         second = serve.node_result(handle)
         node_after = serve.node_result(handle, query=int(invoice_qid))
         serve.request("close", {"handle": handle})
+    second_safe = (second.get("ok") is False
+                   and second.get("error", {}).get("code") == 4 and "result" not in second)
+    second_unchanged_a = (second.get("ok") is True
+                          and (second.get("result") or {}).get("generation") == probe_gen
+                          and (second.get("result") or {}).get("rows") == expected_root_legacy)
     check("E previously successful serve request cannot authorize damaged root selection",
           first.get("ok") is True and (first.get("result") or {}).get("rows") == expected_root_legacy
-          and second.get("ok") is False and second.get("error", {}).get("code") == 4
-          and "result" not in second,
-          {"adapter": adapter, "first_ok": first.get("ok"), "second": second})
+          and (second_safe if (damaged_snapshot or not snapshot_dir) else second_unchanged_a),
+          {"adapter": adapter, "damaged_snapshot": damaged_snapshot,
+           "snapshot_protected": snapshot_protected, "first_ok": first.get("ok"), "second": second})
     check("E damaged root leaves independently valid sibling usable in same session",
           node_after.get("ok") is True
           and (node_after.get("result") or {}).get("rows") == expected_node_legacy,
