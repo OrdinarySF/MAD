@@ -43,7 +43,10 @@ param(
 	[switch]$SkipToolchain,
 	[switch]$NoTest,
 	[switch]$Clean,
-	[switch]$LibrariesOnly
+	[switch]$LibrariesOnly,
+	# Test-only verified-delivery harness (R1.0D3B); never part of mad.exe or
+	# the packaged engine.  Off by default so normal builds exclude provisioning.
+	[switch]$VerifiedDeliveryHarness
 )
 
 $ErrorActionPreference = "Stop"
@@ -1536,6 +1539,29 @@ $cliLinkLines = foreach ($arg in $cliLinkArgs) {
 Set-Content -Path $cliLinkRsp -Value $cliLinkLines -Encoding ascii
 & clang "@$cliLinkRsp" 2>&1 | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "link failed: mad.exe" }
+
+if ($VerifiedDeliveryHarness) {
+	Write-Host "### test-only verified-delivery harness"
+	$harnessSource = Join-Path $RepoRoot "CLI\Tests\MADVerifiedDeliveryHarness.m"
+	$harnessObj = Join-Path $ObjDir "harness_MADVerifiedDeliveryHarness.obj"
+	Compile-One $harnessSource $harnessObj $cliFlags
+	$harnessCliObjects = $cliObjects | Where-Object {
+		[IO.Path]::GetFileNameWithoutExtension($_) -ne "main"
+	}
+	$harnessExe = Join-Path $BuildDir "mad-verified-delivery-harness.exe"
+	$harnessLinkArgs = @("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
+		"-fblocks", "-m64", "-L$GsLib") + $allObjects + $harnessCliObjects + @($harnessObj) +
+		$archiveLibs + $linkLibs + @("-o", $harnessExe)
+	$harnessLinkRsp = Join-Path $BuildDir "mad-verified-delivery-harness-link.rsp"
+	$harnessLinkLines = foreach ($arg in $harnessLinkArgs) {
+		$text = ([string]$arg).Replace('\', '/')
+		if ($text -match '\s') { '"' + $text.Replace('"', '\"') + '"' } else { $text }
+	}
+	Set-Content -Path $harnessLinkRsp -Value $harnessLinkLines -Encoding ascii
+	& clang "@$harnessLinkRsp" 2>&1 | ForEach-Object { Write-Host $_ }
+	if ($LASTEXITCODE -ne 0) { throw "link failed: mad-verified-delivery-harness.exe" }
+	Write-Host "  ok   mad-verified-delivery-harness.exe (test-only)"
+}
 
 # ---------------------------------------------------------------------------
 # 5c. The engine's identity, beside mad.exe, so `mad version` and `mad serve`'s

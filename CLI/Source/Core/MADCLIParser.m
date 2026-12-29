@@ -19,6 +19,7 @@
 #import "MADCLIKit.h"
 #import "MADCLIHelp.h"
 #import "MADCLILocalization.h"
+#import "MADCLIVerifiedDelivery.h"
 
 #import <MAD/MADQLError.h>
 
@@ -240,7 +241,8 @@ static void MADCLIWriteHumanFailure(MADCLIContext *context, MADCLICommandError *
 	}
 }
 
-int MADCLIMain(NSArray<NSString *> *arguments) {
+static int MADCLIMainWithProvider(NSArray<NSString *> *arguments,
+								  id<MADCLIVerifiedDeliveryProviding> _Nullable provider) {
 	MADCLIInstallRegistry();
 	MADCLICommandRegistry *registry = [MADCLICommandRegistry sharedRegistry];
 	MADCLISelectLocaleFromArguments(arguments);
@@ -406,6 +408,7 @@ int MADCLIMain(NSArray<NSString *> *arguments) {
 	}
 	MADCLIContext *context = [[MADCLIContext alloc] init];
 	context.commandPath = MADCLICommandPathForSpec(spec);
+	context.verifiedDeliveryProvider = provider;
 	context.operands = operands;
 	context.options = [[MADCLIOptions alloc] initWithValues: values];
 	context.jsonRequested = [values[@"json"] count] > 0;
@@ -510,4 +513,13 @@ static BOOL colorEnabledForValues(NSDictionary<NSString *, NSArray<NSString *> *
 	if ([color isEqualToString: @"always"]) return YES;
 	if ([color isEqualToString: @"never"]) return NO;
 	return MADCLIisatty(MADCLIfileno(stdout)) != 0;
+}
+
+int MADCLIMainWithVerifiedDeliveryProvider(NSArray<NSString *> *arguments,
+										   id<MADCLIVerifiedDeliveryProviding> provider) {
+	return MADCLIMainWithProvider(arguments, provider);
+}
+
+int MADCLIMain(NSArray<NSString *> *arguments) {
+	return MADCLIMainWithProvider(arguments, nil);
 }

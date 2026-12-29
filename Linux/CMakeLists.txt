@@ -601,4 +601,26 @@ if (MAD_TEST_HOOKS)
 	target_compile_definitions(mad-cli PRIVATE MAD_TEST_HOOKS=1)
 	target_compile_definitions(mad PRIVATE MAD_TEST_HOOKS=1)
 	target_compile_definitions(madsqlite3 PRIVATE MAD_TEST_HOOKS=1)
+
+	# Test-only verified-delivery entry (R1.0D3B): compiles the real CLI sources
+	# with a test main that provisions synthetic v3 publications and attaches a
+	# trusted verified-result provider.  Never built or installed by production
+	# configurations (MAD_TEST_HOOKS defaults OFF) and never part of mad-cli.
+	set(HARNESS_CLI_SOURCES ${CLI_SOURCES})
+	list(FILTER HARNESS_CLI_SOURCES EXCLUDE REGEX "/main\\.m$")
+	add_executable(mad-verified-delivery-harness ${HARNESS_CLI_SOURCES}
+		"${REPO_ROOT}/CLI/Tests/MADVerifiedDeliveryHarness.m")
+	target_include_directories(mad-verified-delivery-harness PRIVATE
+		"${SHIM_DIR}" "${MAD_COMPAT_DIR}"
+		"${CLI_SOURCE_DIR}" "${CLI_SOURCE_DIR}/Core" "${CLI_SOURCE_DIR}/Commands"
+		"${CLI_SOURCE_DIR}/Output" "${CLI_SOURCE_DIR}/Credentials" "${CLI_SOURCE_DIR}/Authoring"
+		"${REPO_ROOT}/MAD/Source" "${REPO_ROOT}/MAD/Source/MADQL")
+	target_compile_options(mad-verified-delivery-harness PRIVATE
+		-Wall
+		$<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>
+		${MAD_OBJC_PRELUDE})
+	target_link_libraries(mad-verified-delivery-harness PRIVATE
+		"$<LINK_LIBRARY:WHOLE_ARCHIVE,mad>"
+		"$<LINK_LIBRARY:WHOLE_ARCHIVE,madcompat>"
+		${SQLITE3_LIBRARY})
 endif()
