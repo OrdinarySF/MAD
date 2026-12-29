@@ -32,6 +32,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @class MADReportExportSource;
+@class MADQLParameterDeclaration;
 @class RptqQuery;
 @protocol MADDocumentDataProtocol;
 @class MADCLIVerifiedResultView;
@@ -113,6 +114,15 @@ NS_ASSUME_NONNULL_BEGIN
 				   document:(id<MADDocumentDataProtocol>)document
 	normalizedParameterValues:(nullable NSDictionary<NSString *, id> *)normalizedValues
 					  error:(NSError * _Nullable __autoreleasing * _Nullable)error;
+
+/// Checks one request's resolved parameter values against the trusted binding
+/// captured when this delivery was bound.  The caller resolves aliases,
+/// declarations, normalization, omitted values and malformed input through the
+/// existing parameter resolver first; this method performs no document/source
+/// access and refuses mismatch before any summary, row access or export.
+- (BOOL)validateNormalizedParameterValues:(nullable NSDictionary<NSString *, id> *)normalizedValues
+							 declarations:(NSArray<MADQLParameterDeclaration *> *)declarations
+									error:(NSError * _Nullable __autoreleasing * _Nullable)error;
 
 - (BOOL)hasEntryForQueryIdentifier:(NSString *)queryIdentifier;
 - (nullable NSString *)generationForQueryIdentifier:(NSString *)queryIdentifier;

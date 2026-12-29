@@ -314,6 +314,73 @@ NSDictionary<NSString *, NSString *> *MADCLIVerificationObjectForView(MADCLIVeri
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, id> *storedNormalizedParameterValues;
 @end
 
+static BOOL MADCLIVerifiedValidateParameterBinding(NSArray<MADQLParameterDeclaration *> *declarations,
+													NSDictionary<NSString *, id> *normalizedValues,
+													NSString *storedDigest,
+													NSDictionary<NSString *, id> *storedValues,
+													NSError **error) {
+	declarations = declarations ?: @[];
+	if (declarations.count > 0) {
+		if (storedValues == nil || storedDigest.length == 0) {
+			if (error != NULL) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The verified result's parameter evidence is unavailable.", @"read", nil, nil);
+			}
+			return NO;
+		}
+		NSString *documentDigest = MADPublicationParameterDeclarationDigest(declarations);
+		if (documentDigest == nil ||
+			[documentDigest caseInsensitiveCompare: storedDigest] != NSOrderedSame) {
+			if (error != NULL) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The verified result was produced with different parameter declarations.", @"read", nil, nil);
+			}
+			return NO;
+		}
+		NSDictionary<NSString *, id> *normalizedSupplied = nil;
+		NSDictionary<NSString *, id> *normalizedStored = nil;
+		NSError *normalizeError = nil;
+		if (!MADPublicationNormalizeParameterValues(declarations, normalizedValues ?: @{}, NO, &normalizedSupplied, &normalizeError) ||
+			!MADPublicationNormalizeParameterValues(declarations, storedValues, NO, &normalizedStored, &normalizeError)) {
+			if (error != NULL) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The parameter values do not match the verified publication.", @"read", nil, nil);
+			}
+			return NO;
+		}
+		if (![(normalizedSupplied ?: @{}) isEqualToDictionary: (normalizedStored ?: @{})]) {
+			if (error != NULL) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The parameter values do not match the verified publication.", @"read", nil, nil);
+			}
+			return NO;
+		}
+	} else {
+		BOOL storedValuesEmpty = storedValues == nil || storedValues.count == 0;
+		BOOL digestEmptyOrAbsent = storedDigest.length == 0;
+		if (!digestEmptyOrAbsent) {
+			NSString *emptyDigest = MADPublicationParameterDeclarationDigest(@[]);
+			if (emptyDigest == nil ||
+				[emptyDigest caseInsensitiveCompare: storedDigest] != NSOrderedSame) {
+				if (error != NULL) {
+					*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+						@"The verified result was produced with different parameter declarations.", @"read", nil, nil);
+				}
+				return NO;
+			}
+		}
+		BOOL suppliedEmpty = normalizedValues == nil || normalizedValues.count == 0;
+		if (!storedValuesEmpty || !suppliedEmpty) {
+			if (error != NULL) {
+				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The verified publication declares no parameters.", @"read", nil, nil);
+			}
+			return NO;
+		}
+	}
+	return YES;
+}
+
 @implementation MADCLIVerifiedDelivery
 
 - (instancetype)initWithHandle:(MADVerifiedResult *)handle
@@ -390,67 +457,15 @@ NSDictionary<NSString *, NSString *> *MADCLIVerificationObjectForView(MADCLIVeri
 		return NO;
 	}
 	declarations = declarations ?: @[];
-	if (declarations.count > 0) {
-		if (self.storedNormalizedParameterValues == nil ||
-			self.storedParameterDeclarationDigest.length == 0) {
-			if (error != NULL) {
-				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-					@"The verified result's parameter evidence is unavailable.", @"read", nil, nil);
-			}
-			return NO;
-		}
-		NSString *documentDigest = MADPublicationParameterDeclarationDigest(declarations);
-		if (documentDigest == nil ||
-			[documentDigest caseInsensitiveCompare: self.storedParameterDeclarationDigest] != NSOrderedSame) {
-			if (error != NULL) {
-				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-					@"The verified result was produced with different parameter declarations.", @"read", nil, nil);
-			}
-			return NO;
-		}
-		NSDictionary<NSString *, id> *normalizedSupplied = nil;
-		NSDictionary<NSString *, id> *normalizedStored = nil;
-		NSError *normalizeError = nil;
-		if (!MADPublicationNormalizeParameterValues(declarations, normalizedValues ?: @{}, NO, &normalizedSupplied, &normalizeError) ||
-			!MADPublicationNormalizeParameterValues(declarations, self.storedNormalizedParameterValues, NO, &normalizedStored, &normalizeError)) {
-			if (error != NULL) {
-				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-					@"The parameter values do not match the verified publication.", @"read", nil, nil);
-			}
-			return NO;
-		}
-		if (![(normalizedSupplied ?: @{}) isEqualToDictionary: (normalizedStored ?: @{})]) {
-			if (error != NULL) {
-				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-					@"The parameter values do not match the verified publication.", @"read", nil, nil);
-			}
-			return NO;
-		}
-	} else {
-		BOOL storedValuesEmpty = self.storedNormalizedParameterValues == nil ||
-			self.storedNormalizedParameterValues.count == 0;
-		BOOL digestEmptyOrAbsent = self.storedParameterDeclarationDigest.length == 0;
-		if (!digestEmptyOrAbsent) {
-			NSString *emptyDigest = MADPublicationParameterDeclarationDigest(@[]);
-			if (emptyDigest == nil ||
-				[emptyDigest caseInsensitiveCompare: self.storedParameterDeclarationDigest] != NSOrderedSame) {
-				if (error != NULL) {
-					*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-						@"The verified result was produced with different parameter declarations.", @"read", nil, nil);
-				}
-				return NO;
-			}
-		}
-		BOOL suppliedEmpty = normalizedValues == nil || normalizedValues.count == 0;
-		if (!storedValuesEmpty || !suppliedEmpty) {
-			if (error != NULL) {
-				*error = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
-					@"The verified publication declares no parameters.", @"read", nil, nil);
-			}
-			return NO;
-		}
-	}
-	return YES;
+	return MADCLIVerifiedValidateParameterBinding(declarations, normalizedValues,
+		self.storedParameterDeclarationDigest, self.storedNormalizedParameterValues, error);
+}
+
+- (BOOL)validateNormalizedParameterValues:(NSDictionary<NSString *, id> *)normalizedValues
+							 declarations:(NSArray<MADQLParameterDeclaration *> *)declarations
+									error:(NSError **)error {
+	return MADCLIVerifiedValidateParameterBinding(declarations, normalizedValues,
+		self.storedParameterDeclarationDigest, self.storedNormalizedParameterValues, error);
 }
 
 - (BOOL)hasEntryForQueryIdentifier:(NSString *)queryIdentifier {

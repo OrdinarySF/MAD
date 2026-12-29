@@ -389,6 +389,29 @@ static void MADCLIServeClearVerifiedGenerations(MADCLIServeDocument *entry) {
 	[entry.verifiedPublishedAtByGeneration removeAllObjects];
 }
 
+/// Retires a verified delivery after a successful session transition.  An
+/// ordinary session (neither delivery nor error set) is untouched; a verified
+/// session closes its old handle and keeps an explicit refusal for this handle
+/// until a trusted caller supplies a new selection, rather than falling
+/// through to ordinary selection with another result.
+static void MADCLIServeRetireVerifiedDelivery(MADCLIServeDocument *entry, NSString *message) {
+	if (entry == nil) return;
+	if (entry.verifiedDelivery == nil && entry.verifiedDeliveryError == nil) return;
+	if (entry.verifiedDelivery != nil) {
+		[entry.verifiedDelivery closeWithError: NULL];
+		entry.verifiedDelivery = nil;
+	}
+	entry.verifiedDeliveryError = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+		message.length > 0 ? message : @"The verified result is no longer current for this session.",
+		@"read", nil, nil);
+}
+
+static BOOL MADCLIServeHasEffectiveSourceOverride(MADCLIServeDocument *entry) {
+	id <MADDocumentDataProtocol> document = entry.document.document;
+	return [document respondsToSelector: @selector(hasSessionConnectionOverrides)] &&
+		[(id <MADDocumentSessionConnectionConfiguration>)document hasSessionConnectionOverrides];
+}
+
 static BOOL MADCLIServePathIsInsideDirectory(NSString *path, NSString *directory) {
 	if (path.length == 0 || directory.length == 0) return NO;
 	NSString *standardPath = path.stringByStandardizingPath;
@@ -1143,6 +1166,11 @@ static void MADCLIServeOpen(NSDictionary *params, NSMutableDictionary <NSNumber 
 		if (delivery != nil || providerError != nil) {
 			if (delivery == nil) {
 				entry.verifiedDeliveryError = providerError;
+			} else if (MADCLIServeHasEffectiveSourceOverride(entry)) {
+				entry.verifiedDeliveryError = MADQLErrorMake(MADQLErrorInput, @"E_GENERATION",
+					@"The verified result cannot be bound while a session source override is active.",
+					@"read", nil, nil);
+				[delivery closeWithError: NULL];
 			} else {
 				NSError *bindError = nil;
 				if (![delivery bindToDocumentAtURL: url document: cliDocument.document
@@ -1296,6 +1324,12 @@ static void MADCLIServeConnection(NSDictionary *params, NSMutableDictionary <NSN
 static void MADCLIServeApplyConnection(NSDictionary *params, NSMutableDictionary <NSNumber *, MADCLIServeDocument *> *documents, id requestID) {
 	MADCLIServeDocument *entry = MADCLIServeLookup(params, documents, requestID);
 	if (entry == nil) return;
+
+	if (entry.verifiedDelivery != nil || entry.verifiedDeliveryError != nil) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed,
+			@"The session source cannot be changed while a verified result selection is attached.");
+		return;
+	}
 
 	NSError *error = nil;
 	MADCredential *credentials = nil;
@@ -1613,6 +1647,31 @@ static void MADCLIServeAdoptParameterValues(MADCLIServeDocument *entry,
 	entry.parameterValues = raw;
 	entry.normalizedParameterValues = normalized;
 	entry.parameterDeclarationDigest = MADPublicationParameterDeclarationDigest(declarations);
+}
+
+/// Validates a verified serve request's parameter selection against the trusted
+/// binding through the existing resolver (aliases, declarations, normalization,
+/// omitted values and malformed-input errors).  Runs before summary, row access
+/// or export and never loads an ordinary publication.
+static BOOL MADCLIServeValidateVerifiedRequestParameters(MADCLIServeDocument *entry,
+														 MADCLIVerifiedDelivery *delivery,
+														 NSDictionary *params,
+														 id requestID) {
+	NSDictionary<NSString *, id> *normalized = nil;
+	NSArray<MADQLParameterDeclaration *> *declarations = nil;
+	NSError *parameterError = nil;
+	if (!MADCLIServeResolveParameterValues(entry, params ?: @{}, YES, NULL, &normalized,
+										   &declarations, &parameterError)) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(parameterError));
+		return NO;
+	}
+	NSError *bindingError = nil;
+	if (![delivery validateNormalizedParameterValues: normalized declarations: declarations
+													 error: &bindingError]) {
+		MADCLIServeWriteError(requestID, MADCLIExitQueryFailed, MADCLIDescriptionForError(bindingError));
+		return NO;
+	}
+	return YES;
 }
 
 static void MADCLIServeIdentityAppend(NSMutableString *text, NSString *name, id value) {
@@ -1987,6 +2046,8 @@ static void MADCLIServeRefresh(NSDictionary *params, NSMutableDictionary <NSNumb
 	entry.hasDefinitionRevisionAtRefresh = YES;
 	entry.sessionResultStale = NO;
 	MADCLIServeAdoptParameterValues(entry, rawParameterValues, normalizedParameterValues, parameterDeclarations);
+	MADCLIServeRetireVerifiedDelivery(entry,
+		@"The verified result was retired by a refresh; reopen the document or supply a new verified selection.");
 	if (sessionOnly) {
 		entry.manifestGenerationTokens = nil;
 		entry.loadedManifest = nil;
@@ -2482,6 +2543,7 @@ static void MADCLIServeVerifiedNodeResult(MADCLIServeDocument *entry,
 			MADCLIVerifiedDetailText(entry.verifiedDeliveryError));
 		return;
 	}
+	if (!MADCLIServeValidateVerifiedRequestParameters(entry, delivery, params, requestID)) return;
 	NSError *verifiedError = nil;
 	BOOL rootNode = query.rootOfDocument != nil || query == MADCLIServeReportQuery(document);
 	NSString *queryIdentifier = rootNode ? @"0"
@@ -2901,6 +2963,7 @@ static void MADCLIServeExport(NSDictionary *params, NSMutableDictionary <NSNumbe
 				MADCLIVerifiedDetailText(entry.verifiedDeliveryError));
 			return;
 		}
+		if (!MADCLIServeValidateVerifiedRequestParameters(entry, verifiedDelivery, params, requestID)) return;
 		verifiedPath = YES;
 		NSError *verifiedError = nil;
 		NSString *queryIdentifier = rootNode ? @"0"
@@ -3732,6 +3795,8 @@ static void MADCLIServeWriteCopy(NSDictionary *params, NSMutableDictionary <NSNu
 		entry.previewNormalizedParameterValues = nil;
 		entry.previewSourceIdentity = nil;
 	}
+	MADCLIServeRetireVerifiedDelivery(entry,
+		@"The verified result was retired by a document write; reopen the document or supply a new verified selection.");
 	// The save is the explicit persistence: the recovery session that covered
 	// the unsaved work is retired, and a clean session follows the new file.
 	MADCLIServeRestartRecovery(entry);
