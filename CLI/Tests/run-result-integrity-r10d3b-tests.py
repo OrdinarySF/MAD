@@ -1523,8 +1523,8 @@ def section_refusals(mad: Mad, harness: Harness, work: Path):
         proc, report = f.run_harness(harness, pub["spec"], f.case / f"adapter-{adapter}.json",
                                      ["result", f.doc.name, "--summary", "--json"])
         if adapter == "descriptor":
-            if sys.platform.startswith("linux"):
-                check("C explicit Linux descriptor adapter refuses controlled",
+            if sys.platform.startswith(("linux", "win32")):
+                check("C unsupported descriptor adapter refuses controlled",
                       proc.returncode == 4 and json.loads(proc.stdout or "{}").get("error", {}).get("code") == "E_GENERATION",
                       {"rc": proc.returncode, "out": proc.stdout[:300]})
             else:
