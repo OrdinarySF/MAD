@@ -19,6 +19,7 @@
 #import <MADFoundation/MADDataTable.h>
 
 #import <MAD/MADDocumentDataProtocol.h>
+#import <MAD/MADDocumentExecution.h>
 #import <MAD/MADRefreshTelemetry.h>
 #import <MAD/MADPublication.h>
 #import <Foundation/NSFileManager.h>
@@ -110,6 +111,8 @@ static NSString *MADReportExportTypeName(MADDataType type) {
 @property (readwrite, nonatomic, assign) NSUInteger fallbackRowCount;
 @property (nonatomic, copy, nullable) NSString *protectedGenerationIdentifier;
 @property (nonatomic, strong, nullable) MADPublicationPin *publicationPin;
+@property (nonatomic, assign) BOOL verifiedSource;
+@property (nonatomic, assign) BOOL verifiedFullStreamRequiresFreshContentVerification;
 @end
 
 #pragma mark - Exact transport
@@ -546,6 +549,146 @@ static void MADRecordQuerySchemaField(NSMutableDictionary<NSString *, RptqDataba
 	return [fields copy];
 }
 
+static NSError *MADReportColumnMetadataMismatchError(NSString *reason) {
+	NSMutableDictionary *info = [NSMutableDictionary dictionary];
+	info[NSLocalizedDescriptionKey] = NSLocalizedString(
+		@"The saved result's column metadata does not match the document definition. Refresh the report to rebuild it.",
+		@"Error when a published result column's scale or metadata disagrees with the document's declared schema.");
+	if (reason.length > 0) info[NSLocalizedFailureReasonErrorKey] = reason;
+	return [NSError errorWithDomain: MADDocumentExecutionErrorDomain
+							   code: MADDocumentExecutionErrorNotVerified
+						   userInfo: info];
+}
+
+/// Compatibility between a document schema field's declared type and the
+/// published column's logical type.  SQLite drivers infer temporal, bit and
+/// other driver-specific types as their storage families (for example a
+/// Date-typed schema field over a TEXT column publishes a String column), so
+/// canonical representation families are compatible while Integer vs
+/// Decimal/Number/String classification remains distinct.
+static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType, MADDataType columnType) {
+	if (declaredType == MADDataTypeUnknown || declaredType == MADDataTypeNull) return YES;
+	if (declaredType == columnType) return YES;
+	switch (declaredType) {
+		case MADDataTypeDate:
+		case MADDataTypeDateTime:
+		case MADDataTypeTime:
+		case MADDataTypeTimeStamp:
+			return columnType == MADDataTypeString ||
+				columnType == MADDataTypeDate || columnType == MADDataTypeDateTime ||
+				columnType == MADDataTypeTime || columnType == MADDataTypeTimeStamp;
+		case MADDataTypeYear:
+			return columnType == MADDataTypeString || columnType == MADDataTypeYear ||
+				columnType == MADDataTypeBit || columnType == MADDataTypeShort ||
+				columnType == MADDataTypeInt24 || columnType == MADDataTypeInteger ||
+				columnType == MADDataTypeLong || columnType == MADDataTypeLongLong ||
+				columnType == MADDataTypeEnum;
+		case MADDataTypeBit:
+			return columnType == MADDataTypeBit || columnType == MADDataTypeNumber ||
+				columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
+				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
+				columnType == MADDataTypeLongLong || columnType == MADDataTypeEnum;
+		case MADDataTypeShort:
+		case MADDataTypeInt24:
+		case MADDataTypeInteger:
+		case MADDataTypeLong:
+		case MADDataTypeLongLong:
+			return columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
+				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
+				columnType == MADDataTypeLongLong;
+		case MADDataTypeFloat:
+		case MADDataTypeDouble:
+			return columnType == MADDataTypeFloat || columnType == MADDataTypeDouble ||
+				columnType == MADDataTypeNumber;
+		case MADDataTypeNumber:
+			// Revision-5 documents can record a TEXT MAD_DECIMAL source field as
+			// schema Number while their published column is Decimal.
+			return columnType == MADDataTypeNumber || columnType == MADDataTypeFloat ||
+				columnType == MADDataTypeDouble || columnType == MADDataTypeDecimal;
+		case MADDataTypeDecimal:
+			return columnType == MADDataTypeDecimal;
+		case MADDataTypeString:
+		case MADDataTypeVarChar:
+		case MADDataTypeSet:
+			return columnType == MADDataTypeString || columnType == MADDataTypeVarChar ||
+				columnType == MADDataTypeSet;
+		case MADDataTypeEnum:
+			return columnType == MADDataTypeEnum || columnType == MADDataTypeString ||
+				columnType == MADDataTypeShort || columnType == MADDataTypeInt24 ||
+				columnType == MADDataTypeInteger || columnType == MADDataTypeLong ||
+				columnType == MADDataTypeLongLong;
+		case MADDataTypeGeometry:
+			return columnType == MADDataTypeGeometry || columnType == MADDataTypeString ||
+				columnType == MADDataTypeBlob || columnType == MADDataTypeImage;
+		case MADDataTypeImage:
+		case MADDataTypeBlob:
+			return columnType == MADDataTypeBlob || columnType == MADDataTypeImage ||
+				columnType == MADDataTypeGeometry;
+		case MADDataTypeUnknown:
+		case MADDataTypeNull:
+			return YES;
+	}
+	return NO;
+}
+
++ (BOOL)validateResultTable:(MADDataTableFast *)table
+			queryIdentifier:(int64_t)queryIdentifier
+				   document:(id <MADDocumentDataProtocol>)document
+					  error:(NSError **)error {
+	if (table == nil) return YES;
+	if (document == nil) return YES;
+	NSDictionary<NSString *, RptqDatabaseSchemaField *> *declared =
+		[self declaredSchemaFieldsForQueryIdentifier: queryIdentifier
+										   document: document];
+	if (declared == nil) {
+		if (queryIdentifier > 0) {
+			if (error != NULL) {
+				*error = MADReportColumnMetadataMismatchError([NSString stringWithFormat:
+					NSLocalizedString(@"The result names node query %lld, but this document does not define that query.",
+						@"Failure reason when a published node generation maps to a query identifier absent from the document definition; %lld is the query identifier."),
+					(long long)queryIdentifier]);
+			}
+			return NO;
+		}
+		return YES;
+	}
+	if (declared.count == 0) return YES;
+	for (NSString *physicalKey in table.columnKeys) {
+		MADDataColumn *column = table.columns[physicalKey];
+		if (column == nil) continue;
+		NSString *identifier = column.identifier ?: column.fieldName;
+		RptqDatabaseSchemaField *field = identifier != nil ? declared[identifier] : nil;
+		if (field == nil && column.fieldName != nil) field = declared[column.fieldName];
+		if (field == nil) continue;
+		MADDataType declaredType = (MADDataType)field.dataType;
+		MADDataType columnType = column.type;
+		if (declaredType != MADDataTypeUnknown && declaredType != MADDataTypeNull) {
+			if (!MADReportSchemaTypeCompatibleWithColumnType(declaredType, columnType)) {
+				if (error != NULL) {
+					*error = MADReportColumnMetadataMismatchError([NSString stringWithFormat:
+						NSLocalizedString(@"Column '%1$@' records logical type %2$@ but the document declares %3$@.",
+							@"Failure reason when a result column's logical type disagrees with the document schema field's declared type; %1$@ column key, %2$@ recorded type, %3$@ declared type."),
+						identifier ?: @"?", NSStringFromMADDataType(columnType), NSStringFromMADDataType(declaredType)]);
+				}
+				return NO;
+			}
+		}
+		MADDataType type = column.type;
+		if (type != MADDataTypeDecimal && type != MADDataTypeNumber) continue;
+		NSInteger declaredScale = field.decimals;
+		if (declaredScale > 0 && column.dataPercision != declaredScale) {
+			if (error != NULL) {
+				*error = MADReportColumnMetadataMismatchError([NSString stringWithFormat:
+					NSLocalizedString(@"Column '%1$@' records scale %2$d but the document declares scale %3$d.",
+						@"Failure reason when a result column's recorded scale disagrees with the document schema field's declared decimals; %1$@ column key, %2$@ recorded scale, %3$@ declared scale."),
+					identifier ?: @"?", (int)column.dataPercision, (int)declaredScale]);
+			}
+			return NO;
+		}
+	}
+	return YES;
+}
+
 + (nullable instancetype)sourceWithDocument:(id <MADDocumentDataProtocol>)document
 									  query:(nullable RptqQuery *)query
 									  error:(NSError * _Nullable __autoreleasing *)error {
@@ -685,6 +828,106 @@ static void MADRecordQuerySchemaField(NSMutableDictionary<NSString *, RptqDataba
 	}
 	source.columnKeys = columnKeys;
 	source.schemaFields = @{};
+	source.verifiedSource = YES;
+	source.verifiedFullStreamRequiresFreshContentVerification = YES;
+	return source;
+}
+
++ (nullable instancetype)verifiedSourceWithTable:(MADDataTableFast *)table
+										document:(id <MADDocumentDataProtocol>)document
+										   query:(nullable RptqQuery *)query
+				fullStreamFreshContentVerification:(BOOL)fullStreamFreshContentVerification
+										   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
+	if (table == nil || !table.isVerifiedResult) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 7
+									 userInfo: @{ NSLocalizedDescriptionKey: @"The export source requires a verified result table." }];
+		}
+		return nil;
+	}
+	if (document == nil || document.activeDocumentModel == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 8
+									 userInfo: @{ NSLocalizedDescriptionKey: @"The verified result source requires a document definition binding." }];
+		}
+		return nil;
+	}
+	RptqDocument *model = document.activeDocumentModel;
+	BOOL root = query == nil || [query isLayoutRootInDocument: model];
+	int64_t queryIdentifier = root ? 0 : query.identifier;
+	NSDictionary<NSString *, RptqDatabaseSchemaField *> *declared =
+		[self declaredSchemaFieldsForQueryIdentifier: queryIdentifier document: document];
+	if (declared == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport"
+										 code: 8
+									 userInfo: @{ NSLocalizedDescriptionKey:
+				@"The verified result cannot be bound to a query the document does not define." }];
+		}
+		return nil;
+	}
+	if (![self validateResultTable: table queryIdentifier: queryIdentifier document: document error: error]) {
+		return nil;
+	}
+	NSMutableArray <NSString *> *columnKeys = [NSMutableArray arrayWithCapacity: table.columnKeys.count];
+	NSMutableDictionary <NSString *, RptqDatabaseSchemaField *> *fields =
+		[NSMutableDictionary dictionaryWithCapacity: table.columnKeys.count];
+	for (NSString *tableColumnKey in table.columnKeys) {
+		MADDataColumn *column = table.columns[tableColumnKey];
+		NSString *identifier = column.identifier ?: tableColumnKey;
+		RptqDatabaseSchemaField *field = declared[identifier];
+		if (field == nil && column.fieldName != nil) field = declared[column.fieldName];
+		if (field == nil) {
+			if (error != NULL) {
+				*error = [NSError errorWithDomain: @"MADReportExport"
+											 code: 8
+										 userInfo: @{ NSLocalizedDescriptionKey:
+					[NSString stringWithFormat:
+						@"The verified result column '%@' does not match the document query declaration.", identifier] }];
+			}
+			return nil;
+		}
+		[columnKeys addObject: identifier];
+		fields[identifier] = field;
+	}
+	MADReportExportSource *source = [[MADReportExportSource alloc] init];
+	source.document = document;
+	source.result = nil;
+	source.fallbackTable = table;
+	source.fallbackRowCount = table.numberOfRows;
+	source.columnKeys = columnKeys;
+	source.schemaFields = fields;
+	source.verifiedSource = YES;
+	source.verifiedFullStreamRequiresFreshContentVerification = fullStreamFreshContentVerification;
+	if (root) {
+		if (model.rootQuery != nil) {
+			source.driverName = @"composed";
+			source.sql = @"<composed root>";
+		} else {
+			NSError *sqlError = nil;
+			NSString *sql = [document.mainQuery copySQLWithManagedObjectContext: document.storeContext error: &sqlError];
+			if (sql.length == 0) {
+				if (error != NULL) {
+					*error = sqlError ?: [NSError errorWithDomain: @"MADReportExport"
+															  code: 2
+														  userInfo: @{ NSLocalizedDescriptionKey:
+						NSLocalizedString(@"The document's query generated no SQL.", @"Error when the document query produced no SQL to export.") }];
+				}
+				return nil;
+			}
+			source.driverName = [self driverNameForDocument: document];
+			source.sql = sql;
+		}
+	} else if ([query isComposing]) {
+		source.driverName = @"composed";
+		source.sql = @"<node>";
+	} else {
+		RptqDatabase *database = query.inDatabase;
+		source.driverName = database.databaseDriverType ?: @"";
+		source.sql = @"<node>";
+	}
 	return source;
 }
 
@@ -937,8 +1180,16 @@ static void MADRecordQuerySchemaField(NSMutableDictionary<NSString *, RptqDataba
 	}
 	MADDataTableFast *table = self.result != nil ? self.result.dataTable : self.fallbackTable;
 	if (table == nil || table.columns.count == 0) return nil;
+	NSUInteger effectiveLimit = limit;
+	if (self.verifiedSource && !self.verifiedFullStreamRequiresFreshContentVerification &&
+		limit == NSNotFound && offset == 0 && self.result == nil) {
+		// The delivery boundary already performed fresh whole-entry content
+		// verification for this entry epoch.  Enumerate the observed row set
+		// without asking the table for another full-file fresh verification.
+		effectiveLimit = table.numberOfRows;
+	}
 	MADDataTableObjectEnumerator *enumerator =
-		[table objectEnumeratorFromRow: offset limit: limit error: error];
+		[table objectEnumeratorFromRow: offset limit: effectiveLimit error: error];
 	if (enumerator == nil) return nil;
 	MADReportRowReader *reader = [[MADReportRowReader alloc] init];
 	reader.enumerator = enumerator;

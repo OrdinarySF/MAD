@@ -358,6 +358,8 @@ typedef NS_ENUM(NSInteger, MADVerifiedResultVerificationDepth) {
 @property (nonatomic, readonly, copy) NSString *publicationId;
 /// Root generation token.
 @property (nonatomic, readonly, copy) NSString *generation;
+/// Publication time from the validated receipt metadata.
+@property (nonatomic, readonly, copy) NSString *publishedAt;
 @property (nonatomic, readonly, copy) NSString *metadataSha256;
 @property (nonatomic, readonly) MADReceiptV3VerificationState verificationState;
 @property (nonatomic, readonly, copy) NSString *verificationStateToken;

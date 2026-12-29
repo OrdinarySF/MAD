@@ -26,7 +26,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @protocol MADDocumentDataProtocol;
-@class RptqQuery;
+@class RptqQuery, MADReportExportSource;
 
 /// The exporter error code for a cooperatively cancelled export.  The export
 /// removes only its own staging file and leaves the destination untouched.
@@ -130,6 +130,22 @@ typedef NS_OPTIONS(NSUInteger, MADReportExportOptions) {
 /// need exact values must refuse an exporter that does not answer YES instead of
 /// sending an approximation (docs/project/registers/BUGS.md, BUG-052).
 + (BOOL)supportsExactValues;
+
+/// YES when this exporter consumes a caller-supplied verified data source
+/// (`exportDocument:query:exportSource:toURL:options:error:`) instead of
+/// reopening the document's result through MADReportExportSource.  Only
+/// data-oriented formats implement this; rendered layout formats do not.
++ (BOOL)supportsVerifiedDataExport;
+
+/// Writes the rows of a caller-supplied verified export source.  The source
+/// carries verified rows/columns and the document-bound presentation metadata;
+/// the exporter must not replace it with a document lookup.
+- (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
+				 query:(nullable RptqQuery *)query
+		  exportSource:(MADReportExportSource *)source
+				 toURL:(nullable NSURL *)url
+			   options:(MADReportExportOptions)options
+				 error:(NSError * _Nullable __autoreleasing *)error;
 
 @end
 

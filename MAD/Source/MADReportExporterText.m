@@ -127,6 +127,10 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 	return nil;
 }
 
++ (BOOL)supportsVerifiedDataExport {
+	return YES;
+}
+
 - (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
@@ -139,9 +143,26 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 				 toURL:(NSURL *)url
 			   options:(MADReportExportOptions)options
 				 error:(NSError * _Nullable __autoreleasing *)error {
-
 	MADReportExportSource *source = [MADReportExportSource sourceWithDocument: document query: query error: error];
 	if (source == nil) return NO;
+	return [self exportDocument: document query: query exportSource: source toURL: url options: options error: error];
+}
+
+- (BOOL)exportDocument:(id <MADDocumentDataProtocol>)document
+				 query:(nullable RptqQuery *)query
+		  exportSource:(MADReportExportSource *)source
+				 toURL:(NSURL *)url
+			   options:(MADReportExportOptions)options
+				 error:(NSError * _Nullable __autoreleasing *)error {
+	(void)query;
+	(void)document;
+	if (source == nil) {
+		if (error != NULL) {
+			*error = [NSError errorWithDomain: @"MADReportExport" code: 7
+									 userInfo: @{ NSLocalizedDescriptionKey: @"The text export requires an export source." }];
+		}
+		return NO;
+	}
 
 	NSArray <NSString *> *columnKeys = source.columnKeys;
 
