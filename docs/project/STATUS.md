@@ -5,8 +5,8 @@ candidates, owner decisions and proposals; it is not a task queue. `TASKS.md` is
 approved engineering queue, `BUGS.md` and `DESIGN_ISSUES.md` hold the detailed records,
 `ROADMAP.md` gives order and history, and `ARCHITECTURE.md` describes the system.
 
-**Snapshot date:** 2026-12-28. **Integrated master at this date:** `6412be583`
-(PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
+**Snapshot date:** 2026-12-29. **Integrated master at this date:** `bfae2a299`
+(PR #151 merged the R1.0D3A internal shared verified-result availability observation and consumption work at `bfae2a299`; PR #148 merged the R1.0D2B internal verified-result ownership and SQLite connection work at `301be271e`; PR #150 merged an unrelated issue-chooser configuration at `6412be583`; PR #146 merged the R1.0D2A receipt v3 metadata infrastructure; PR #147 merged the BUG-086 private-storage descriptor double-close correction at `154235ac0`; PR #145 merged BUG-083 owner-private managed result storage; PR #144 merged
 R1.0D1.5 Architecture Decision Records and independent receipt
 conformance fixtures; PR #143 merged R1.0D1 shared streaming SHA-256 and
 revision-3 design clarifications; PR #142 merged the R1.0C
@@ -217,12 +217,10 @@ cooperative cancellation/test synchronization).
   remain open. The automatic-adapter/snapshot-cost policy remains with Michael
   under `DESIGN-014`.
 
-## Candidates for upcoming work
-
 - **R1.0D3A shared verified-result availability observation and consumption
-  (in review on branch `feat/r10d3a-result-availability`; base `6412be583`;
-  initial implementation/test commit `781f0d837`; PR #151 correction/tested
-  source `74bbd9308`).** Adds the first internal shared
+  (merged in PR #151 at `bfae2a299`; base `6412be583`; implementation/test
+  commit `781f0d837`; PR #151 correction/tested source `74bbd9308`; final PR
+  head `4e4e1488c`, documentation-only).** Adds the first internal shared
   consumer of the merged D2B handle: immutable `MADVerifiedResultObservation`
   and per-entry observations answering what was checked for a requested
   operation/selection, whether structure is available with declared versus
@@ -236,18 +234,35 @@ cooperative cancellation/test synchronization).
   categories and keeping cancellation, contention and resource failures
   non-damaging and retryable. Inspection exposes no rows; per-entry verification
   prevents unchecked siblings inheriting verified status and a bad required
-  entry prevents combined partial success. Existing public v3 refusal, v1/v2
-  behavior, pins/locks/claims, descriptor/snapshot adapters and UI/CLI/serve
-  surfaces are unchanged; `BUG-073`/`BUG-079`/`BUG-080` remain open pending
-  delivered consumption (D3), writer activation (D4), per-consumed-entry layout
-  identity (D5), native presentation/recovery (D6) and owner delivery/context/
-  save decisions. PR #151 review correction fixes immutable canonical selection
-  capture and ordered validation, non-damaging lazy map/capacity classification
-  and terminal-damage preservation, and operation-local completed work
-  accounting, with test-only SQL statement counters reporting repeated load and
-  enumerator checks separately from hashing; verified by a 27-check reviewed-head
-  failing control and 1,391 corrected shared checks plus platform/gate evidence.
-  Verification and paired performance evidence are in the PR and private review.
+  entry prevents combined partial success. Public receipt v3 reading and
+  writing remain inactive: existing writers still emit v1/v2, ordinary readers
+  still refuse v3, and no CLI/`serve`/native consumer, save/restamp/promotion
+  policy, layout identity or native presentation/recovery is enabled.
+  `BUG-073`/`BUG-079`/`BUG-080` remain open pending delivered consumption (D3),
+  writer activation (D4), per-consumed-entry layout identity (D5), native
+  presentation/recovery (D6) and owner delivery/context/save decisions. PR #151
+  review correction fixes immutable canonical selection capture and ordered
+  validation, non-damaging lazy map/capacity classification and terminal-damage
+  preservation, and operation-local completed work accounting, with test-only
+  SQL statement counters reporting repeated load and enumerator checks
+  separately from hashing; verified by a 27-check reviewed-head failing control
+  and 1,391 corrected shared checks plus platform/gate evidence. Verification
+  and paired performance evidence are in the PR and private review.
+
+## Candidates for upcoming work
+
+- **R1.0D3B CLI and `serve` verified-result delivery (proposed next
+  assignment; not started or authorized).** Deliver the shared D3A
+  observation and consumption through the CLI and `serve` surfaces with its
+  own assignment and owner approval. Carry forward the need to distinguish
+  previously verified facts on a reused handle from checks performed by
+  metadata inspection itself, and test that distinction before public
+  exposure. Keep context/save integration, native consumption, layout identity
+  (D5), safe withdrawal and gated writer activation (D4) visible; preserve
+  open `BUG-073`/`BUG-079`/`BUG-080` and owner decisions `DESIGN-014`/
+  `DESIGN-016`/`DESIGN-017`. Public receipt v3 reading and writing remain
+  inactive until the required readers are delivered and the activation gate is
+  satisfied.
 
 - **R1.0C receipt v3 and verified-consumption architecture (merged in PR #142
   at `f5aebeb0b`; proposals not approved).** The R1.0C design specification
@@ -298,17 +313,22 @@ cooperative cancellation/test synchronization).
   (metadata only); R1.0D2B verified-result ownership, content verification and
   SQLite lifetime integration merged in PR #148 at `301be271e` (internal engine
   path only, no public v3 consumption); R1.0D3A internal availability
-  observation/consumption in review on `feat/r10d3a-result-availability` at
-  `74bbd9308` (initial `781f0d837`; internal only, no public v3 consumption); R1.0D3 remaining
-  consumer/delivery, context and save decisions/integration; R1.0D4 writer/commit activation; R1.0D5 derived layout
-  identity; R1.0D publication content integrity implementation (`BUG-073`,
-  `BUG-079`, `BUG-080`); R1.0E
-  pinned verification and durability/performance acceptance (`DEBT-016`,
-  `DEBT-017`); then R1.1 independent numerical verification, R1.2 relational and
-  reporting correctness, R1.3 expanded fault injection and recovery, and 3E.3C
-  field-type and storage architecture. Each stage needs its own assignment and
-  owner approval; no implementation is authorized by their listing here.
-  Approved directions are in `docs/project/design/MAD_RESULT_INTEGRITY.md`.
+  observation/consumption merged in PR #151 at `bfae2a299` (base `6412be583`;
+  implementation `781f0d837`, PR #151 correction/tested source `74bbd9308`,
+  final docs head `4e4e1488c`; internal only, public receipt v3 reading and
+  writing inactive); R1.0D3B CLI and `serve` delivery proposed next (not
+  started); R1.0D3 remaining context/save integration and native consumption;
+  R1.0D4 gated writer/commit activation; R1.0D5 derived layout identity and
+  safe withdrawal; R1.0D publication content integrity implementation
+  (`BUG-073`, `BUG-079`, `BUG-080`); R1.0E pinned verification and durability/
+  performance acceptance bounded around credible failures (`DEBT-016`,
+  `DEBT-017`); then R1.1 independent numerical expected answers and R1.2
+  relational and reporting correctness prioritized per the maintainer
+  priorities in `ROADMAP.md`, R1.3 expanded fault injection and recovery
+  bounded around credible failures, and 3E.3C field-type and storage
+  architecture. Each stage needs its own assignment and owner approval; no
+  implementation is authorized by their listing here. Approved directions are
+  in `docs/project/design/MAD_RESULT_INTEGRITY.md`.
 - **Capability coverage gaps.** `docs/project/registers/UI_COVERAGE.md` records
   native parity gaps such as iOS composition authoring (desktop macOS/Windows
   authoring is implemented), iOS classic-composition viewing/refresh, typed
@@ -388,6 +408,11 @@ These are evidenced candidates, not authorization to start them:
 - Every substantive capability change records a UI coverage disposition through
   `mad-ui-coverage` (update, create, confirm or intentionally headless), and keeps
   owner-approved directions separate from pending implementation decisions.
+- Maintainer priorities, the wishlist [§7 Extensibility](registers/TODO.md#7-extensibility)
+  (including the data view and data explorer) and
+  [§8 Connection Setup & Refresh for Shared Reports](registers/TODO.md#8-connection-setup--refresh-for-shared-reports)
+  pilot candidate are recorded in
+  [ROADMAP.md](registers/ROADMAP.md#maintainer-priorities-2026-12-29).
 
 ## Platform view
 
