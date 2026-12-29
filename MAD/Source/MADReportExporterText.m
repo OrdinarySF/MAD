@@ -159,7 +159,7 @@ static void MADReportExporterTextAppendRow(NSMutableString *out,
 	if (source == nil) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADReportExport" code: 7
-									 userInfo: @{ NSLocalizedDescriptionKey: @"The text export requires an export source." }];
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The text export requires an export source.", @"Error when the text exporter is called without an export source.") }];
 		}
 		return NO;
 	}

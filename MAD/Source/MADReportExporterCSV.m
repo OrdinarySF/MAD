@@ -110,7 +110,7 @@ static NSString *MADReportExporterCSVField(NSString *value) {
 	if (source == nil) {
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADReportExport" code: 7
-									 userInfo: @{ NSLocalizedDescriptionKey: @"The CSV export requires an export source." }];
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The CSV export requires an export source.", @"Error when the CSV exporter is called without an export source.") }];
 		}
 		return NO;
 	}

@@ -806,7 +806,7 @@ static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType
 										   error:(NSError * _Nullable __autoreleasing * _Nullable)error {
 	if (table == nil || !table.isVerifiedResult) {
 		if (error != NULL) {
-			NSString *message = @"The export source requires a verified result table.";
+			NSString *message = NSLocalizedString(@"The export source requires a verified result table.", @"Error when a verified export source is created without a verified result table.");
 			*error = [NSError errorWithDomain: @"MADReportExport"
 										 code: 7
 									 userInfo: @{ NSLocalizedDescriptionKey: message }];
@@ -842,7 +842,7 @@ static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADReportExport"
 										 code: 7
-									 userInfo: @{ NSLocalizedDescriptionKey: @"The export source requires a verified result table." }];
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The export source requires a verified result table.", @"Error when a verified export source is created without a verified result table.") }];
 		}
 		return nil;
 	}
@@ -850,7 +850,7 @@ static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType
 		if (error != NULL) {
 			*error = [NSError errorWithDomain: @"MADReportExport"
 										 code: 8
-									 userInfo: @{ NSLocalizedDescriptionKey: @"The verified result source requires a document definition binding." }];
+									 userInfo: @{ NSLocalizedDescriptionKey: NSLocalizedString(@"The verified result source requires a document definition binding.", @"Error when a verified export source is created without a document definition.") }];
 		}
 		return nil;
 	}
@@ -864,7 +864,7 @@ static BOOL MADReportSchemaTypeCompatibleWithColumnType(MADDataType declaredType
 			*error = [NSError errorWithDomain: @"MADReportExport"
 										 code: 8
 									 userInfo: @{ NSLocalizedDescriptionKey:
-				@"The verified result cannot be bound to a query the document does not define." }];
+				NSLocalizedString(@"The verified result cannot be bound to a query the document does not define.", @"Error when a verified result column cannot be bound to a document query declaration.") }];
 		}
 		return nil;
 	}
