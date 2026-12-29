@@ -11,6 +11,7 @@
 #import "MADTestSupport.h"
 
 #include "../../../MAD/MADTests/MADVerifiedResultTestBody.h"
+#include "../../../MAD/MADTests/MADExecutionDefinitionTestBody.h"
 
 MAD_TEST_MAIN("MADVerifiedResultTests",
 			  MAD_TEST(testVerifiedBasicVerifiedReadZeroRowAndAdapters),
@@ -32,4 +33,6 @@ MAD_TEST_MAIN("MADVerifiedResultTests",
 			  MAD_TEST(testVerifiedAvailabilityObservationAndCountProvenance),
 			  MAD_TEST(testVerifiedAvailabilitySelectionEvidenceAndBoundaries),
 			  MAD_TEST(testVerifiedAvailabilityCancellationContentionAndResourceBoundaries),
+			  MAD_TEST(testExecutionDefinitionProjectionFixedVectorsAndExclusions),
+			  MAD_TEST(testExecutionCompatibilityAndPreviewEligibility),
 			  MAD_TEST(testOptInVerifiedResultBenchmark));

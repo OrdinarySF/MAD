@@ -405,6 +405,8 @@
 		A1B2C3D50000000000000005 /* MADocumentResult.h in Headers */ = {isa = PBXBuildFile; fileRef = A1B2C3D50000000000000006 /* MADocumentResult.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D51F10000000000000003 /* MADPublicationReceipt.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D51F10000000000000013 /* MADPublicationReceipt.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D51F10000000000000004 /* MADPublicationReceipt.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D51F10000000000000014 /* MADPublicationReceipt.m */; };
+		4C4D5A000000000000000003 /* MADExecutionDefinition.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D5A000000000000000001 /* MADExecutionDefinition.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		4C4D5A000000000000000004 /* MADExecutionDefinition.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D5A000000000000000002 /* MADExecutionDefinition.m */; };
 		4C4D53000000000000000011 /* MADReceiptV3.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000001 /* MADReceiptV3.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D53000000000000000012 /* MADReceiptV3JSON.h in Headers */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000002 /* MADReceiptV3JSON.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		4C4D53000000000000000014 /* MADReceiptV3.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4D53000000000000000004 /* MADReceiptV3.m */; };
@@ -1068,6 +1070,8 @@
 		4C4D51F10000000000000012 /* MADPublication.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPublication.m; sourceTree = "<group>"; };
 		4C4D51F10000000000000013 /* MADPublicationReceipt.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADPublicationReceipt.h; sourceTree = "<group>"; };
 		4C4D51F10000000000000014 /* MADPublicationReceipt.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADPublicationReceipt.m; sourceTree = "<group>"; };
+		4C4D5A000000000000000001 /* MADExecutionDefinition.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADExecutionDefinition.h; sourceTree = "<group>"; };
+		4C4D5A000000000000000002 /* MADExecutionDefinition.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = MADExecutionDefinition.m; sourceTree = "<group>"; };
 		4C4D53000000000000000001 /* MADReceiptV3.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReceiptV3.h; sourceTree = "<group>"; };
 		4C4D53000000000000000002 /* MADReceiptV3JSON.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReceiptV3JSON.h; sourceTree = "<group>"; };
 		4C4D53000000000000000003 /* MADReceiptV3Internal.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = MADReceiptV3Internal.h; sourceTree = "<group>"; };
@@ -1700,6 +1704,8 @@
 				4C4D51F10000000000000012 /* MADPublication.m */,
 				4C4D51F10000000000000013 /* MADPublicationReceipt.h */,
 				4C4D51F10000000000000014 /* MADPublicationReceipt.m */,
+				4C4D5A000000000000000001 /* MADExecutionDefinition.h */,
+				4C4D5A000000000000000002 /* MADExecutionDefinition.m */,
 				4C4D53000000000000000001 /* MADReceiptV3.h */,
 				4C4D53000000000000000002 /* MADReceiptV3JSON.h */,
 				4C4D53000000000000000003 /* MADReceiptV3Internal.h */,
@@ -2334,6 +2340,7 @@
 				A1B2C3D50000000000000005 /* MADocumentResult.h in Headers */,
 				4C4D51F10000000000000001 /* MADPublication.h in Headers */,
 				4C4D51F10000000000000003 /* MADPublicationReceipt.h in Headers */,
+				4C4D5A000000000000000003 /* MADExecutionDefinition.h in Headers */,
 				4C4D53000000000000000011 /* MADReceiptV3.h in Headers */,
 				4C4D53000000000000000012 /* MADReceiptV3JSON.h in Headers */,
 				4C4D54000000000000000011 /* MADVerifiedResult.h in Headers */,
@@ -2607,6 +2614,7 @@
 				A1B2C3D50000000000000002 /* MADDocumentExecution.m in Sources */,
 				4C4D51F10000000000000002 /* MADPublication.m in Sources */,
 				4C4D51F10000000000000004 /* MADPublicationReceipt.m in Sources */,
+				4C4D5A000000000000000004 /* MADExecutionDefinition.m in Sources */,
 				4C4D53000000000000000014 /* MADReceiptV3.m in Sources */,
 				4C4D53000000000000000015 /* MADReceiptV3JSON.m in Sources */,
 				4C4D53000000000000000016 /* MADReceiptV3Validation.m in Sources */,

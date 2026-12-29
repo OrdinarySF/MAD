@@ -57,6 +57,7 @@ set(MAD_SOURCES
 	"${SOURCE_DIR}/MADDocumentExecution.m"
 	"${SOURCE_DIR}/MADPublication.m"
 	"${SOURCE_DIR}/MADPublicationReceipt.m"
+	"${SOURCE_DIR}/MADExecutionDefinition.m"
 	"${SOURCE_DIR}/MADReceiptV3.m"
 	"${SOURCE_DIR}/MADReceiptV3JSON.m"
 	"${SOURCE_DIR}/MADReceiptV3Validation.m"
