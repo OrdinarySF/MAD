@@ -2233,6 +2233,7 @@ static void MADVerifiedFinishEntryVerification(MADVerifiedResult *handle,
 - (NSString *)publicationId { return _publicationId; }
 - (NSString *)generation { return _rootGeneration; }
 - (NSString *)publishedAt { return _receipt.publishedAt; }
+- (NSString *)executedAt { return _receipt.execution.executedAt; }
 - (NSString *)metadataSha256 { return _metadataSha256; }
 - (BOOL)metadataValidated { return _metadataValidated; }
 - (BOOL)wholePublicationMapsVerified { return _wholePublicationMapsVerified; }
