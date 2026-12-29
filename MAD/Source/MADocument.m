@@ -198,6 +198,10 @@ void madwarn(char *__unused err,  const char *__unused err2) { }
 
 static NSString * _Nullable MADocumentExecutionDefinitionDigest(MADocument *document) {
 	if (document == nil) return nil;
+	RptqStoreContext *context = document.storeContext;
+	if (context == nil || [context objectsForEntity:NSStringFromClass([RptqDocument class])].count == 0) {
+		return nil;
+	}
 	MADExecutionDefinitionSnapshot *snapshot = [MADExecutionDefinitionSnapshot snapshotForDocument:document error:NULL];
 	return snapshot.digest;
 }
