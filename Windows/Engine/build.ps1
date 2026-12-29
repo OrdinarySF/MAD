@@ -1546,7 +1546,7 @@ if ($VerifiedDeliveryHarness) {
 	$harnessObj = Join-Path $ObjDir "harness_MADVerifiedDeliveryHarness.obj"
 	Compile-One $harnessSource $harnessObj $cliFlags
 	$harnessCliObjects = $cliObjects | Where-Object {
-		[IO.Path]::GetFileNameWithoutExtension($_) -ne "main"
+		[IO.Path]::GetFileNameWithoutExtension($_) -ne "cli_main"
 	}
 	$harnessExe = Join-Path $BuildDir "mad-verified-delivery-harness.exe"
 	$harnessLinkArgs = @("-fuse-ld=lld", "-fexceptions", "-fobjc-runtime=gnustep-2.2",
